@@ -190,6 +190,12 @@ export interface Product {
   updatedAt?: string;
 }
 
+/** What merging two files of the same customer or supplier would move. */
+export interface PartyMergePreview {
+  suggestedPrimaryId: string;
+  files: Array<{ id: string; name: string; createdAt: string; documents: Array<{ kindFa: string; count: number }> }>;
+}
+
 export interface ProductSupplierLink {
   id: string;
   businessId: string;

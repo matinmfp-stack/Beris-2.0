@@ -65,6 +65,7 @@ import {
 import type {
   EnabledModule,
   Party,
+  PartyMergePreview,
   Product,
   SourceTrace,
   UserAccount,
@@ -263,6 +264,7 @@ import { HttpJsonError, safeReadJson } from './lib/http.ts';
 import { watchWorkspace } from './lib/liveWorkspace.ts';
 import {
   createIdempotencyKey,
+  fetchApiJson,
   flushOfflineMutationQueue,
   mutateApiJson,
 } from './lib/apiClient.ts';
@@ -2003,6 +2005,7 @@ export default function App() {
         setQuickModal('settlement');
       }}
       onSendMessage={saveReminder}
+      onPreviewMerge={(a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token })}
       onMergeDuplicate={async (primaryId, duplicateId) => {
         await apiMutate('/api/parties/merge', 'POST', { primaryPartyId: primaryId, duplicatePartyId: duplicateId }, 'ادغام طرف‌حساب تکراری');
         showToast(i18n.t('پرونده‌های تکراری ادغام شدند ✓', 'Duplicate party merged ✓'));

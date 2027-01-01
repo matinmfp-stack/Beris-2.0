@@ -63,3 +63,13 @@ it('SAL-07: a customer who pays at once is stored with zero days, not thirty', a
   const created = await srv.call(acc, 'POST', '/api/parties', { name: 'مشتری نقدی', paymentTermsDays: 0 });
   expect(row(created.body.id)).toMatchObject({ payment_terms_days: 0 });
 });
+
+it('SAL-03: only the people who may merge see what a merge would move', async () => {
+  const ask = (token: string, a: string, b: string) => srv.call(token, 'GET', `/api/parties/merge-preview?a=${a}&b=${b}`);
+  expect((await ask(await srv.login('u_sales'), 'pty_mine', 'pty_other')).status).toBe(403);
+  const acc = await srv.login('u_acc');
+  const seen = await ask(acc, 'pty_mine', 'pty_other');
+  expect([seen.status, seen.body.files.map((f: { id: string }) => f.id)]).toEqual([200, ['pty_mine', 'pty_other']]);
+  expect((await ask(acc, 'pty_mine', 'nobody')).status).toBe(404);
+  expect((await ask(acc, 'pty_mine', 'pty_mine')).status).toBe(400);
+});

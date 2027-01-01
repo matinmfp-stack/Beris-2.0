@@ -21,6 +21,7 @@ import type {
   InvoiceRecord,
   JournalEntry,
   JournalLine,
+  PartyMergePreview,
   PaymentPromise,
   Product,
   ProductBatch,
@@ -564,24 +565,45 @@ export function createManualJournalTx(
   });
 }
 
-/** Every table column (besides invoices and journals) that points at a party, with its copy of the name. */
-const PARTY_REFERENCES: ReadonlyArray<readonly [table: string, idColumn: string, nameColumn?: string]> = [
-  ['checks', 'party_id', 'party_name'],
-  ['checks', 'endorsed_to_party_id', 'endorsed_to_party_name'],
-  ['messages', 'party_id'],
-  ['institutional_contracts', 'party_id', 'party_name'],
-  ['payment_promises', 'party_id', 'party_name'],
-  ['party_activities', 'party_id'],
-  ['settlement_payments', 'party_id', 'party_name'],
-  ['sales_orders', 'party_id', 'party_name'],
-  ['delivery_orders', 'party_id', 'party_name'],
-  ['support_tickets', 'party_id', 'party_name'],
-  ['customer_returns', 'party_id', 'party_name'],
-  ['product_batches', 'supplier_id'],
-  ['product_suppliers', 'supplier_id', 'supplier_name'],
-  ['purchase_orders', 'supplier_id', 'supplier_name'],
-  ['goods_receipt_notes', 'supplier_id', 'supplier_name'],
+/** Every table column (besides invoices and journals) that points at a party, with what it holds and its copy of the name. */
+const PARTY_REFERENCES: ReadonlyArray<readonly [table: string, idColumn: string, kindFa: string, nameColumn?: string]> = [
+  ['checks', 'party_id', 'چک', 'party_name'],
+  ['checks', 'endorsed_to_party_id', 'چک واگذارشده', 'endorsed_to_party_name'],
+  ['messages', 'party_id', 'پیام'],
+  ['institutional_contracts', 'party_id', 'قرارداد', 'party_name'],
+  ['payment_promises', 'party_id', 'قول پرداخت', 'party_name'],
+  ['party_activities', 'party_id', 'فعالیت'],
+  ['settlement_payments', 'party_id', 'دریافت و پرداخت', 'party_name'],
+  ['sales_orders', 'party_id', 'سفارش فروش', 'party_name'],
+  ['delivery_orders', 'party_id', 'حوالهٔ تحویل', 'party_name'],
+  ['support_tickets', 'party_id', 'درخواست پشتیبانی', 'party_name'],
+  ['customer_returns', 'party_id', 'مرجوعی', 'party_name'],
+  ['product_batches', 'supplier_id', 'سری ساخت'],
+  ['product_suppliers', 'supplier_id', 'قیمت خرید', 'supplier_name'],
+  ['purchase_orders', 'supplier_id', 'سفارش خرید', 'supplier_name'],
+  ['goods_receipt_notes', 'supplier_id', 'رسید کالا', 'supplier_name'],
 ];
+
+/** What a merge of two files would move, and which one to keep: the fuller one, then the older one. */
+export function previewPartyMerge(database: DatabaseSync, businessId: string, firstId: string, secondId: string): PartyMergePreview {
+  const files = [firstId, secondId].map((id) => {
+    const party = database
+      .prepare('SELECT id, name, created_at AS createdAt FROM parties WHERE id = ? AND business_id = ?')
+      .get(id, businessId) as { id: string; name: string; createdAt: string } | undefined;
+    if (!party) throw new HttpServiceError(404, 'یکی از طرف‌حساب‌ها یافت نشد.');
+    const documents = ([['invoices', 'party_id', 'فاکتور'], ...PARTY_REFERENCES] as typeof PARTY_REFERENCES)
+      .map(([table, idColumn, kindFa]) => ({
+        kindFa,
+        count: Number((database.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE business_id = ? AND ${idColumn} = ?`).get(businessId, id) as { c: number }).c),
+      }))
+      .filter((d) => d.count > 0);
+    return { ...party, documents };
+  });
+  const total = (file: (typeof files)[number]) => file.documents.reduce((sum, d) => sum + d.count, 0);
+  const [first, second] = files;
+  const keepSecond = total(second) > total(first) || (total(second) === total(first) && second.createdAt < first.createdAt);
+  return { suggestedPrimaryId: (keepSecond ? second : first).id, files };
+}
 
 export function mergePartiesTx(
   database: DatabaseSync,
@@ -592,20 +614,22 @@ export function mergePartiesTx(
   const nowIso = new Date().toISOString();
   runInTransaction(database, () => {
     const invRows = database
-      .prepare('SELECT id, data_json FROM invoices WHERE business_id = ? AND party_id = ?')
-      .all(actor.businessId, duplicate.id) as Array<{ id: string; data_json: string }>;
+      .prepare('SELECT id, party_name, data_json FROM invoices WHERE business_id = ? AND party_id = ?')
+      .all(actor.businessId, duplicate.id) as Array<{ id: string; party_name: string; data_json: string }>;
     const updateInvoice = database.prepare(
       'UPDATE invoices SET party_id = ?, party_name = ?, data_json = ?, updated_at = ? WHERE id = ? AND business_id = ?'
     );
     for (const r of invRows) {
       const inv = JSON.parse(r.data_json) as InvoiceRecord;
       inv.partyId = primary.id;
-      inv.partyName = primary.name;
+      // A posted invoice keeps the name it was printed with; only the file it belongs to changes.
+      const name = inv.status === 'draft' ? primary.name : r.party_name;
+      if (inv.status === 'draft') inv.partyName = name;
       inv.updatedAt = nowIso;
-      updateInvoice.run(primary.id, primary.name, JSON.stringify(inv), nowIso, r.id, actor.businessId);
+      updateInvoice.run(primary.id, name, JSON.stringify(inv), nowIso, r.id, actor.businessId);
     }
 
-    for (const [table, idColumn, nameColumn] of PARTY_REFERENCES) {
+    for (const [table, idColumn, , nameColumn] of PARTY_REFERENCES) {
       database
         .prepare(
           `UPDATE ${table} SET ${idColumn} = ?${nameColumn ? `, ${nameColumn} = ?` : ''} WHERE business_id = ? AND ${idColumn} = ?`
@@ -1577,6 +1601,20 @@ export function registerExtensionRoutes(app: Express): void {
       }
     }
   );
+
+  app.get('/api/parties/merge-preview', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+    const [first, second] = [String(req.query.a ?? ''), String(req.query.b ?? '')];
+    if (!first || !second || first === second) {
+      res.status(400).json({ error: 'دو طرف‌حساب متفاوت برای ادغام انتخاب کنید.' });
+      return;
+    }
+    try {
+      res.json(previewPartyMerge(db, req.session!.businessId, first, second));
+    } catch (err) {
+      if (!(err instanceof HttpServiceError)) throw err;
+      res.status(err.statusCode).json({ error: err.message });
+    }
+  });
 
   // 11. Controlled Duplicate Party Merge (Atomic SQLite Transaction)
   app.post(

@@ -235,8 +235,15 @@ describe('steps that are hard to undo', () => {
     await waitFor(() => expect(unlock).toHaveBeenCalledWith(null));
   });
 
-  it('party merge asks first and names both records', async () => {
+  it('SAL-03: party merge shows what moves, and the person chooses which file stays', async () => {
     const { save, finish } = pendingSave();
+    const onPreviewMerge = vi.fn(async () => ({
+      suggestedPrimaryId: 'p_2',
+      files: [
+        { id: 'p_1', name: 'فروشگاه امید', createdAt: '2026-12-01', documents: [] },
+        { id: 'p_2', name: 'فروشگاه اميد', createdAt: '2026-01-01', documents: [{ kindFa: 'فاکتور', count: 8 }, { kindFa: 'قول پرداخت', count: 1 }] },
+      ],
+    }));
     render(
       <PartiesView
         parties={[party('p_1', 'فروشگاه امید'), party('p_2', 'فروشگاه اميد')]}
@@ -250,14 +257,22 @@ describe('steps that are hard to undo', () => {
         onOpenNewParty={vi.fn()}
         onOpenSettlement={vi.fn()}
         onSendMessage={vi.fn(async () => {})}
+        onPreviewMerge={onPreviewMerge}
         onMergeDuplicate={save}
       />
     );
     fireEvent.click(screen.getAllByRole('button', { name: 'نمایش جزئیات بیشتر' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'ادغام در یک پرونده' }));
+    const fuller = (await screen.findByRole('radio', { name: /فروشگاه اميد.*۸ فاکتور، ۱ قول پرداخت/ })) as HTMLInputElement;
+    expect(onPreviewMerge).toHaveBeenCalledWith('p_1', 'p_2');
+    expect(fuller.checked).toBe(true);
+    expect(screen.getByText(/سندی برای جابه‌جایی ندارد/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /فروشگاه امید/ }));
+    expect(screen.getByText(/۸ فاکتور، ۱ قول پرداخت از «فروشگاه اميد» به «فروشگاه امید» می‌رود/)).toBeTruthy();
     expect(save).not.toHaveBeenCalled();
     clickTwice(screen.getByRole('button', { name: 'بله، ادغام شود' }));
     expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith('p_1', 'p_2');
     await act(async () => finish());
   });
 

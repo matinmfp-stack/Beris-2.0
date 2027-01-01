@@ -29,6 +29,7 @@ import type {
   PartyActivity,
   PartyActivityType,
   PartyBalanceSummary,
+  PartyMergePreview,
   PaymentPromise,
   Product,
   ProductSupplierLink,
@@ -37,8 +38,8 @@ import type {
 import { DebtReminder } from './DebtReminder.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
+import { PartyMergeChoice } from './PartyMergeChoice.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
-import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 
@@ -65,6 +66,7 @@ interface PartiesViewProps {
   onOpenSettlement: (partyId: string) => void;
   onSendMessage: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
   onMergeDuplicate?: (primaryPartyId: string, duplicatePartyId: string) => Promise<void>;
+  onPreviewMerge?: (firstPartyId: string, secondPartyId: string) => Promise<PartyMergePreview>;
   onCreatePromise?: (payload: {
     partyId: string;
     promisedDateIso: string;
@@ -133,6 +135,7 @@ export function PartiesView({
   onOpenSettlement,
   onSendMessage,
   onMergeDuplicate,
+  onPreviewMerge,
   onCreatePromise,
   onUpdatePromiseStatus,
   onLogActivity,
@@ -149,7 +152,6 @@ export function PartiesView({
   const [promiseAmountRial, setPromiseAmountRial] = useState<number | null>(null);
   const [promiseError, setPromiseError] = useState<string | null>(null);
   const [promiseNotes, setPromiseNotes] = useState('');
-  const [mergeBusy, setMergeBusy] = useState(false);
 
   // Activity Log Form
   const [actType, setActType] = useState<PartyActivityType>('call');
@@ -327,23 +329,8 @@ export function PartiesView({
                   <span>
                     <strong>{d.primaryPartyName}</strong> و <strong>{d.duplicatePartyName}</strong> ({d.reason})
                   </span>
-                  {onMergeDuplicate && (
-                    <ConfirmAction
-                      disabled={mergeBusy}
-                      question={`پروندهٔ «${d.duplicatePartyName}» در «${d.primaryPartyName}» ادغام و حذف می‌شود و برگشت ندارد. ادغام شود؟`}
-                      confirmLabel="بله، ادغام شود"
-                      onConfirm={async () => {
-                        setMergeBusy(true);
-                        try {
-                          await onMergeDuplicate(d.primaryPartyId, d.duplicatePartyId);
-                        } finally {
-                          setMergeBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1 rounded-full bg-[var(--brand-primary)] text-white font-medium cursor-pointer"
-                    >
-                      ادغام در یک پرونده
-                    </ConfirmAction>
+                  {onMergeDuplicate && onPreviewMerge && (
+                    <PartyMergeChoice partyIds={[d.primaryPartyId, d.duplicatePartyId]} onPreview={onPreviewMerge} onMerge={onMergeDuplicate} />
                   )}
                 </div>
               )}</PagedItems>

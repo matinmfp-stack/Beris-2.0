@@ -7,6 +7,7 @@ import {
   createBusinessMemoryTx,
   createManualJournalTx,
   mergePartiesTx,
+  previewPartyMerge,
   recallBatchTx,
   SHARED_REPORT_MAX_JOURNALS,
   stocktakeTx,
@@ -308,6 +309,44 @@ describe('party merge', () => {
     expect(JSON.parse(j1.lines_json)[0].partyId).toBe('pty_dup');
     expect(db.prepare('SELECT merged_party_id AS m, primary_party_id AS p FROM party_merges').all()).toEqual([{ m: 'pty_dup', p: 'pty_a' }]);
     expect(count(db, "SELECT COUNT(*) c FROM parties WHERE id='pty_dup'")).toBe(0);
+  });
+
+  const invoice = (db: DatabaseSync, id: string, partyId: string, partyName: string, status: string) =>
+    db.prepare(
+      `INSERT INTO invoices (id, business_id, number, type, status, party_id, party_name, issue_date_iso, due_date_iso, data_json, created_by, created_at)
+       VALUES (?, 'biz_a', ?, 'sale', ?, ?, ?, '2026-12-01', '2026-12-01', ?, 'u1', ?)`
+    ).run(id, id.toUpperCase(), status, partyId, partyName, JSON.stringify({ id, status, partyId, partyName }), NOW);
+
+  it('SAL-03: a posted invoice moves to the other file but keeps the name it was printed with', () => {
+    const db = makeDb();
+    for (const status of ['confirmed', 'reversed', 'draft']) invoice(db, `f_${status}`, 'pty_dup', 'مشتری تکراری', status);
+    mergePartiesTx(db, actor, { id: 'pty_a', name: 'مشتری الف' }, { id: 'pty_dup', name: 'مشتری تکراری' });
+    const rows = db.prepare("SELECT id, party_id, party_name, json_extract(data_json, '$.partyId') AS file, json_extract(data_json, '$.partyName') AS printed FROM invoices ORDER BY id").all();
+    expect(rows).toEqual([
+      { id: 'f_confirmed', party_id: 'pty_a', party_name: 'مشتری تکراری', file: 'pty_a', printed: 'مشتری تکراری' },
+      { id: 'f_draft', party_id: 'pty_a', party_name: 'مشتری الف', file: 'pty_a', printed: 'مشتری الف' },
+      { id: 'f_reversed', party_id: 'pty_a', party_name: 'مشتری تکراری', file: 'pty_a', printed: 'مشتری تکراری' },
+    ]);
+  });
+
+  it('SAL-03: the preview counts what each file holds and proposes to keep the fuller one, then the older one', () => {
+    const db = makeDb();
+    db.exec("UPDATE parties SET created_at = '2026-01-01' WHERE id = 'pty_dup'");
+    expect(previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_dup')).toEqual({
+      suggestedPrimaryId: 'pty_dup',
+      files: [
+        { id: 'pty_a', name: 'مشتری الف', createdAt: NOW, documents: [] },
+        { id: 'pty_dup', name: 'مشتری تکراری', createdAt: '2026-01-01', documents: [] },
+      ],
+    });
+    invoice(db, 'f1', 'pty_a', 'مشتری الف', 'confirmed');
+    invoice(db, 'f2', 'pty_a', 'مشتری الف', 'draft');
+    db.exec(`INSERT INTO payment_promises (id, business_id, party_id, party_name, promised_date_iso, amount_rial, status, notes, created_at)
+      VALUES ('pr1', 'biz_a', 'pty_a', 'مشتری الف', '2026-12-30', 10, 'open', '', '${NOW}')`);
+    const preview = previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_dup');
+    expect(preview.suggestedPrimaryId).toBe('pty_a');
+    expect(preview.files[0].documents).toEqual([{ kindFa: 'فاکتور', count: 2 }, { kindFa: 'قول پرداخت', count: 1 }]);
+    expect(() => previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_foreign')).toThrow(/یافت نشد/);
   });
 });
 
