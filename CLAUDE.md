@@ -2,7 +2,9 @@
 
 Persian, right-to-left accounting app for small businesses: React 19, TypeScript, Vite, Tailwind 4, Express and `node:sqlite`.
 
-Read `docs/HANDOFF.md` first: it says what has been built, what was decided, what is left and how to run things.
+Start every session with `docs/CLAUDE_MEMORY.md`: where we are, open findings, history. Update it at the end of a working session.
+
+Then read `docs/HANDOFF.md` (older, partly out of date): it says what has been built, what was decided, what is left and how to run things.
 
 - Reply to the owner in Persian, short and plain.
 - npm, not bun. Tests: `npx vitest run --exclude ".claude/**"`. Type check: `npx tsc --noEmit`.
