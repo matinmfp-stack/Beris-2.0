@@ -382,6 +382,7 @@ describe('Security guards and idempotent database migrations', () => {
       '045_business_structure',
       '048_idempotency_owner',
       '049_recovered_staff_advances',
+      '060_free_bank_lines_of_reversed_settlements',
     ]);
 
     const second = runMigrations(db);

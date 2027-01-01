@@ -1920,6 +1920,31 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: 60,
+    name: '060_free_bank_lines_of_reversed_settlements',
+    run: (db) => {
+      // Reversing a settlement used to leave its bank line matched with it. No journal entry changes here.
+      const rows = db
+        .prepare(
+          `SELECT s.id, s.business_id, s.matched_payment_id AS payment_id FROM bank_statements s
+           JOIN settlement_payments p ON p.id = s.matched_payment_id AND p.business_id = s.business_id
+           WHERE s.status = 'matched' AND p.status = 'reversed'`
+        )
+        .all() as Array<{ id: string; business_id: string; payment_id: string }>;
+      const now = new Date().toISOString();
+      for (const s of rows) {
+        db.prepare(
+          `UPDATE bank_statements SET status = 'unmatched', matched_payment_id = NULL, match_score = 0,
+             match_explanation_json = '[]', reconciled_by_user_id = NULL, reconciled_at_iso = NULL WHERE id = ?`
+        ).run(s.id);
+        db.prepare(
+          `INSERT INTO audit_logs (id, business_id, user_id, user_name, user_role, action, target_type, target_id, summary, timestamp_iso)
+           VALUES (?, ?, 'system', 'سیستم', 'system', 'لغو تطبیق صورت‌حساب بانکی', 'bank_statement', ?, ?, ?)`
+        ).run(`aud_mig060_${s.id}`, s.business_id, s.id, `سند تسویهٔ این ردیف (${s.payment_id}) پیش‌تر برگردانده شده بود؛ ردیف بانکی دوباره آمادهٔ تطبیق است.`, now);
+      }
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

@@ -23,6 +23,7 @@ import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService
 import { partySplitLines, splitPartyMoney } from './partyAccounts.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
+import { releasePaymentStatementsTx } from './treasuryService.ts';
 
 export type PaymentInstrumentKind = 'cash' | 'bank_transfer' | 'card_pos' | 'cheque';
 
@@ -617,6 +618,7 @@ export function recordPartySettlementTx(
 /**
  * Reverses a posted settlement payment atomically:
  * - Marks payment & all its invoice allocations as 'reversed'
+ * - Frees the bank line it was matched with
  * - Inserts a balanced reversing journal entry linked to the original
  * - Writes an immutable audit log entry
  */
@@ -720,6 +722,7 @@ export function reverseSettlementPaymentTx(
     db.prepare(
       `UPDATE settlement_allocations SET status = 'reversed' WHERE payment_id = ? AND business_id = ?`
     ).run(pay.id, actor.businessId);
+    releasePaymentStatementsTx(db, actor, pay.id);
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
