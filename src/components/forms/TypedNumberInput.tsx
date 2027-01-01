@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { toAsciiDigits } from '../../engine/persian.ts';
 import { formatTypedNumber, readTypedNumber } from '../../lib/typedNumber.ts';
 
@@ -44,8 +44,9 @@ export function TypedNumberInput({
   const id = useId();
   const errorId = `${id}-problem`;
 
-  // The form changed the number itself (a product was picked, the form was cleared): show that, not the old text.
-  useEffect(() => {
+  // The form changed the number itself (a product was picked, the form was cleared): show that, and never the old text
+  // beside the new data, not even for one frame.
+  useLayoutEffect(() => {
     if (value === lastValue.current) return;
     lastValue.current = value;
     setText(formatTypedNumber(value));

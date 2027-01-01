@@ -9,7 +9,7 @@ import { actor, balance, layersRial, makeBooks, type Method } from './helpers/bo
 const METHODS: Method[] = ['fifo', 'weighted_avg'];
 
 /** 10 units received at 100 each against an order. */
-function receive(db: DatabaseSync, over: { quarantinedQty?: number; unitCostRial?: number } = {}) {
+function receive(db: DatabaseSync, over: { quarantinedQty?: number; unitCostRial?: number; separateFromInvoices?: boolean } = {}) {
   const unitCostRial = over.unitCostRial ?? 100;
   const quarantinedQty = over.quarantinedQty ?? 0;
   const poId = createPurchaseOrderTx(db, actor, {
@@ -17,6 +17,7 @@ function receive(db: DatabaseSync, over: { quarantinedQty?: number; unitCostRial
   }).id;
   const grnId = postGoodsReceiptTx(db, actor, {
     poId, supplierId: 'sup', warehouseId: 'wh', lines: [{ productId: 'prd', acceptedQty: 10 - quarantinedQty, quarantinedQty, unitCostRial }],
+    separateFromInvoices: over.separateFromInvoices,
   }).id;
   return { poId, grnId };
 }
@@ -79,7 +80,7 @@ describe.each(METHODS)('a purchase invoice that differs from the receipt it foll
       actor, type: 'purchase', partyId: 'sup', confirmNow: true, issueDateIso: '2026-01-01',
       lines: [{ productId: 'prd', description: 'کالا', qty: 10, unit: 'عدد', unitPriceRial: 50 }],
     });
-    const link = receive(db);
+    const link = receive(db, { separateFromInvoices: true });
     sell(db, 10);
     invoice(db, link, { invoiceDiscountRial: 100 });
     // First in first out sold the older ten; the average treats all alike. Ten units are left either way.
