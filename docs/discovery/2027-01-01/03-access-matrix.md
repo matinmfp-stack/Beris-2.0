@@ -121,6 +121,29 @@
 | خروجی کامل داده | `system.data.export` (تازه) | خ | — | — | — | بخش مالی | — | با اجازه |
 | انتقال مالکیت | `system.owner.transfer` (تازه) | فقط مالک | — | — | — | — | — | خ |
 
+### کار مشترک، تأیید و گزارش
+| قابلیت | مجوزها | مالک | مدیر داخلی | مدیر هر بخش | حسابدار | همهٔ کارکنان | حسابرس |
+|---|---|---|---|---|---|---|---|
+| کار | `work.task.read/create` | خ س | خ س | خ س | خ س | خ س | خ |
+| تغییر کار دیگران | `work.task.manage` (تازه) | س | س | در تیم خود | — | — | — |
+| تصمیم دربارهٔ درخواست | مجوز حوزهٔ همان سند و سقف کافی؛ مجوز جدا ندارد | ت | ت | ت در بخش خود | ت مالی | — | خ |
+| قاعده‌های تأیید | `work.rule.manage` (تازه) | خ س | خ | خ بخش خود | خ | — | خ |
+| کار خودکار | `automation.manage` (تازه؛ امروز نام نقش سنجیده می‌شود) | خ س | خ س | — | خ س | — | خ |
+| خروجی از یک گزارش | `reports.export` (تازه) | ✓ | ✓ | در دامنهٔ خود | ✓ | — | ✓ |
+
+«خروجی از یک گزارش» همان ردیف‌هایی است که شخص روی صفحه می‌بیند؛ «خروجی کامل داده» در جدول پیشین همهٔ کسب‌وکار است و مجوز جدا دارد.
+
+### مجوزهای ریزتر که صفحه‌ها لازم دارند
+همه تازه‌اند. نقش پیش‌فرض و دامنهٔ هر کدام در بند ۷ صفحهٔ خودش است؛ پیش از ساخت، نام‌ها یک‌جا در `src/engine` ثبت و در آزمون ماتریس سنجیده شوند.
+
+| حوزه | مجوزها |
+|---|---|
+| مالی، [`06-pages/finance.md`](06-pages/finance.md) | `finance.account.manage`، `finance.asset.manage`، `finance.bank_account.manage`، `finance.expense.claim`، `finance.expense.approve`، `finance.external_access.manage`، `finance.loan.manage`، `finance.period.unlock`، `finance.settlement.write_off`، `finance.transfer.create`، `finance.year.close` |
+| حقوق و همکاران، همان پرونده | `hr.attendance.record`، `hr.contract.manage` |
+| فروش، [`06-pages/sales.md`](06-pages/sales.md) | `sales.margin.read`، `sales.customer.merge`، `sales.price.override`، `sales.price_list.manage`، `sales.terms.manage` |
+| خرید و انبار، [`06-pages/stock.md`](06-pages/stock.md) | `procurement.match.accept`، `procurement.purchase_order.close`، `inventory.receipt.reverse`، `inventory.transfer.receive` |
+
+
 **چرا «خروجی» و «تاریخچه» جدا.** [پیشنهاد] خروجی از همهٔ داده یعنی بیرون بردن کل شرکت در یک فایل، و تاریخچه یعنی دیدن کار همه. هیچ‌کدام لازمهٔ مدیریت روزانه نیست؛ پس اجازهٔ جدا می‌خواهد.
 
 ## ۳-۵. قاعدهٔ پیاده‌سازی

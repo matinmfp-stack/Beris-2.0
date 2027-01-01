@@ -64,7 +64,7 @@
 | پذیرش مغایرت | `procurement.match.accept` | `purchasing_manager` تا سقف، `accountant` تا سقف | تازه |
 | پروندهٔ تأمین‌کننده | `procurement.supplier.read` / `procurement.supplier.manage` | خرید و حسابدار / `purchasing_manager`، `procurement_specialist` | هست / تازه |
 | کالا / قیمت فروش | `catalog.product.manage` / `catalog.price.manage` | `procurement_specialist`، `warehouse_manager` / `accountant`، `sales_manager` | تازه؛ امروز با نام نقش سنجیده می‌شود |
-| انبارها | `inventory.warehouse.manage` | `warehouse_manager`، `general_manager` | تازه |
+| انبارها | `inventory.location.manage` | `warehouse_manager`، `general_manager` | تازه |
 
 دامنهٔ انبار روی هر واگذاری نقش می‌نشیند. کارکنان انبار فقط کارهای انبار خود را می‌بینند ([BC](https://github.com/MicrosoftDocs/dynamics365smb-docs/blob/main/business-central/warehouse-how-to-set-up-warehouse-employees.md)). `warehouse_manager` بها نمی‌بیند؛ در تأییدها فقط «در سقف شما» یا «بالاتر از سقف شما» نوشته می‌شود.
 
