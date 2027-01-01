@@ -69,7 +69,6 @@ export function ProductCatalogView({
   const [selectedCategory, setSelectedCategory] = useState<string>('همه');
   const [lowOnly, setLowOnly] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
-  const [draftBusy, setDraftBusy] = useState(false);
 
   // Supplier link form state (inside Product Detail)
   const suppliers = useMemo(
@@ -922,18 +921,11 @@ export function ProductCatalogView({
             </button>
             <button
               type="button"
-              disabled={draftBusy}
-              onClick={async () => {
-                setDraftBusy(true);
-                try {
-                  await onGenerateLowStockDraft();
-                } finally {
-                  setDraftBusy(false);
-                }
-              }}
+              disabled={isBusy('stock:reorder')}
+              onClick={() => void runShown('stock:reorder', onGenerateLowStockDraft, 'پیش‌نویس سفارش ساخته نشد.')}
               className="min-h-[38px] px-4 rounded-full bg-[var(--brand-gold)] text-white text-xs font-semibold cursor-pointer"
             >
-              {draftBusy ? 'در حال ساخت پیش‌نویس...' : 'ساخت پیش‌نویس سفارش خرید'}
+              {isBusy('stock:reorder') ? 'در حال ساخت پیش‌نویس...' : 'ساخت پیش‌نویس سفارش خرید'}
             </button>
           </div>
         </div>

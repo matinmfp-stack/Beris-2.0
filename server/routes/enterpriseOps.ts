@@ -28,6 +28,7 @@ import {
   resolveQualityInspectionTx,
   runThreeWayMatchTx,
 } from '../services/procurementService.ts';
+import { createReorderDraftsTx } from '../services/reorderDraftService.ts';
 import { createReceiptInvoiceDraftTx } from '../services/receiptLinkService.ts';
 import { createReturnCreditDraftTx } from '../services/returnLinkService.ts';
 import {
@@ -301,6 +302,23 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       handleErr(res, err, 'خطا در صدور سفارش خرید.');
+    }
+  });
+
+  // Order drafts for goods that run low. Posts nothing: each draft waits for a person to fill in, change or approve it.
+  app.post('/api/enterprise/procurement/reorder-drafts', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({ statusCode: 201, body: createReorderDraftsTx(db, actorFrom(req)) }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      handleErr(res, err, 'خطا در ساخت پیش‌نویس سفارش خرید.');
     }
   });
 

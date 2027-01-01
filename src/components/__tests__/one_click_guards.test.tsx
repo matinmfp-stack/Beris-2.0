@@ -112,6 +112,30 @@ describe('stock buttons', () => {
     expect(screen.getByRole('alert').textContent).toContain('انبار مشخص نیست');
   });
 
+  it('ask for order drafts of low goods once, and say when that fails (STK-16)', async () => {
+    const { save, finish } = pendingSave();
+    const view = (onGenerateLowStockDraft: () => Promise<void>) =>
+      render(
+        <ProductCatalogView
+          workspace={workspaceWith({ products: [{ ...product, stockQty: 0, minStockThreshold: 5 }] })}
+          searchQuery=""
+          onOrderRestock={vi.fn()} onAddProduct={vi.fn()} onEditProduct={vi.fn()} onAdjustStock={vi.fn(async () => {})}
+          onGenerateLowStockDraft={onGenerateLowStockDraft}
+          onSaveSupplierLink={vi.fn(async () => {})} onDeleteSupplierLink={vi.fn(async () => {})}
+        />
+      );
+    const first = view(save as unknown as () => Promise<void>);
+    const button = screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    first.unmount();
+    view(async () => { throw new Error('اجازهٔ این کار را ندارید.'); });
+    fireEvent.click(screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('اجازهٔ این کار را ندارید.');
+  });
+
   it('remove a supplier link once', async () => {
     const { save, finish } = pendingSave();
     render(catalogue({ onDeleteSupplierLink: save, initialSelectedProductId: 'prd_1' }));

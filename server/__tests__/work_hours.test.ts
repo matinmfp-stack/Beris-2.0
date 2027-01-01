@@ -24,7 +24,7 @@ const WRITES: Array<[string, string]> = [
   ['POST', '/api/products'], ['POST', '/api/products/prd_x/adjust'], ['POST', '/api/inventory/batches'], ['POST', '/api/inventory/transfer'],
   ['POST', '/api/inventory/stocktake'], ['POST', '/api/inventory/batches/x/recall'],
   ['POST', '/api/invoices'], ['POST', '/api/invoices/x/confirm'], ['POST', '/api/invoices/x/reverse'],
-  ['POST', '/api/enterprise/procurement/orders'], ['POST', '/api/enterprise/procurement/grns'], ['POST', '/api/enterprise/procurement/inspections/x/resolve'],
+  ['POST', '/api/enterprise/procurement/orders'], ['POST', '/api/enterprise/procurement/reorder-drafts'], ['POST', '/api/enterprise/procurement/grns'], ['POST', '/api/enterprise/procurement/inspections/x/resolve'],
   ['POST', '/api/enterprise/deliveries'], ['POST', '/api/enterprise/sales-orders'], ['POST', '/api/enterprise/treasury/reconcile'],
   ['POST', '/api/enterprise/treasury/accounts'], ['POST', '/api/enterprise/support/returns'], ['POST', '/api/parties/merge'],
 ];

@@ -49,7 +49,6 @@ import {
 import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
 import { awaitsApproval } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
-import { isLowStock } from './engine/inventory.ts';
 import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
 import {
@@ -286,6 +285,7 @@ import {
   describeVoiceUnavailable,
 } from './lib/voiceInput.ts';
 import { createVoiceMeter, type VoiceMeter } from './lib/voiceLevel.ts';
+import { reorderDraftsMessage, type ReorderDraftsAnswer } from './lib/reorderDrafts.ts';
 import { loadWorkspace } from './lib/workspaceDelta.ts';
 import type {
   AnalyticsSubTab,
@@ -2702,36 +2702,9 @@ export default function App() {
                           showToast(i18n.t('موجودی انبار به‌روز شد ✓', 'Stock updated ✓'));
                         }}
                         onGenerateLowStockDraft={async () => {
-                          const lowItems = workspace.products.filter(isLowStock);
-                          const supplier =
-                            workspace.parties.find((p) => p.type === 'supplier') ?? workspace.parties[0];
-                          if (!supplier || lowItems.length === 0) {
-                            showRefusal('تأمین‌کننده یا کالای کم‌موجودی یافت نشد.');
-                            return;
-                          }
-                          await apiMutate(
-                            '/api/invoices',
-                            'POST',
-                            {
-                              type: 'purchase',
-                              docKind: 'order',
-                              partyId: supplier.id,
-                              issueDateIso: todayIsoDate(),
-                              dueDateIso: todayIsoDate(),
-                              lines: lowItems.map((p) => ({
-                                productId: p.id,
-                                description: p.name,
-                                qty: Math.max(1, (p.reorderPoint ?? p.minStockThreshold) * 2 - p.stockQty),
-                                unit: p.unit,
-                                unitPriceRial: p.costPriceRial,
-                              })),
-                              notes: 'سفارش خرید خودکار بر اساس نقطه سفارش انبار',
-                              confirmNow: false,
-                            },
-                            'ساخت پیش‌نویس سفارش خرید'
-                          );
-                          navigateTo('business', 'purchases');
-                          showToast(i18n.t('سفارش خرید آماده و منتظر تأیید شماست ✓', 'Purchase order draft created ✓'));
+                          const result = (await apiMutate('/api/enterprise/procurement/reorder-drafts', 'POST', {}, 'ساخت پیش‌نویس سفارش خرید')) as unknown as ReorderDraftsAnswer;
+                          showToast(reorderDraftsMessage(result));
+                          if (result.drafts.length > 0) navigateTo('business', 'purchases');
                         }}
                         onRefreshWorkspace={async () => {
                           await fetchWorkspace(token);
