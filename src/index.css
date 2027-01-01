@@ -418,7 +418,8 @@ body {
 
 @supports (backdrop-filter: blur(30px)) {
   .frosted-surface {
-    background-color: var(--bg-glass);
+    /* Forms and panels open over a dimmed page: a thinner white turns grey there and its text loses contrast. */
+    background-color: color-mix(in srgb, var(--bg-surface-solid) 94%, transparent);
     -webkit-backdrop-filter: blur(22px) saturate(170%);
     backdrop-filter: blur(22px) saturate(170%);
   }
@@ -788,7 +789,7 @@ body {
   position: relative; isolation: isolate;
   background:
     radial-gradient(36rem 18rem at 90% -8%, color-mix(in srgb, var(--brand-primary) 9%, transparent), transparent 72%),
-    linear-gradient(145deg, color-mix(in srgb, var(--bg-surface-solid) 82%, transparent), color-mix(in srgb, var(--bg-glass) 88%, transparent));
+    linear-gradient(145deg, color-mix(in srgb, var(--bg-surface-solid) 96%, transparent), color-mix(in srgb, var(--bg-surface-solid) 93%, transparent));
   border-color: color-mix(in srgb, var(--border-hairline) 76%, var(--border-specular));
   box-shadow: var(--edge-highlight), var(--shadow-floating);
   -webkit-backdrop-filter: blur(28px) saturate(175%);
