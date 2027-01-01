@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
 import express from 'express';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createPersistedSessionToken,
   revokeSessionByJti,
@@ -258,6 +258,27 @@ describe('Phase 2D Experience OS Service Tests', () => {
       .prepare("SELECT COUNT(*) as c FROM audit_logs WHERE business_id = ? AND target_type IN ('work_task', 'daily_closing')")
       .get(seeded.bizA) as { c: number };
     expect(audits.c).toBeGreaterThanOrEqual(3);
+  });
+
+  it('counts a task finished in the first hours after midnight for the new day, not for the day before', () => {
+    // Half past midnight in Tehran is still the evening before in UTC, and the stamp of the task is written in UTC.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-03-10T21:00:00Z'));
+    try {
+      const today = todayIsoDate();
+      expect(today).toBe('2027-03-11');
+      const { task } = createWorkTaskTx(appDb, seeded.owner, {
+        title: 'کار پس از نیمه‌شب',
+        assigneeId: seeded.uOwner,
+        priority: 'medium',
+        dueDateIso: today,
+      });
+      const done = performDailyClosingActionTx(appDb, seeded.owner, { action: 'complete_task', dateIso: today, taskId: task.id });
+      expect(done.brief.metrics.tasksCompletedToday).toBe(1);
+      expect(getDailyClosingBrief(appDb, seeded.owner, '2027-03-10').metrics.tasksCompletedToday).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('computes Work-Pod SLA clearing analytics with membership scoping and real cycle hours', () => {

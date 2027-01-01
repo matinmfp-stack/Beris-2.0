@@ -134,6 +134,16 @@ export interface PodSlaClearingDto {
   pods: PodSlaSummaryRow[];
 }
 
+/**
+ * The day a stamp falls on for the people of the business. A stamp is written in UTC, and its first ten letters are
+ * the day before for the first three and a half hours after midnight in Tehran.
+ */
+function dayOfStamp(stampIso: string | null | undefined): string | null {
+  if (!stampIso) return null;
+  const at = new Date(stampIso);
+  return Number.isNaN(at.getTime()) ? stampIso.slice(0, 10) : todayIsoDate(at);
+}
+
 function genId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -439,7 +449,7 @@ export function getDailyClosingBrief(
     .filter(
       (t) =>
         t.status === 'completed' &&
-        (t.completedAtIso?.slice(0, 10) === dateIso || t.updatedAtIso.slice(0, 10) === dateIso)
+        (dayOfStamp(t.completedAtIso) === dateIso || dayOfStamp(t.updatedAtIso) === dateIso)
     )
     .map(toTaskRow);
 
@@ -456,10 +466,10 @@ export function getDailyClosingBrief(
   // Scoped AI Missions
   const missions = listAiMissions(db, actor);
   const missionsCompletedToday = missions.filter(
-    (m) => m.status === 'completed' && (m.completedAtIso?.slice(0, 10) === dateIso || m.updatedAtIso.slice(0, 10) === dateIso)
+    (m) => m.status === 'completed' && (dayOfStamp(m.completedAtIso) === dateIso || dayOfStamp(m.updatedAtIso) === dateIso)
   ).length;
   const missionsFailedToday = missions.filter(
-    (m) => m.status === 'failed' && m.updatedAtIso.slice(0, 10) === dateIso
+    (m) => m.status === 'failed' && dayOfStamp(m.updatedAtIso) === dateIso
   ).length;
   const missionsWaitingApproval = missions.filter((m) => m.status === 'waiting_approval').length;
 
