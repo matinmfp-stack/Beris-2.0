@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { db } from '../db.ts';
 import {
@@ -80,6 +80,22 @@ function handleErr(
 function actorFrom(req: AuthenticatedRequest) {
   const s = req.session!;
   return { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role };
+}
+
+/** Runs one service for a request: the same request sent again with its key gets the first answer and changes nothing. */
+function answerOnce(req: AuthenticatedRequest, res: Response, failFa: string, statusCode: number, run: () => unknown): void {
+  try {
+    const result = executeIdempotentMutation(db, {
+      businessId: req.session!.businessId,
+      idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+      method: req.method,
+      path: req.path,
+      execute: () => ({ statusCode, body: run() }),
+    });
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    handleErr(res, err, failFa);
+  }
 }
 
 export function registerEnterpriseOpsRoutes(app: Express): void {
@@ -435,16 +451,12 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.settlement.reverse'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(
-          reverseSettlementPaymentTx(db, actorFrom(req), {
-            paymentId: String(req.params.id),
-            reason: String(req.body?.reason ?? ''),
-          })
-        );
-      } catch (err) {
-        handleErr(res, err, 'خطا در برگردان سند تسویه.');
-      }
+      answerOnce(req, res, 'خطا در برگردان سند تسویه.', 200, () =>
+        reverseSettlementPaymentTx(db, actorFrom(req), {
+          paymentId: String(req.params.id),
+          reason: String(req.body?.reason ?? ''),
+        })
+      );
     }
   );
 
@@ -639,11 +651,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
   });
 
   app.post('/api/enterprise/treasury/accounts', requireAuth, requirePermission('finance.bank_reconciliation.manage'), (req: AuthenticatedRequest, res) => {
-    try {
-      res.status(201).json(createBankAccountTx(db, actorFrom(req), req.body ?? {}));
-    } catch (err) {
-      handleErr(res, err, 'خطا در ایجاد حساب بانکی.');
-    }
+    answerOnce(req, res, 'خطا در ایجاد حساب بانکی.', 201, () => createBankAccountTx(db, actorFrom(req), req.body ?? {}));
   });
 
   app.post(
@@ -706,11 +714,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.status(201).json(importBankStatementsTx(db, actorFrom(req), req.body ?? {}));
-      } catch (err) {
-        handleErr(res, err, 'خطا در ورود صورت‌حساب بانکی.');
-      }
+      answerOnce(req, res, 'خطا در ورود صورت‌حساب بانکی.', 201, () => importBankStatementsTx(db, actorFrom(req), req.body ?? {}));
     }
   );
 
@@ -719,11 +723,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(runMultiSignalReconciliationTx(db, actorFrom(req), req.body ?? {}));
-      } catch (err) {
-        handleErr(res, err, 'خطا در تطبیق بانکی.');
-      }
+      answerOnce(req, res, 'خطا در تطبیق بانکی.', 200, () => runMultiSignalReconciliationTx(db, actorFrom(req), req.body ?? {}));
     }
   );
 
@@ -732,11 +732,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(reverseStatementMatchTx(db, actorFrom(req), String(req.params.id)));
-      } catch (err) {
-        handleErr(res, err, 'خطا در لغو تطبیق بانکی.');
-      }
+      answerOnce(req, res, 'خطا در لغو تطبیق بانکی.', 200, () => reverseStatementMatchTx(db, actorFrom(req), String(req.params.id)));
     }
   );
 

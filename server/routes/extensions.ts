@@ -1555,133 +1555,95 @@ export function registerExtensionRoutes(app: Express): void {
 
   // 9. Payment Promises Tracking
   type PromiseParty = { id: string; name: string; type: PartyType; assigned_salesperson_id: string | null };
-  /** Answers 403 when the party is outside this person's work. */
-  const refusedParty = (
-    s: NonNullable<AuthenticatedRequest['session']>,
-    party: Pick<PromiseParty, 'type' | 'assigned_salesperson_id'>,
-    res: Response
-  ): boolean => {
-    try {
-      assertCanEditParty(db, s, { type: party.type, assignedSalespersonId: party.assigned_salesperson_id });
-      return false;
-    } catch (err) {
-      if (!(err instanceof HttpServiceError)) throw err;
-      res.status(err.statusCode).json({ error: err.message });
-      return true;
+  const createPromiseTx = (actor: Actor, body: Record<string, unknown>) => {
+    const { partyId, checkId, promisedDateIso = todayIsoDate(), amountRial, notes = '' } = body;
+    const party = db
+      .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
+      .get(String(partyId), actor.businessId) as PromiseParty | undefined;
+    if (!party) throw new HttpServiceError(400, 'طرف‌حساب انتخاب‌شده یافت نشد.');
+    assertCanEditParty(db, actor, { type: party.type, assignedSalespersonId: party.assigned_salesperson_id });
+    if (checkId && !db.prepare('SELECT 1 FROM checks WHERE id = ? AND business_id = ?').get(String(checkId), actor.businessId)) {
+      throw new HttpServiceError(400, 'چک انتخاب‌شده یافت نشد.');
     }
+    const amt = Number(amountRial);
+    if (!Number.isSafeInteger(amt) || amt <= 0) {
+      throw new HttpServiceError(400, 'مبلغ قول پرداخت باید عدد صحیح مثبت (ریال) باشد.');
+    }
+    if (!isIsoDate(promisedDateIso)) throw new HttpServiceError(400, 'تاریخ قول پرداخت خوانا نیست.');
+
+    const promise: PaymentPromise = {
+      id: `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      businessId: actor.businessId,
+      partyId: party.id,
+      partyName: party.name,
+      checkId: checkId ? String(checkId) : undefined,
+      promisedDateIso,
+      amountRial: amt,
+      status: 'open',
+      notes: String(notes).trim(),
+      createdAt: new Date().toISOString(),
+    };
+    db.prepare(
+      `INSERT INTO payment_promises (id, business_id, party_id, party_name, check_id, promised_date_iso, amount_rial, status, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
+    ).run(
+      promise.id,
+      promise.businessId,
+      promise.partyId,
+      promise.partyName,
+      promise.checkId ?? null,
+      promise.promisedDateIso,
+      promise.amountRial,
+      promise.notes ?? '',
+      promise.createdAt
+    );
+    appendAuditLog({
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'ثبت قول پرداخت',
+      targetType: 'promise',
+      targetId: promise.id,
+      summary: `قول پرداخت ${party.name} به مبلغ ${formatToman(amt)} تا ${promise.promisedDateIso}`,
+    });
+    return { promise };
   };
-  app.post(
-    '/api/checks/promises',
-    requireAuth,
-    requireRole(['owner', 'accountant', 'salesperson']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { partyId, checkId, promisedDateIso = todayIsoDate(), amountRial, notes = '' } = req.body ?? {};
-      const party = db
-        .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
-        .get(String(partyId), s.businessId) as PromiseParty | undefined;
-      if (!party) {
-        res.status(400).json({ error: 'طرف‌حساب انتخاب‌شده یافت نشد.' });
-        return;
-      }
-      if (refusedParty(s, party, res)) return;
-      if (checkId && !db.prepare('SELECT 1 FROM checks WHERE id = ? AND business_id = ?').get(String(checkId), s.businessId)) {
-        res.status(400).json({ error: 'چک انتخاب‌شده یافت نشد.' });
-        return;
-      }
-      const amt = Number(amountRial);
-      if (!Number.isSafeInteger(amt) || amt <= 0) {
-        res.status(400).json({ error: 'مبلغ قول پرداخت باید عدد صحیح مثبت (ریال) باشد.' });
-        return;
-      }
 
-      const promise: PaymentPromise = {
-        id: `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        partyId: party.id,
-        partyName: party.name,
-        checkId: checkId ? String(checkId) : undefined,
-        promisedDateIso: String(promisedDateIso),
-        amountRial: amt,
-        status: 'open',
-        notes: String(notes).trim(),
-        createdAt: new Date().toISOString(),
-      };
+  const setPromiseStatusTx = (actor: Actor, promiseId: string, status: unknown) => {
+    const nextStatus: PaymentPromise['status'] = status === 'kept' ? 'kept' : status === 'broken' ? 'broken' : 'open';
+    const existing = db
+      .prepare(
+        `SELECT pp.id, pp.party_name, p.type, p.assigned_salesperson_id
+         FROM payment_promises pp LEFT JOIN parties p ON p.id = pp.party_id AND p.business_id = pp.business_id
+         WHERE pp.id = ? AND pp.business_id = ?`
+      )
+      .get(promiseId, actor.businessId) as
+      | (Pick<PromiseParty, 'id' | 'assigned_salesperson_id'> & { party_name: string; type: PartyType | null })
+      | undefined;
+    if (!existing) throw new HttpServiceError(404, 'قول پرداخت یافت نشد.');
+    assertCanEditParty(db, actor, { type: existing.type ?? 'customer', assignedSalespersonId: existing.assigned_salesperson_id });
 
-      db.prepare(
-        `INSERT INTO payment_promises (id, business_id, party_id, party_name, check_id, promised_date_iso, amount_rial, status, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
-      ).run(
-        promise.id,
-        promise.businessId,
-        promise.partyId,
-        promise.partyName,
-        promise.checkId ?? null,
-        promise.promisedDateIso,
-        promise.amountRial,
-        promise.notes ?? '',
-        promise.createdAt
-      );
+    db.prepare('UPDATE payment_promises SET status = ? WHERE id = ? AND business_id = ?').run(nextStatus, existing.id, actor.businessId);
+    appendAuditLog({
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'به‌روزرسانی قول پرداخت',
+      targetType: 'promise',
+      targetId: existing.id,
+      summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به ${nextStatus}`,
+    });
+    return { ok: true, status: nextStatus };
+  };
 
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت قول پرداخت',
-        targetType: 'promise',
-        targetId: promise.id,
-        summary: `قول پرداخت ${party.name} به مبلغ ${formatToman(amt)} تا ${promise.promisedDateIso}`,
-      });
-
-      res.json({ promise });
-    }
-  );
-
-  app.post(
-    '/api/checks/promises/:id/status',
-    requireAuth,
-    requireRole(['owner', 'accountant', 'salesperson']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { status } = req.body ?? {};
-      const nextStatus: PaymentPromise['status'] =
-        status === 'kept' ? 'kept' : status === 'broken' ? 'broken' : 'open';
-      const existing = db
-        .prepare(
-          `SELECT pp.id, pp.party_name, p.type, p.assigned_salesperson_id
-           FROM payment_promises pp LEFT JOIN parties p ON p.id = pp.party_id AND p.business_id = pp.business_id
-           WHERE pp.id = ? AND pp.business_id = ?`
-        )
-        .get(String(req.params.id), s.businessId) as
-        | (Pick<PromiseParty, 'id' | 'assigned_salesperson_id'> & { party_name: string; type: PartyType | null })
-        | undefined;
-      if (!existing) {
-        res.status(404).json({ error: 'قول پرداخت یافت نشد.' });
-        return;
-      }
-      if (refusedParty(s, { type: existing.type ?? 'customer', assigned_salesperson_id: existing.assigned_salesperson_id }, res)) return;
-
-      db.prepare('UPDATE payment_promises SET status = ? WHERE id = ? AND business_id = ?').run(
-        nextStatus,
-        existing.id,
-        s.businessId
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'به‌روزرسانی قول پرداخت',
-        targetType: 'promise',
-        targetId: existing.id,
-        summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به ${nextStatus}`,
-      });
-
-      res.json({ ok: true, status: nextStatus });
-    }
-  );
+  for (const [path, failFa, run] of [
+    ['/api/checks/promises', 'خطا در ثبت قول پرداخت.', (actor, _id, body) => createPromiseTx(actor, body)],
+    ['/api/checks/promises/:id/status', 'خطا در تغییر وضعیت قول پرداخت.', (actor, id, body) => setPromiseStatusTx(actor, id, body.status)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requireRole(['owner', 'accountant', 'salesperson']), serviceMutation(failFa, run));
+  }
 
   // 10. Mobile Stocktake / Cycle Count
   app.post(
@@ -1862,6 +1824,16 @@ export function registerExtensionRoutes(app: Express): void {
     bucketPrefix: 'share_public',
   });
 
+  type ShareRow = { id: string; token: string; label: string; expires_at: string; revoked: number; created_at: string };
+  const shareOf = (r: ShareRow) => ({
+    id: r.id,
+    token: r.token,
+    label: r.label,
+    expiresAt: r.expires_at,
+    revoked: r.revoked === 1,
+    createdAt: r.created_at,
+  });
+
   app.get(
     '/api/accountant/shares',
     requireAuth,
@@ -1872,26 +1844,35 @@ export function registerExtensionRoutes(app: Express): void {
         .prepare(
           'SELECT id, token, label, expires_at, revoked, created_at FROM accountant_shares WHERE business_id = ? ORDER BY created_at DESC'
         )
-        .all(s.businessId) as Array<{
-        id: string;
-        token: string;
-        label: string;
-        expires_at: string;
-        revoked: number;
-        created_at: string;
-      }>;
-      res.json({
-        shares: rows.map((r) => ({
-          id: r.id,
-          token: r.token,
-          label: r.label,
-          expiresAt: r.expires_at,
-          revoked: r.revoked === 1,
-          createdAt: r.created_at,
-        })),
-      });
+        .all(s.businessId) as unknown as ShareRow[];
+      res.json({ shares: rows.map(shareOf) });
     }
   );
+
+  const createShareTx = (s: Actor, input: Record<string, unknown>): { shareId: string } => {
+    const { label = 'لینک گزارش برای حسابدار رسمی', expiresInDays = 30 } = input;
+    const days = Math.max(1, Math.min(90, Number(expiresInDays) || 30));
+    const expiresAt = addDaysIso(todayIsoDate(), days);
+    const id = `shr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    db.prepare(
+      `INSERT INTO accountant_shares (id, token, business_id, label, expires_at, revoked, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
+    ).run(
+      id, crypto.randomBytes(24).toString('hex'), s.businessId, String(label).trim().slice(0, 80) || 'گزارش حسابدار',
+      expiresAt, s.userId, new Date().toISOString()
+    );
+    appendAuditLog({
+      businessId: s.businessId,
+      userId: s.userId,
+      userName: s.name,
+      userRole: s.role,
+      action: 'ایجاد لینک اشتراک حسابدار',
+      targetType: 'accountant_share',
+      targetId: id,
+      summary: `ایجاد لینک فقط‌خواندنی برای حسابدار (${String(label).trim()}) تا ${expiresAt}`,
+    });
+    return { shareId: id };
+  };
 
   app.post(
     '/api/accountant/shares',
@@ -1899,39 +1880,24 @@ export function registerExtensionRoutes(app: Express): void {
     requireRole(['owner', 'accountant']),
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
-      const { label = 'لینک گزارش برای حسابدار رسمی', expiresInDays = 30 } = req.body ?? {};
-      const days = Math.max(1, Math.min(90, Number(expiresInDays) || 30));
-      const expiresAt = addDaysIso(todayIsoDate(), days);
-      const id = `shr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      const token = crypto.randomBytes(24).toString('hex');
-      const createdAt = new Date().toISOString();
-
-      db.prepare(
-        `INSERT INTO accountant_shares (id, token, business_id, label, expires_at, revoked, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
-      ).run(id, token, s.businessId, String(label).trim().slice(0, 80) || 'گزارش حسابدار', expiresAt, s.userId, createdAt);
-
-      appendAuditLog({
+      // The kept answer names the link only by its id, so its secret stays in one table.
+      const result = executeIdempotentMutation<{ shareId: string } | { error: string }>(db, {
         businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ایجاد لینک اشتراک حسابدار',
-        targetType: 'accountant_share',
-        targetId: id,
-        summary: `ایجاد لینک فقط‌خواندنی برای حسابدار (${String(label).trim()}) تا ${expiresAt}`,
+        idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: createShareTx({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, req.body ?? {}),
+        }),
       });
-
-      res.json({
-        share: {
-          id,
-          token,
-          label: String(label).trim(),
-          expiresAt,
-          revoked: false,
-          createdAt,
-        },
-      });
+      if (!('shareId' in result.body)) {
+        res.status(result.statusCode).json(result.body);
+        return;
+      }
+      const row = db
+        .prepare('SELECT id, token, label, expires_at, revoked, created_at FROM accountant_shares WHERE id = ? AND business_id = ?')
+        .get(result.body.shareId, s.businessId) as ShareRow;
+      res.json({ share: shareOf(row) });
     }
   );
 
