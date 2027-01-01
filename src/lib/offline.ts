@@ -50,6 +50,15 @@ function workspaceCacheKey(scope: OfflineScope): string | null {
   return `${CACHE_KEY_PREFIX}${scope.businessId}_${scope.userId}`;
 }
 
+/** Writes that hold somebody's work must not fail in silence. */
+function storeOrThrow(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    throw new Error('حافظه مرورگر پر است یا در دسترس نیست و این تغییر نگه داشته نشد. تا وصل شدن اینترنت فرم را باز نگه دارید و دوباره ثبت کنید.');
+  }
+}
+
 function removeStorageKey(key: string): void {
   try {
     localStorage.removeItem(key);
@@ -155,11 +164,7 @@ export function enqueueOfflineMutation(
       createdAt: new Date().toISOString(),
     },
   ];
-  try {
-    localStorage.setItem(scopedKey(QUEUE_KEY, scope), JSON.stringify(next));
-  } catch {
-    // Ignore
-  }
+  storeOrThrow(scopedKey(QUEUE_KEY, scope), next);
   return next;
 }
 
@@ -200,11 +205,7 @@ export function recordSyncConflict(
 ): SyncConflictItem[] {
   const list = getSyncConflicts(scope);
   const next = [conflict, ...list.filter((c) => c.mutation.id !== conflict.mutation.id)];
-  try {
-    localStorage.setItem(scopedKey(CONFLICTS_KEY, scope), JSON.stringify(next));
-  } catch {
-    // Ignore
-  }
+  storeOrThrow(scopedKey(CONFLICTS_KEY, scope), next);
   return next;
 }
 

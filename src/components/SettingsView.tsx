@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { parseQuickImport } from '../lib/quickImport.ts';
 import { Building2, FileSpreadsheet, KeyRound, Moon, Palette, Shield, Sun, Wifi, WifiOff } from 'lucide-react';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { BerisAiSetting } from './settings/BerisAiSetting.tsx';
@@ -124,31 +125,33 @@ export function SettingsView({
   const [newOwnerPass, setNewOwnerPass] = useState('');
   const [csvText, setCsvText] = useState('');
   const [csvKind, setCsvKind] = useState<'parties' | 'products'>('parties');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusText] = useState<string | null>(null);
+  const [statusFailed, setStatusFailed] = useState(false);
+  const setStatusMsg = (message: string | null, failed = false) => {
+    setStatusText(message);
+    setStatusFailed(failed);
+  };
   const currentLang = workspace.business.settings.language ?? 'fa';
   const currentCurrency = workspace.business.settings.currencyDisplay ?? 'toman';
   const currentValuationMethod: InventoryValuationMethod =
     workspace.business.settings.inventoryValuationMethod ?? 'weighted_avg';
   const handleImport = async () => {
-    const lines = csvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) return;
-
-    const rows = lines.map((line) => {
-      const cols = line.split(/[,،;\t]/).map((c) => c.trim());
-      if (csvKind === 'parties') {
-        return { name: cols[0], phone: cols[1] ?? '', type: cols[2] === 'تامین' ? 'supplier' : 'customer' };
-      }
-      const priceToman = parseInt(cols[1] ?? '0', 10) || 0;
-      const qty = parseInt(cols[2] ?? '0', 10) || 0;
-      return { name: cols[0], unitPriceRial: priceToman * 10, stockQty: qty, unit: cols[3] || 'عدد' };
-    });
-
-    await onImportCsvRows(csvKind, rows);
-    setCsvText('');
-    setStatusMsg(`${toPersianDigits(rows.length)} ردیف با موفقیت وارد شد.`);
+    const { rows, errors } = parseQuickImport(csvKind, csvText);
+    if (errors.length > 0) {
+      // All or nothing: a half-imported paste is hard to put right.
+      const more = errors.length > 3 ? ` و ${toPersianDigits(errors.length - 3)} ردیف دیگر.` : '';
+      setStatusMsg(`هیچ ردیفی وارد نشد. ${errors.slice(0, 3).join(' ')}${more}`, true);
+      return;
+    }
+    if (rows.length === 0) return;
+    try {
+      await onImportCsvRows(csvKind, rows);
+      setCsvText('');
+      // How many were added, skipped or held for review is said by the app once the server has answered.
+      setStatusMsg(null);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'ورود ردیف‌ها انجام نشد.', true);
+    }
   };
 
   return (
@@ -161,7 +164,12 @@ export function SettingsView({
       </div>
 
       {statusMsg && (
-        <div className="soft-card p-3.5 text-sm text-[var(--status-success)] font-medium">{statusMsg}</div>
+        <div
+          role={statusFailed ? 'alert' : 'status'}
+          className={`soft-card p-3.5 text-sm font-medium ${statusFailed ? 'text-[var(--status-danger)]' : 'text-[var(--status-success)]'}`}
+        >
+          {statusMsg}
+        </div>
       )}
 
       {/* One group at a time, the way a settings app shows one section: the page never runs three screens long. */}
@@ -605,9 +613,13 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await onClaimOwnerPassword(ownerPass);
-                        setOwnerPass('');
-                        setStatusMsg('رمز اختصاصی مالک ثبت شد.');
+                        try {
+                          await onClaimOwnerPassword(ownerPass);
+                          setOwnerPass('');
+                          setStatusMsg('رمز اختصاصی مالک ثبت شد.');
+                        } catch (err) {
+                          setStatusMsg(err instanceof Error ? err.message : 'تنظیم رمز انجام نشد.', true);
+                        }
                       }}
                       className="min-h-[40px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-medium cursor-pointer"
                     >

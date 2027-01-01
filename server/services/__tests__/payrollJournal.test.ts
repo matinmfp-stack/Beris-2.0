@@ -82,6 +82,14 @@ describe('a payroll period and the advances of the staff', () => {
     expect(t.create('1405/10').lines[0].advanceDeductionRial).toBe(0);
   });
 
+  it('posts a month in which the advance takes all of the pay', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 12_000_000);
+    t.advance(t.create('1405/09'), 'posted');
+    expect(t.owed('emp_1')).toBe(12_000_000 - 9_300_000);
+    expect([t.balance('6100'), t.balance('1020'), t.balance('1150')]).toEqual([10_000_000, 0, 2_700_000]);
+  });
+
   it('carries over what one month could not cover', () => {
     const t = setup();
     employee(t.db, 'emp_1', 5_000_000, 8_000_000);

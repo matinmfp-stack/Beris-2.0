@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { detectDelimiter, parseCsvRows } from '../lib/quickImport.ts';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Sparkles, Upload, X } from 'lucide-react';
 import { normalizePersianText, toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
 import type { Party, Product } from '../engine/types.ts';
@@ -75,57 +76,6 @@ interface ImportWizardModalProps {
   onCommitImport: (batchId: string) => Promise<ImportCommitResult>;
   onListBatches: () => Promise<ImportBatchHistoryItem[]>;
   onGetBatch: (batchId: string) => Promise<ImportStageResult>;
-}
-
-function detectDelimiter(sample: string): string {
-  const firstLine = sample.split(/\r?\n/).find((l) => l.trim().length > 0) ?? '';
-  const candidates = ['\t', '،', ';', ','];
-  let best = ',';
-  let bestCount = 0;
-  for (const delim of candidates) {
-    const count = firstLine.split(delim).length - 1;
-    if (count > bestCount) {
-      bestCount = count;
-      best = delim;
-    }
-  }
-  return best;
-}
-
-/** Quote-aware CSV reader: a quoted cell may contain delimiters and line breaks. */
-function parseCsvRows(text: string, delim: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  const endRow = () => {
-    row.push(current.trim());
-    current = '';
-    // Skip blank lines (a lone empty cell), keep rows like ",,".
-    if (!(row.length === 1 && row[0] === '')) rows.push(row);
-    row = [];
-  };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === delim && !inQuotes) {
-      row.push(current.trim());
-      current = '';
-    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      endRow();
-    } else {
-      current += ch;
-    }
-  }
-  endRow();
-  return rows;
 }
 
 function guessPartyColumnMap(headers: string[]): { nameCol: number; phoneCol: number; typeCol: number } {

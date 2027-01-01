@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
 import { useSimpleSection } from './components/simple/useSimpleSection.ts';
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react';
@@ -460,14 +461,31 @@ export default function App() {
     };
   }, []);
 
+  // Set while a save ended in something other than «recorded and on screen»; see sayInstead.
+  const toastHeldRef = useRef(false);
   const showToast = useCallback((message: string, undoInvoiceId?: string) => {
+    if (toastHeldRef.current) return;
     setToast({ message, undoInvoiceId });
     const timer = setTimeout(() => {
       toastTimersRef.current.delete(timer);
       setToast((prev) => (prev?.message === message ? null : prev));
-    }, 6000);
+      // A long refusal takes longer to read than «saved».
+    }, message.length > 60 ? 12000 : 6000);
     toastTimersRef.current.add(timer);
   }, []);
+
+  /**
+   * What really happened to a save, in place of the success message its caller is about to show. Callers show
+   * theirs as soon as apiMutate resolves, which is before the next timer runs.
+   */
+  const sayInstead = (message: string) => {
+    showToast(message);
+    toastHeldRef.current = true;
+    setTimeout(() => {
+      toastHeldRef.current = false;
+    }, 0);
+  };
+  const retryKeysRef = useRef(createRetryKeys());
 
   // Authenticated session mirrored in a ref so async callbacks always see the live
   // session (token + user) rather than a stale closure.
@@ -882,7 +900,8 @@ export default function App() {
     /** For a request that must stay one document however many times it is sent, such as a draft the assistant prepared. */
     sameRequestKey?: string
   ) => {
-    const idempotencyKey = sameRequestKey || createIdempotencyKey();
+    const signature = JSON.stringify([method, url, expectedVersion ?? null, body ?? null]);
+    const idempotencyKey = sameRequestKey || retryKeysRef.current.keyFor(signature);
     if (isOffline) {
       const nextQueue = enqueueOfflineMutation(
         {
@@ -895,8 +914,9 @@ export default function App() {
         },
         offlineScope
       );
+      retryKeysRef.current.answered(signature);
       setPendingQueueCount(nextQueue.length);
-      showToast(i18n.t('آفلاین، ذخیره شد و بعداً ارسال می‌شود', 'Saved offline — will sync automatically'));
+      sayInstead(i18n.t('آفلاین هستید؛ در صف ارسال ماند و هنوز ثبت نشده است', 'Offline: waiting to be sent, not recorded yet'));
       return null;
     }
     const data = await mutateApiJson<{ invoice?: { id?: string }; [key: string]: unknown }>({
@@ -906,9 +926,19 @@ export default function App() {
       body,
       expectedVersion,
       idempotencyKey,
+    }).catch((err: unknown) => {
+      if (isAnswerLost(err)) retryKeysRef.current.lost(signature, idempotencyKey);
+      else retryKeysRef.current.answered(signature);
+      throw err;
     });
+    retryKeysRef.current.answered(signature);
     if (token) {
-      await fetchWorkspace(token);
+      try {
+        await fetchWorkspace(token);
+      } catch {
+        // The change is recorded; calling it a failure would make people send it again.
+        sayInstead(i18n.t('ثبت شد، ولی صفحه تازه نشد؛ آن را دوباره باز کنید', 'Recorded, but the screen could not be refreshed; reload it'));
+      }
     }
     return data;
   };
@@ -2825,6 +2855,8 @@ export default function App() {
                           showToast(`نقش کاربری به ${roleLabelFa(role)} تغییر یافت`);
                         }}
                         onClaimOwnerPassword={async (newPassword) => {
+                          // The offline queue would keep the password in browser storage.
+                          if (isOffline) throw new Error('برای تنظیم رمز باید آنلاین باشید.');
                           await apiMutate('/api/auth/set-owner-password', 'POST', { newPassword }, 'تنظیم رمز');
                         }}
                         onCreateBusiness={async (payload) => {

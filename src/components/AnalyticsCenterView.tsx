@@ -292,6 +292,22 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('اسناد دریافتنی (چک)', 'Notes Receivable')}</span>
                     <span>{formatMoney(overview.bs.assets.notesReceivableRial)}</span>
                   </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">{t('موجودی کالا', 'Inventory')}</span>
+                    <span>{formatMoney(overview.bs.assets.inventoryCostRial)}</span>
+                  </div>
+                  {overview.bs.assets.inputVatCreditRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('مالیات خرید قابل تهاتر', 'Input VAT credit')}</span>
+                      <span>{formatMoney(overview.bs.assets.inputVatCreditRial ?? 0)}</span>
+                    </div>
+                  ) : null}
+                  {overview.bs.assets.staffReceivableRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('مساعده و وام پرسنل', 'Staff advances & loans')}</span>
+                      <span>{formatMoney(overview.bs.assets.staffReceivableRial ?? 0)}</span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between pt-2 border-t border-[var(--border-hairline)] font-bold">
                     <span>{t('جمع دارایی‌ها', 'Total Assets')}</span>
                     <span>{formatMoney(overview.bs.assets.totalAssetsRial)}</span>
@@ -316,6 +332,12 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('سود انباشته عملیاتی', 'Operating Retained Earnings')}</span>
                     <span>{formatMoney(overview.bs.equity.retainedOperatingEarningsRial)}</span>
                   </div>
+                  {overview.bs.equity.openingEquityRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('سرمایه و مانده افتتاحیه', 'Opening equity')}</span>
+                      <span>{formatMoney(overview.bs.equity.openingEquityRial ?? 0)}</span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between pt-2 border-t border-[var(--border-hairline)] font-bold">
                     <span>{t('جمع بدهی + سرمایه', 'Total Liab. + Equity')}</span>
                     <span>{formatMoney(overview.bs.liabilities.totalLiabilitiesRial + overview.bs.equity.totalEquityRial)}</span>

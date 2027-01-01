@@ -1164,8 +1164,9 @@ export function transitionPayrollRunTx(
       }
       const totalNet = lines.reduce((s, l) => s + l.netPayableRial, 0);
 
-      if (totalGross <= 0 || totalNet <= 0) {
-        throw new HttpServiceError(400, 'جمع حقوق ناخالص و خالص پرداختی باید بزرگ‌تر از صفر باشد.');
+      // Nothing may be left to pay out: an advance can take the whole month.
+      if (totalGross <= 0) {
+        throw new HttpServiceError(400, 'جمع حقوق ناخالص باید بزرگ‌تر از صفر باشد.');
       }
 
       // Build balanced double-entry payroll lines (Gross Expense vs Liabilities + Deductions + Net Bank)
@@ -1177,13 +1178,15 @@ export function transitionPayrollRunTx(
           debitRial: totalGross,
           creditRial: 0,
         },
-        {
+      ];
+      if (totalNet > 0) {
+        journalLines.push({
           accountCode: '1020',
           accountName: `${ACCOUNT_NAMES['1020']} (خالص پرداختی حقوق)`,
           debitRial: 0,
           creditRial: totalNet,
-        },
-      ];
+        });
+      }
       if (totalTaxAndInsurance > 0) {
         journalLines.push({
           accountCode: '2100',

@@ -17,6 +17,7 @@ export class ConflictHttpError extends Error {
   payload?: Record<string, unknown>;
   constructor(message: string, serverVersion?: number, serverRecord?: unknown, payload?: Record<string, unknown>) {
     super(message);
+    this.name = 'ConflictHttpError';
     this.serverVersion = serverVersion;
     this.serverRecord = serverRecord;
     this.payload = payload;

@@ -503,6 +503,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A one-off message: wraps, so a long refusal can be read to its end. */
+.beris-activity-capsule.has-message {
+  width: min(400px, calc(100vw - 20px));
+  border-radius: var(--di-radius-card);
+}
+.beris-activity-capsule-message {
+  margin: 0;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--di-hairline);
+  font-size: 13px;
+  line-height: 1.8;
+  text-align: start;
+  color: var(--di-fg);
+}
+.beris-activity-capsule-message[data-tone="success"] { color: #6ee7d4; }
+.beris-activity-capsule-message[data-tone="error"] { color: #fda4a4; }
+
 /* Expanded Card Drawer */
 .beris-activity-capsule-details {
   position: relative;

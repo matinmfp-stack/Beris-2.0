@@ -57,6 +57,7 @@ import {
   type IslandModulePreferences,
   type IslandPersonalEvent,
 } from './islandCompanion.ts';
+import { messageTone } from './islandModel.ts';
 import './activity-capsule.css';
 
 type CapsuleTarget = NonNullable<CapsuleEvent['target']>;
@@ -766,7 +767,8 @@ export function BerisActivityCapsule({
           className={
             'beris-activity-capsule' +
             (expanded ? ' is-expanded' : '') +
-            (dragOver ? ' is-drag-over' : '')
+            (dragOver ? ' is-drag-over' : '') +
+            (liveActivity ? ' has-message' : '')
           }
           style={!event ? ({ '--activity-accent': sectionAccent } as Record<string, string>) : undefined}
           data-testid="beris-activity-capsule"
@@ -848,6 +850,18 @@ export function BerisActivityCapsule({
               </span>
             )}
           </div>
+
+          {/* What the app just said, in full. The dock already reads it out to screen readers. */}
+          {liveActivity && (
+            <p
+              className="beris-activity-capsule-message"
+              data-testid="beris-capsule-message"
+              data-tone={messageTone(liveActivity.message)}
+              aria-hidden="true"
+            >
+              {liveActivity.message}
+            </p>
+          )}
 
           {/* Expanded Live Activity Panel */}
           <motion.div

@@ -84,6 +84,10 @@ export interface LiveActivityInput {
 
 const ERROR_PATTERN = /(خطا|ناموفق|مجاز نیست|error|failed|denied|invalid)/i;
 
+export function messageTone(message: string): 'success' | 'error' | 'neutral' {
+  return message.includes('✓') ? 'success' : ERROR_PATTERN.test(message) ? 'error' : 'neutral';
+}
+
 /**
  * Derive the single live activity shown in the idle pill. Priority:
  * recording > assistant thinking > one-off message (with undo) > real background job > offline queue.
@@ -107,7 +111,7 @@ export function deriveLiveActivity(input: LiveActivityInput): IslandLiveActivity
     return {
       kind: 'message',
       text: message,
-      tone: message.includes('✓') ? 'success' : ERROR_PATTERN.test(message) ? 'error' : 'neutral',
+      tone: messageTone(message),
       undoInvoiceId: input.liveActivity.undoInvoiceId,
       prominence: 'takeover',
     };

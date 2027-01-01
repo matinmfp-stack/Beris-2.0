@@ -40,6 +40,20 @@ describe('BerisActivityCapsule', () => {
     window.localStorage.clear();
   });
 
+  it('shows what the app has to say, whole and in sight, also while something is waiting to sync', async () => {
+    addSlots();
+    const message = 'خطا در ثبت: مبلغ این برگشت از مانده قابل برگشت فاکتور بیشتر است؛ قیمت و تخفیف را مطابق فاکتور فروش وارد کنید.';
+    const view = render(<BerisActivityCapsule businessId="business-1" userId="buyer-1" pendingQueueCount={1} liveActivity={{ message }} />);
+    await screen.findByTestId('beris-activity-capsule');
+    const shown = screen.getByTestId('beris-capsule-message');
+    expect(shown.textContent).toBe(message);
+    expect(shown.getAttribute('data-tone')).toBe('error');
+    view.rerender(<BerisActivityCapsule businessId="business-1" userId="buyer-1" liveActivity={{ message: 'هزینه ثبت شد ✓' }} />);
+    expect(screen.getByTestId('beris-capsule-message').getAttribute('data-tone')).toBe('success');
+    view.rerender(<BerisActivityCapsule businessId="business-1" userId="buyer-1" liveActivity={null} />);
+    expect(screen.queryByTestId('beris-capsule-message')).toBeNull();
+  });
+
   it('renders status without composer or voice controls', async () => {
     addSlots();
     render(<BerisActivityCapsule businessId="business-1" userId="buyer-1" capsuleEvent={event({
