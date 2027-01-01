@@ -79,20 +79,16 @@ describe('The product catalogue with thousands of items', () => {
     );
   const names = () => screen.getAllByRole('button', { name: /^کالا \d+$/ }).map((el) => el.textContent);
 
-  it('shows nine cards, then twelve table rows, and keeps the page while one item is open', () => {
+  it('draws forty rows, forty more when asked, and keeps its place while one item is open', () => {
     renderCatalog(many(3000, product));
-    expect(names()).toHaveLength(9);
-    next();
-    expect(names()[0]).toBe('کالا 10');
+    expect(names()).toHaveLength(40);
     expect(screen.queryByText(/نمایش بیشتر/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '۴۰ کالای دیگر' }));
+    expect(names()).toHaveLength(80);
 
-    fireEvent.click(screen.getByRole('button', { name: 'کالا 10' }));
-    fireEvent.click(screen.getByRole('button', { name: 'بازگشت به کاتالوگ کالاها' }));
-    expect(names()[0]).toBe('کالا 10');
-
-    fireEvent.click(screen.getByRole('button', { name: 'نمای جدولی' }));
-    expect(names()).toHaveLength(12);
-    expect(names()[0]).toBe('کالا 1');
+    fireEvent.click(screen.getByRole('button', { name: names()[50]! }));
+    fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست کالاها' }));
+    expect(names()).toHaveLength(80);
   });
 
   it('reaches every invoice and movement of one item', () => {
@@ -117,16 +113,19 @@ describe('The product catalogue with thousands of items', () => {
     }
   });
 
-  it('goes back to the first page of what a search finds', () => {
+  it('starts again from the top for what a search finds', () => {
     renderCatalog(many(3000, product));
-    next();
-    fireEvent.change(screen.getByPlaceholderText(/جست‌وجوی نام کالا/), { target: { value: 'کالا 299' } });
+    fireEvent.click(screen.getByRole('button', { name: '۴۰ کالای دیگر' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'جست‌وجو در کالاها' }), { target: { value: 'کالا 299' } });
     expect(names()[0]).toBe('کالا 299');
+    // 299 itself, 2990 to 2999, and 1299 and 2299, which hold the number too.
+    expect(names()).toHaveLength(13);
   });
 
-  it('names only a few of the items that ran low, and counts the rest', () => {
+  it('counts the goods that ran low on the button that shows them, instead of naming them', () => {
     renderCatalog(many(400, (n) => ({ ...product(n), stockQty: 0 })));
-    expect(screen.getByText('کالا 1، کالا 2، کالا 3، کالا 4، کالا 5 و ۳۹۵ کالای دیگر')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'کم‌موجود (۴۰۰)' }));
+    expect(screen.getByRole('status').textContent).toBe('۴۰۰ کالا به نقطهٔ سفارش رسیده است.');
   });
 
   it('offers many categories as one menu instead of a wall of buttons', () => {

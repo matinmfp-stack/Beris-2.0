@@ -92,8 +92,10 @@ describe('stock buttons', () => {
     />
   );
 
-  it('turn a double click on +1 in the list into one adjustment', async () => {
+  it('turn a double click on +1 in the sheet beside the list into one adjustment', async () => {
     const { save, finish } = pendingSave();
+    // The sheet of the chosen product is drawn where there is room for it.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
     render(catalogue({ onAdjustStock: save }));
     clickTwice(screen.getByRole('button', { name: 'افزایش موجودی چای' }));
     expect(save).toHaveBeenCalledTimes(1);
@@ -125,7 +127,10 @@ describe('stock buttons', () => {
           onSaveSupplierLink={vi.fn(async () => {})} onDeleteSupplierLink={vi.fn(async () => {})}
         />
       );
+    // The drafts are made from the list of what ran low.
+    const seeLow = () => fireEvent.click(screen.getByRole('button', { name: /^کم‌موجود/ }));
     const first = view(save as unknown as () => Promise<void>);
+    seeLow();
     const button = screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -133,6 +138,7 @@ describe('stock buttons', () => {
     await act(async () => finish());
     first.unmount();
     view(async () => { throw new Error('اجازهٔ این کار را ندارید.'); });
+    seeLow();
     fireEvent.click(screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' }));
     expect((await screen.findByRole('alert')).textContent).toContain('اجازهٔ این کار را ندارید.');
   });

@@ -3,43 +3,31 @@ import {
   AlertTriangle,
   ArrowRight,
   Barcode,
-  Building2,
   Edit3,
-  LayoutGrid,
-  List,
   MapPin,
   Minus,
   Package,
   Plus,
-  Search,
-  Sparkles,
   Trash2,
   Truck,
 } from 'lucide-react';
-import { computeProductCatalogMetrics, computeProductCatalogMetricsMap } from '../engine/catalog.ts';
+import { computeProductCatalogMetrics } from '../engine/catalog.ts';
 import { compareSupplierQuotes } from '../engine/supplierQuotes.ts';
 import { computeWarehouseStockMap } from '../engine/inventory.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
-import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
+import { toPersianDigits } from '../engine/persian.ts';
 import type { Product } from '../engine/types.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
+import { GOODS_DESK_START, GoodsDesk, type GoodsDeskState } from './goods/GoodsDesk.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
-import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
+import { PagedItems } from './os/ListPager.tsx';
 
 const LINK_FIELD = 'w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]';
 const LINK_LABEL = 'block text-[12px] text-[var(--text-secondary)]';
-
-/** Three whole rows of cards, or one screenful of table rows (docs/design-tokens.md, section 14). */
-const GRID_PAGE_SIZE = 9;
-const TABLE_PAGE_SIZE = 12;
-/** Beyond this many, the categories are one menu instead of a wall of buttons. */
-const CATEGORY_BUTTONS_MAX = 8;
-/** Low items named in the banner before the rest are only counted. */
-const LOW_NAMES_SHOWN = 5;
 
 interface ProductCatalogViewProps {
   workspace: WorkspaceSnapshot;
@@ -74,10 +62,8 @@ export function ProductCatalogView({
   onOpenSupplierDossier,
 }: ProductCatalogViewProps) {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(initialSelectedProductId ?? null);
-  const [localFilter, setLocalFilter] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('همه');
-  const [lowOnly, setLowOnly] = useState(false);
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  // Kept here, so the list is as it was left when the page of one product closes.
+  const [desk, setDesk] = useState<GoodsDeskState>(GOODS_DESK_START);
 
   // Supplier link form state (inside Product Detail)
   const suppliers = useMemo(
@@ -124,54 +110,6 @@ export function ProductCatalogView({
       setLinkSupplierId(suppliers[0].id);
     }
   }, [linkSupplierId, suppliers]);
-
-  const categories = useMemo(
-    () => [
-      'همه',
-      ...Array.from(new Set(workspace.products.map((p) => p.category?.trim() || 'عمومی').filter(Boolean))),
-    ],
-    [workspace.products]
-  );
-
-  const effectiveQuery = localFilter.trim() || searchQuery.trim();
-  const lowProducts = useMemo(
-    () => workspace.products.filter((p) => p.stockQty <= (p.reorderPoint ?? p.minStockThreshold)),
-    [workspace.products]
-  );
-
-  const filteredProducts = useMemo(() => {
-    const matches = effectiveQuery ? createPersianMatcher(effectiveQuery) : null;
-    return workspace.products.filter((p) => {
-      if (lowOnly && p.stockQty > (p.reorderPoint ?? p.minStockThreshold)) return false;
-      if (selectedCategory !== 'همه' && (p.category?.trim() || 'عمومی') !== selectedCategory) return false;
-      if (matches) {
-        const hay = [p.name, p.sku, p.barcode ?? '', p.brand ?? '', p.model ?? '', p.category ?? ''].join(' ');
-        if (!matches(hay)) return false;
-      }
-      return true;
-    });
-  }, [workspace.products, lowOnly, selectedCategory, effectiveQuery]);
-
-  // Card/table metrics: one pass over invoices for the whole catalog.
-  const metricsMap = useMemo(
-    () => computeProductCatalogMetricsMap(workspace.products, workspace.invoices, workspace.batches),
-    [workspace.products, workspace.invoices, workspace.batches]
-  );
-  const primarySupplierByProduct = useMemo(() => {
-    const map = new Map<string, NonNullable<WorkspaceSnapshot['productSuppliers']>[number]>();
-    for (const ps of workspace.productSuppliers ?? []) {
-      if (ps.isPrimary && !map.has(ps.productId)) map.set(ps.productId, ps);
-    }
-    return map;
-  }, [workspace.productSuppliers]);
-
-  // One screenful at a time; a new filter, search or view starts again at the first page.
-  const productPages = usePagedList(
-    filteredProducts,
-    viewMode === 'grid' ? GRID_PAGE_SIZE : TABLE_PAGE_SIZE,
-    `${viewMode}|${selectedCategory}|${lowOnly}|${effectiveQuery}`
-  );
-  const visibleProducts = productPages.items;
 
   const selectedProduct = selectedProductId
     ? workspace.products.find((p) => p.id === selectedProductId) ?? null
@@ -250,7 +188,7 @@ export function ProductCatalogView({
             className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
           >
             <ArrowRight className="w-4 h-4" />
-            <span>بازگشت به کاتالوگ کالاها</span>
+            <span>بازگشت به فهرست کالاها</span>
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -840,315 +778,55 @@ export function ProductCatalogView({
     );
   }
 
-  // CATALOG LIST MODE
+  // THE LIST: goods as a desk
   return (
-    <div className="space-y-5 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">کالاها و انبار</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onAddProduct}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>تعریف کالای جدید</span>
-          </button>
+    <div className="space-y-4 pb-8">
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">کالاها</h1>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {/* Pasting a list and a purchase invoice are work for a wide screen; a phone keeps the one button. */}
           {onImportProducts && (
             <button
               type="button"
               onClick={onImportProducts}
-              className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center justify-center min-h-11 px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[13px] font-medium cursor-pointer whitespace-nowrap"
             >
               ورود گروهی از فهرست
             </button>
           )}
-
           <button
             type="button"
             onClick={onOrderRestock}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full bg-[var(--brand-primary)] text-white text-sm font-medium cursor-pointer whitespace-nowrap shrink-0"
+            className="hidden sm:inline-flex items-center justify-center min-h-11 px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[13px] font-medium cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            <span>فاکتور خرید / شارژ انبار</span>
+            فاکتور خرید
+          </button>
+          <button
+            type="button"
+            onClick={onAddProduct}
+            className="inline-flex items-center justify-center gap-1.5 min-h-11 px-5 rounded-full bg-[var(--brand-primary)] text-white text-[13px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" aria-hidden />
+            <span>کالای جدید</span>
           </button>
         </div>
       </div>
 
-      {/* Low Stock AI Alert Banner */}
-      {lowProducts.length > 0 && (
-        <div className="soft-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 text-xs sm:text-sm">
-            <Sparkles className="w-4 h-4 text-[var(--brand-gold)] shrink-0 mt-0.5" />
-            <div>
-              <div className="font-semibold">
-                پیشنهاد هوشمند انبار: {toPersianDigits(lowProducts.length)} کالا به نقطه سفارش یا حداقل موجودی رسیده است
-              </div>
-              <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-                {lowProducts.slice(0, LOW_NAMES_SHOWN).map((p) => p.name).join('، ')}
-                {lowProducts.length > LOW_NAMES_SHOWN &&
-                  ` و ${toPersianDigits(lowProducts.length - LOW_NAMES_SHOWN)} کالای دیگر`}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setLowOnly((v) => !v)}
-              className="min-h-[38px] px-3 rounded-full border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
-            >
-              {lowOnly ? 'نمایش همه' : 'فقط کم‌موجودها'}
-            </button>
-            <button
-              type="button"
-              disabled={isBusy('stock:reorder')}
-              onClick={() => void runShown('stock:reorder', onGenerateLowStockDraft, 'پیش‌نویس سفارش ساخته نشد.')}
-              className="min-h-[38px] px-4 rounded-full bg-[var(--brand-gold)] text-white text-xs font-semibold cursor-pointer"
-            >
-              {isBusy('stock:reorder') ? 'در حال ساخت پیش‌نویس...' : 'ساخت پیش‌نویس سفارش خرید'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {actionErrorNote('stock')}
-
-      {/* Search + Category Filters + Grid/Table Switch */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-[var(--text-secondary)] absolute end-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={localFilter}
-            onChange={(e) => setLocalFilter(e.target.value)}
-            placeholder="جست‌وجوی نام کالا، کد SKU، بارکد، برند یا مدل..."
-            className="w-full pe-9 ps-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs sm:text-sm"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {categories.length > CATEGORY_BUTTONS_MAX ? (
-            <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              aria-label="دسته‌بندی کالا"
-              className="min-h-[36px] pointer-coarse:min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-            >
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat === 'همه' ? 'همه دسته‌ها' : cat}
-                </option>
-              ))}
-            </select>
-          ) : (
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-surface-muted)]">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  selectedCategory === cat
-                    ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-          )}
-
-          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--bg-surface-muted)]">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              aria-label="نمای کارتی"
-              className={`min-w-[28px] min-h-[28px] inline-flex items-center justify-center p-1.5 rounded-lg cursor-pointer ${
-                viewMode === 'grid' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)]' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              aria-label="نمای جدولی"
-              className={`min-w-[28px] min-h-[28px] inline-flex items-center justify-center p-1.5 rounded-lg cursor-pointer ${
-                viewMode === 'table' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)]' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <List className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Product Grid */}
-      {filteredProducts.length === 0 ? (
-        <div className="soft-card p-8 text-center text-sm text-[var(--text-secondary)]">
-          کالایی با فیلتر انتخاب‌شده یافت نشد.
-        </div>
-      ) : viewMode === 'grid' ? (
-        <>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {visibleProducts.map((pr) => {
-            const isLow = pr.stockQty <= (pr.reorderPoint ?? pr.minStockThreshold);
-            const metrics = metricsMap.get(pr.id) ?? computeProductCatalogMetrics(pr, workspace.invoices, workspace.batches);
-            const primarySup = primarySupplierByProduct.get(pr.id);
-            return (
-              <div key={pr.id} className="soft-card p-4 flex flex-col justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  {pr.imageDataUrl ? (
-                    <img
-                      src={pr.imageDataUrl}
-                      alt={pr.name}
-                      className="w-12 h-12 rounded-xl object-cover border border-[var(--border-hairline)] shrink-0"
-                    />
-                  ) : (
-                    <div className="w-12 h-12 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0">
-                      <Package
-                        className={`w-5 h-5 ${isLow ? 'text-[var(--status-warning)]' : 'text-[var(--brand-primary)]'}`}
-                      />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProductId(pr.id)}
-                      className="font-semibold text-sm sm:text-base text-start hover:text-[var(--brand-primary)] transition-colors cursor-pointer line-clamp-2"
-                    >
-                      {pr.name}
-                    </button>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums truncate">
-                      کد {pr.sku}
-                      {pr.brand ? ` · ${pr.brand}` : ''}
-                      {pr.sizeSpec ? ` · ${pr.sizeSpec}` : ''}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-end justify-between pt-2 border-t border-[var(--border-hairline)] tabular-nums">
-                  <div>
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      فی فروش · سود {toPersianDigits(metrics.grossMarginPct)}٪
-                    </div>
-                    <div className="font-bold text-sm">{formatToman(pr.unitPriceRial)}</div>
-                  </div>
-                  <div className="text-left">
-                    <div className="text-xs text-[var(--text-secondary)]">موجودی فعلی</div>
-                    <div className={`font-bold text-sm flex items-center gap-1 ${isLow ? 'text-[var(--status-warning)]' : ''}`}>
-                      {isLow && <AlertTriangle className="w-3.5 h-3.5" />}
-                      <span>
-                        {toPersianDigits(pr.stockQty)} {pr.unit}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {primarySup && (
-                  <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1 truncate">
-                    <Building2 className="w-3 h-3 shrink-0" />
-                    <span className="truncate">تأمین‌کننده اصلی: {primarySup.supplierName}</span>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-hairline)]">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedProductId(pr.id)}
-                    className="flex-1 min-h-[34px] rounded-xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-semibold cursor-pointer"
-                  >
-                    جزئیات کالا
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onEditProduct(pr)}
-                    className="px-3 min-h-[34px] rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
-                  >
-                    ویرایش
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy(`stock:${pr.id}`)}
-                    onClick={() => void adjustOnce(pr.id, 'in', 'ورود دستی ۱ واحد')}
-                    aria-label={`افزایش موجودی ${pr.name}`}
-                    className="disabled:opacity-40 px-2.5 min-h-[34px] rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--brand-primary-soft)] text-xs font-medium cursor-pointer"
-                  >
-                    +۱
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <ListPager paged={productPages} />
-        </>
-      ) : (
-        <>
-        <div className="soft-card p-4 overflow-x-auto">
-          <table className="w-full text-xs sm:text-sm tabular-nums">
-            <thead>
-              <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                <th className="py-2 font-medium">نام کالا</th>
-                <th className="py-2 font-medium">کد / برند</th>
-                <th className="py-2 font-medium">دسته‌بندی</th>
-                <th className="py-2 font-medium">قیمت فروش</th>
-                <th className="py-2 font-medium">موجودی</th>
-                <th className="py-2 font-medium">عملیات</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-hairline)]">
-              {visibleProducts.map((pr) => {
-                const isLow = pr.stockQty <= (pr.reorderPoint ?? pr.minStockThreshold);
-                return (
-                  <tr key={pr.id}>
-                    <td className="py-2.5 font-semibold">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedProductId(pr.id)}
-                        className="text-start hover:text-[var(--brand-primary)] cursor-pointer"
-                      >
-                        {pr.name}
-                      </button>
-                    </td>
-                    <td className="py-2.5 text-[var(--text-secondary)]">
-                      {pr.sku} {pr.brand ? `· ${pr.brand}` : ''}
-                    </td>
-                    <td className="py-2.5">{pr.category || 'عمومی'}</td>
-                    <td className="py-2.5 font-bold">{formatToman(pr.unitPriceRial)}</td>
-                    <td className={`py-2.5 font-bold ${isLow ? 'text-[var(--status-warning)]' : ''}`}>
-                      {toPersianDigits(pr.stockQty)} {pr.unit}
-                    </td>
-                    <td className="py-2.5">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedProductId(pr.id)}
-                          className="text-xs text-[var(--brand-primary)] font-semibold hover:underline cursor-pointer"
-                        >
-                          جزئیات
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onEditProduct(pr)}
-                          className="text-xs text-[var(--text-secondary)] hover:underline cursor-pointer"
-                        >
-                          ویرایش
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <ListPager paged={productPages} />
-        </div>
-        </>
-      )}
+      <GoodsDesk
+        workspace={workspace}
+        searchQuery={searchQuery}
+        state={desk}
+        onState={setDesk}
+        onOpenProduct={setSelectedProductId}
+        onEditProduct={onEditProduct}
+        onAdjust={(product, direction) =>
+          void adjustOnce(product.id, direction, direction === 'in' ? 'ورود دستی ۱ واحد' : 'خروج دستی ۱ واحد')
+        }
+        adjusting={(productId) => isBusy(`stock:${productId}`)}
+        onOrderDrafts={() => void runShown('stock:reorder', onGenerateLowStockDraft, 'پیش‌نویس سفارش ساخته نشد.')}
+        ordering={isBusy('stock:reorder')}
+        note={actionErrorNote('stock')}
+      />
     </div>
   );
 }

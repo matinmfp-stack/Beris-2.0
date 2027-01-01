@@ -310,11 +310,11 @@ export function WarehouseAndMedicalView({
             : t('ارزش انبار و تفکیک موجودی', 'Stock value and breakdown')
         }
         trailing={
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)]">
+            <div className="flex max-w-full items-center gap-1 overflow-x-auto p-1 rounded-2xl bg-[var(--bg-surface-muted)]">
               <button
                 type="button"
                 onClick={() => setTab('catalog')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                   tab === 'catalog' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -324,7 +324,7 @@ export function WarehouseAndMedicalView({
               <button
                 type="button"
                 onClick={() => setTab('warehouses')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                   tab === 'warehouses' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -334,7 +334,7 @@ export function WarehouseAndMedicalView({
               <button
                 type="button"
                 onClick={() => setTab('abc')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                   tab === 'abc' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -347,7 +347,7 @@ export function WarehouseAndMedicalView({
                   setStocktakeCounts({});
                   setTab('stocktake');
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                   tab === 'stocktake' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -359,7 +359,7 @@ export function WarehouseAndMedicalView({
                   <button
                     type="button"
                     onClick={() => setTab('batches')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                       tab === 'batches' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                     }`}
                   >
@@ -369,7 +369,7 @@ export function WarehouseAndMedicalView({
                   <button
                     type="button"
                     onClick={() => setTab('contracts')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                       tab === 'contracts' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                     }`}
                   >
