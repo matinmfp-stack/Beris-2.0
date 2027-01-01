@@ -10,6 +10,7 @@ import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
+import { useFormDialog } from './os/useFormDialog.tsx';
 
 interface ProductFormModalProps {
   open: boolean;
@@ -219,14 +220,7 @@ export function ProductFormModal({
     setSubstituteProductIds(product?.substituteProductIds ?? []);
   }, [open, product, followsBatches]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy });
 
   if (!open) return null;
 
@@ -336,9 +330,11 @@ export function ProductFormModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div onClick={onClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
+      <div onClick={requestClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
       <motion.form
         ref={formRef}
+        {...dialogProps}
+        aria-labelledby="product-title"
         onSubmit={handleSubmit}
         initial={surface.initial}
         animate={surface.animate}
@@ -348,7 +344,7 @@ export function ProductFormModal({
         {/* Modal Header */}
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div>
-            <h2 className="text-lg font-bold">
+            <h2 id="product-title" className="text-lg font-bold">
               {isEdit ? `ویرایش کاتالوگ: ${product?.name}` : 'تعریف کالای جدید'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
@@ -357,7 +353,7 @@ export function ProductFormModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="بستن"
             className="w-9 h-9 rounded-full hover:bg-[var(--bg-surface-muted)] flex items-center justify-center cursor-pointer"
           >
@@ -741,7 +737,7 @@ export function ProductFormModal({
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="min-h-[42px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
           >
             انصراف
@@ -755,6 +751,7 @@ export function ProductFormModal({
           </button>
         </div>
       </motion.form>
+      {leaveQuestion}
     </div>
   );
 }

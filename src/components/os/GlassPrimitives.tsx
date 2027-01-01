@@ -50,7 +50,12 @@ export function trapTabKey(
 export function useFocusTrap(containerRef: { current: HTMLElement | null }, active: boolean) {
   useEffect(() => {
     if (!active) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => trapTabKey(event, containerRef.current);
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      // A question standing over this surface keeps the keyboard for itself.
+      const nearest = document.activeElement?.closest('[aria-modal="true"]');
+      if (nearest && nearest !== containerRef.current) return;
+      trapTabKey(event, containerRef.current);
+    };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [active, containerRef]);

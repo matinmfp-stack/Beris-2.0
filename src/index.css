@@ -1210,6 +1210,8 @@ input[type="range"] { min-height: 28px; }
   color: var(--text-primary);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
 }
+/* A dialog takes the keyboard when it opens; the ring belongs to what is inside it. */
+[role="dialog"][tabindex="-1"]:focus-visible { outline: none; }
 .detail-tab:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 1px; }
 .detail-tab-count { font-size: var(--fs-12); font-weight: 600; color: var(--text-secondary); }
 .detail-tab[data-tone="danger"] .detail-tab-count { color: var(--status-danger); }

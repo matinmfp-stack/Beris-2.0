@@ -6,6 +6,7 @@ import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber, TypedNumberInput } from './forms/TypedNumberInput.tsx';
+import { useFormDialog } from './os/useFormDialog.tsx';
 import type {
   CustomerGroup,
   Party,
@@ -135,14 +136,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
     }
   }, [open, party, users]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy });
 
   if (!open) return null;
 
@@ -216,9 +210,11 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div onClick={onClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
+      <div onClick={requestClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
       <motion.form
         ref={formRef}
+        {...dialogProps}
+        aria-labelledby="party-title"
         onSubmit={handleSubmit}
         initial={surface.initial}
         animate={surface.animate}
@@ -227,7 +223,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
       >
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div>
-            <h2 className="text-lg font-bold">
+            <h2 id="party-title" className="text-lg font-bold">
               {isEdit ? `ویرایش پرونده: ${party?.name}` : 'ایجاد پرونده جدید مشتری / تأمین‌کننده'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
@@ -236,7 +232,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="بستن"
             className="w-9 h-9 rounded-full hover:bg-[var(--bg-surface-muted)] flex items-center justify-center cursor-pointer"
           >
@@ -245,7 +241,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
+          <div role="alert" className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -276,8 +272,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">نام کامل شخص، مرکز یا شرکت *</label>
+                <label htmlFor="party-name" className="text-xs text-[var(--text-secondary)]">نام کامل شخص، مرکز یا شرکت *</label>
                 <input
+                  id="party-name"
                   type="text"
                   required
                   value={name}
@@ -288,8 +285,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نقش در کسب‌وکار</label>
+                <label htmlFor="party-type" className="text-xs text-[var(--text-secondary)]">نقش در کسب‌وکار</label>
                 <select
+                  id="party-type"
                   value={type}
                   onChange={(e) => setType(e.target.value as PartyType)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -301,8 +299,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">گروه / صنف مرکز</label>
+                <label htmlFor="party-customerGroup" className="text-xs text-[var(--text-secondary)]">گروه / صنف مرکز</label>
                 <select
+                  id="party-customerGroup"
                   value={customerGroup}
                   onChange={(e) => setCustomerGroup(e.target.value as CustomerGroup)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -316,8 +315,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره تماس اصلی</label>
+                <label htmlFor="party-phone" className="text-xs text-[var(--text-secondary)]">شماره تماس اصلی</label>
                 <input
+                  id="party-phone"
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -326,8 +326,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره تماس دوم / ثابت</label>
+                <label htmlFor="party-secondaryPhone" className="text-xs text-[var(--text-secondary)]">شماره تماس دوم / ثابت</label>
                 <input
+                  id="party-secondaryPhone"
                   type="text"
                   value={secondaryPhone}
                   onChange={(e) => setSecondaryPhone(e.target.value)}
@@ -337,8 +338,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نام رابط / مسئول خرید یا فروش</label>
+                <label htmlFor="party-contactPerson" className="text-xs text-[var(--text-secondary)]">نام رابط / مسئول خرید یا فروش</label>
                 <input
+                  id="party-contactPerson"
                   type="text"
                   value={contactPerson}
                   onChange={(e) => setContactPerson(e.target.value)}
@@ -347,8 +349,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد ملی / شناسه اقتصادی</label>
+                <label htmlFor="party-nationalOrEconomicId" className="text-xs text-[var(--text-secondary)]">کد ملی / شناسه اقتصادی</label>
                 <input
+                  id="party-nationalOrEconomicId"
                   type="text"
                   value={nationalOrEconomicId}
                   onChange={(e) => setNationalOrEconomicId(e.target.value)}
@@ -358,8 +361,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">ایمیل</label>
+                <label htmlFor="party-email" className="text-xs text-[var(--text-secondary)]">ایمیل</label>
                 <input
+                  id="party-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -375,8 +379,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">سطح تعرفه قیمت</label>
+                <label htmlFor="party-pricingTier" className="text-xs text-[var(--text-secondary)]">سطح تعرفه قیمت</label>
                 <select
+                  id="party-pricingTier"
                   value={pricingTier}
                   onChange={(e) => setPricingTier(e.target.value as PricingTier)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -400,8 +405,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               <QuantityInput label="مهلت تسویهٔ معمول" unit="روز" required value={paymentTermsDays} onChange={setPaymentTermsDays} />
 
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">مسئول فروش / بازاریاب اختصاصی</label>
+                <label htmlFor="party-assignedSalespersonId" className="text-xs text-[var(--text-secondary)]">مسئول فروش / بازاریاب اختصاصی</label>
                 <select
+                  id="party-assignedSalespersonId"
                   value={assignedSalespersonId}
                   onChange={(e) => setAssignedSalespersonId(e.target.value)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -418,8 +424,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               {(type === 'supplier' || type === 'both') && (
                 <>
                   <div>
-                    <label className="text-xs text-[var(--text-secondary)]">گروه کالاهای تأمینی (با ویرگول جدا کنید)</label>
+                    <label htmlFor="party-suppliedCategoriesText" className="text-xs text-[var(--text-secondary)]">گروه کالاهای تأمینی (با ویرگول جدا کنید)</label>
                     <input
+                      id="party-suppliedCategoriesText"
                       type="text"
                       value={suppliedCategoriesText}
                       onChange={(e) => setSuppliedCategoriesText(e.target.value)}
@@ -428,8 +435,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-[var(--text-secondary)]">برندهای قابل تأمین (با ویرگول جدا کنید)</label>
+                    <label htmlFor="party-suppliedBrandsText" className="text-xs text-[var(--text-secondary)]">برندهای قابل تأمین (با ویرگول جدا کنید)</label>
                     <input
+                      id="party-suppliedBrandsText"
                       type="text"
                       value={suppliedBrandsText}
                       onChange={(e) => setSuppliedBrandsText(e.target.value)}
@@ -447,8 +455,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شهر / منطقه</label>
+                <label htmlFor="party-city" className="text-xs text-[var(--text-secondary)]">شهر / منطقه</label>
                 <input
+                  id="party-city"
                   type="text"
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
@@ -457,8 +466,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد پستی</label>
+                <label htmlFor="party-postalCode" className="text-xs text-[var(--text-secondary)]">کد پستی</label>
                 <input
+                  id="party-postalCode"
                   type="text"
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
@@ -466,8 +476,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">نشانی دقیق</label>
+                <label htmlFor="party-address" className="text-xs text-[var(--text-secondary)]">نشانی دقیق</label>
                 <input
+                  id="party-address"
                   type="text"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
@@ -484,8 +495,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">موضوع پیگیری بعدی</label>
+                <label htmlFor="party-followUpNote" className="text-xs text-[var(--text-secondary)]">موضوع پیگیری بعدی</label>
                 <input
+                  id="party-followUpNote"
                   type="text"
                   value={followUpNote}
                   onChange={(e) => setFollowUpNote(e.target.value)}
@@ -494,8 +506,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">توضیحات کلی پرونده</label>
+                <label htmlFor="party-notes" className="text-xs text-[var(--text-secondary)]">توضیحات کلی پرونده</label>
                 <textarea
+                  id="party-notes"
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
@@ -509,7 +522,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="min-h-[42px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
           >
             انصراف
@@ -523,6 +536,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           </button>
         </div>
       </motion.form>
+      {leaveQuestion}
     </div>
   );
 }

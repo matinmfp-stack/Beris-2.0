@@ -356,7 +356,10 @@ export function ChecksView({
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-sm">{chk.partyName}</span>
+                    {/* The press itself is answered by the row. */}
+                    <button type="button" aria-label={`${chk.partyName}، چک ${toPersianDigits(chk.serialNumber)}`} className="font-semibold text-sm text-start cursor-pointer">
+                      {chk.partyName}
+                    </button>
                     <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-md font-medium ${meta.colorClass}`}>
                       <StatusIcon className="w-3.5 h-3.5" />
                       {chequeStatusLabel(chk)}

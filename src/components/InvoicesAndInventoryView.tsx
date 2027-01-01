@@ -279,7 +279,10 @@ export function InvoicesListView({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm">{inv.partyName}</span>
+                    {/* The press itself is answered by the row. */}
+                    <button type="button" aria-label={`${inv.partyName}، فاکتور ${inv.number}`} className="font-semibold text-sm text-start cursor-pointer">
+                      {inv.partyName}
+                    </button>
                     <span
                       className={`text-xs px-2 py-0.5 rounded-md font-medium ${
                         inv.status === 'confirmed'

@@ -34,6 +34,7 @@ import { wasSentBack, type HeldDrafts } from '../engine/approvals.ts';
 import { invoiceStages } from '../engine/documentStages.ts';
 import { DocumentStages } from './os/DocumentStages.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
+import { useFormDialog } from './os/useFormDialog.tsx';
 import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { SaleCreditLine } from './os/SaleCreditLine.tsx';
@@ -99,6 +100,8 @@ export function DetailPanel({
   const surface = materialise(reduced);
   // The panel sits on the left edge: it slides in from there and leaves the same way.
   const edgeX = reduced ? 0 : -48;
+  const detailRef = useRef<HTMLElement>(null);
+  const { dialogProps } = useFormDialog({ open: item !== null, panelRef: detailRef, onClose, reading: true });
 
   return (
     <AnimatePresence>
@@ -119,6 +122,8 @@ export function DetailPanel({
             initial={{ ...surface.initial, x: edgeX }}
             animate={{ ...surface.animate, x: 0 }}
             exit={{ ...surface.exit, x: edgeX }}
+            ref={detailRef}
+            {...dialogProps}
             aria-label="جزئیات انتخاب‌شده"
             className="mac-glass-window fixed top-0 left-0 bottom-0 w-full max-w-[360px] z-50 frosted-surface border-r border-[var(--border-hairline)] p-5 overflow-y-auto"
           >
@@ -280,8 +285,9 @@ export function DetailPanel({
                       )}
                       {c.status === 'in_flow' && c.direction === 'receivable' && parties.length > 1 && (
                         <div className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-2">
-                          <label className="text-xs font-medium">واگذاری (ظهرنویسی) به:</label>
+                          <label htmlFor="quick-endorseTo" className="text-xs font-medium">واگذاری (ظهرنویسی) به:</label>
                           <select
+                            id="quick-endorseTo"
                             value={endorseTo}
                             onChange={(e) => setEndorsePartyId(e.target.value)}
                             className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
@@ -873,16 +879,9 @@ export function QuickActionModal({
     }
   }, [modalType, prefillExpense]);
 
-  useEffect(() => {
-    if (!modalType) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalType, onClose]);
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({
+    open: modalType !== null, panelRef, onClose, busy, reading: modalType === 'help',
+  });
 
   const isInvoiceModal =
     modalType === 'sale' ||
@@ -1109,18 +1108,20 @@ export function QuickActionModal({
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1, transition: { duration: 0.18 } }}
-        onClick={onClose}
+        onClick={requestClose}
         className="scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs"
       />
       <motion.div
         ref={panelRef}
+        {...dialogProps}
+        aria-labelledby="quick-title"
         initial={modalSurface.initial}
         animate={modalSurface.animate}
         style={{ transformOrigin: '50% 100%', boxShadow: 'var(--edge-highlight), var(--shadow-floating)' }}
         className="relative w-full max-w-lg frosted-surface border border-[var(--border-hairline)] sm:rounded-3xl rounded-t-3xl p-5 z-10 max-h-[88vh] overflow-y-auto"
       >
         <div className="flex items-center justify-between pb-3 mb-4 border-b border-[var(--border-hairline)]">
-          <h2 className="text-lg font-bold">
+          <h2 id="quick-title" className="text-lg font-bold">
             {modalType === 'sale' && 'ثبت فاکتور فروش جدید'}
             {modalType === 'purchase' && 'ثبت فاکتور خرید جدید'}
             {modalType === 'sale_return' && 'ثبت برگشت از فروش'}
@@ -1132,7 +1133,7 @@ export function QuickActionModal({
             {modalType === 'product' && 'تعریف کالای جدید در انبار'}
             {modalType === 'help' && 'راهنمای بریس (Beris) و میانبرها'}
           </h2>
-          <button type="button" onClick={onClose} className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer">
+          <button type="button" onClick={requestClose} aria-label="بستن" className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1168,8 +1169,9 @@ export function QuickActionModal({
                     </select>
                   </label>
                   <div>
-                    <label className="text-xs text-[var(--text-secondary)]">نحوه تسویه</label>
+                    <label htmlFor="quick-paymentMode" className="text-xs text-[var(--text-secondary)]">نحوه تسویه</label>
                     <select
+                      id="quick-paymentMode"
                       value={paymentMode}
                       onChange={(e) => setPaymentMode(e.target.value as 'credit' | 'cash' | 'bank' | 'check')}
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
@@ -1254,6 +1256,7 @@ export function QuickActionModal({
                       <div className="flex items-center gap-2">
                         {products.length > 0 && (
                           <select
+                            aria-label={`کالای ردیف ${toPersianDigits(idx + 1)}`}
                             value={l.productId ?? ''}
                             onChange={(e) => {
                               const pr = products.find((p) => p.id === e.target.value);
@@ -1548,8 +1551,9 @@ export function QuickActionModal({
               ))}
             </fieldset>
             <div>
-              <label className="text-xs text-[var(--text-secondary)]">{chequePartyLabel}</label>
+              <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">{chequePartyLabel}</label>
               <select
+                id="quick-partyId"
                 aria-label={chequePartyLabel}
                 value={partyId}
                 onChange={(e) => setPartyId(e.target.value)}
@@ -1577,8 +1581,9 @@ export function QuickActionModal({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شناسه صیاد (۱۶ رقم)</label>
+                <label htmlFor="quick-sayadId" className="text-xs text-[var(--text-secondary)]">شناسه صیاد (۱۶ رقم)</label>
                 <input
+                  id="quick-sayadId"
                   type="text"
                   maxLength={16}
                   value={sayadId}
@@ -1588,8 +1593,9 @@ export function QuickActionModal({
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره سریال چک</label>
+                <label htmlFor="quick-serialNumber" className="text-xs text-[var(--text-secondary)]">شماره سریال چک</label>
                 <input
+                  id="quick-serialNumber"
                   type="text"
                   value={serialNumber}
                   onChange={(e) => setSerialNumber(e.target.value)}
@@ -1598,8 +1604,9 @@ export function QuickActionModal({
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نام بانک</label>
+                <label htmlFor="quick-bankName" className="text-xs text-[var(--text-secondary)]">نام بانک</label>
                 <input
+                  id="quick-bankName"
                   type="text"
                   aria-label="نام بانک"
                   value={bankName}
@@ -1716,8 +1723,9 @@ export function QuickActionModal({
               </div>
             )}
             <div>
-              <label className="text-xs text-[var(--text-secondary)]">شرح هزینه</label>
+              <label htmlFor="quick-expTitle" className="text-xs text-[var(--text-secondary)]">شرح هزینه</label>
               <input
+                id="quick-expTitle"
                 type="text"
                 aria-label="شرح هزینه"
                 value={expTitle}
@@ -1746,8 +1754,9 @@ export function QuickActionModal({
             <div className="grid grid-cols-2 gap-3">
               <MoneyInput label="مبلغ" valueRial={expAmountRial} onChange={setExpAmountRial} />
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">پرداخت از</label>
+                <label htmlFor="quick-expSource" className="text-xs text-[var(--text-secondary)]">پرداخت از</label>
                 <select
+                  id="quick-expSource"
                   value={expSource}
                   onChange={(e) => setExpSource(e.target.value as 'cash' | 'bank')}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
@@ -1788,8 +1797,9 @@ export function QuickActionModal({
         {modalType === 'party' && (
           <div className="space-y-3">
             <div>
-              <label className="text-xs text-[var(--text-secondary)]">نام کامل یا عنوان فروشگاه</label>
+              <label htmlFor="quick-newPartyName" className="text-xs text-[var(--text-secondary)]">نام کامل یا عنوان فروشگاه</label>
               <input
+                id="quick-newPartyName"
                 type="text"
                 value={newPartyName}
                 onChange={(e) => setNewPartyName(e.target.value)}
@@ -1799,8 +1809,9 @@ export function QuickActionModal({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نوع طرف‌حساب</label>
+                <label htmlFor="quick-newPartyType" className="text-xs text-[var(--text-secondary)]">نوع طرف‌حساب</label>
                 <select
+                  id="quick-newPartyType"
                   value={newPartyType}
                   onChange={(e) => setNewPartyType(e.target.value as 'customer' | 'supplier')}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
@@ -1810,8 +1821,9 @@ export function QuickActionModal({
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره تماس</label>
+                <label htmlFor="quick-newPartyPhone" className="text-xs text-[var(--text-secondary)]">شماره تماس</label>
                 <input
+                  id="quick-newPartyPhone"
                   type="text"
                   value={newPartyPhone}
                   onChange={(e) => setNewPartyPhone(e.target.value)}
@@ -1849,8 +1861,9 @@ export function QuickActionModal({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
+                <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
                 <select
+                  id="quick-partyId"
                   aria-label="طرف‌حساب"
                   value={partyId}
                   onChange={(e) => {
@@ -1869,8 +1882,9 @@ export function QuickActionModal({
                 </select>
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نوع تراکنش</label>
+                <label htmlFor="quick-settleDirection" className="text-xs text-[var(--text-secondary)]">نوع تراکنش</label>
                 <select
+                  id="quick-settleDirection"
                   aria-label="نوع تراکنش"
                   value={settleDirection}
                   onChange={(e) => setSettleDirection(e.target.value as 'receive' | 'pay')}
@@ -1885,8 +1899,9 @@ export function QuickActionModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <MoneyInput label="مبلغ" valueRial={settleAmountRial} onChange={setSettleAmountRial} />
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">حساب دریافت / پرداخت</label>
+                <label htmlFor="quick-settleChannel" className="text-xs text-[var(--text-secondary)]">حساب دریافت / پرداخت</label>
                 <select
+                  id="quick-settleChannel"
                   value={settleChannel}
                   onChange={(e) => setSettleChannel(e.target.value as 'cash' | 'bank')}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
@@ -1898,8 +1913,9 @@ export function QuickActionModal({
             </div>
 
             <div>
-              <label className="text-xs text-[var(--text-secondary)]">توضیح (اختیاری)</label>
+              <label htmlFor="quick-settleNotes" className="text-xs text-[var(--text-secondary)]">توضیح (اختیاری)</label>
               <input
+                id="quick-settleNotes"
                 type="text"
                 value={settleNotes}
                 onChange={(e) => setSettleNotes(e.target.value)}
@@ -1942,8 +1958,9 @@ export function QuickActionModal({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نام کالا</label>
+                <label htmlFor="quick-prodName" className="text-xs text-[var(--text-secondary)]">نام کالا</label>
                 <input
+                  id="quick-prodName"
                   type="text"
                   value={prodName}
                   onChange={(e) => setProdName(e.target.value)}
@@ -1952,8 +1969,9 @@ export function QuickActionModal({
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد کالا / بارکد (اختیاری)</label>
+                <label htmlFor="quick-prodSku" className="text-xs text-[var(--text-secondary)]">کد کالا / بارکد (اختیاری)</label>
                 <input
+                  id="quick-prodSku"
                   type="text"
                   value={prodSku}
                   onChange={(e) => setProdSku(e.target.value)}
@@ -1965,8 +1983,9 @@ export function QuickActionModal({
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">واحد</label>
+                <label htmlFor="quick-prodUnit" className="text-xs text-[var(--text-secondary)]">واحد</label>
                 <input
+                  id="quick-prodUnit"
                   type="text"
                   value={prodUnit}
                   onChange={(e) => setProdUnit(e.target.value)}
@@ -2079,6 +2098,7 @@ export function QuickActionModal({
           </div>
         )}
       </motion.div>
+      {leaveQuestion}
     </div>
   );
 }
