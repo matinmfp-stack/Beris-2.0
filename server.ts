@@ -2296,7 +2296,8 @@ app.post(
           : biz.settings.currencyDisplay ?? 'toman',
       enabledModules: tradeSettings.enabledModules,
       ...(tradeSettings.trade ? { trade: tradeSettings.trade } : {}),
-      uiMode: uiMode === 'simple' || uiMode === 'pro' ? uiMode : biz.settings.uiMode ?? 'pro',
+      // Not chosen stays not chosen: the view then follows the number of people (SHL-06).
+      uiMode: uiMode === 'simple' || uiMode === 'pro' ? uiMode : biz.settings.uiMode,
       inventoryValuationMethod:
         inventoryValuationMethod === 'fifo' || inventoryValuationMethod === 'weighted_avg'
           ? inventoryValuationMethod
