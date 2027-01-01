@@ -26,8 +26,9 @@ import type {
 } from '../engine/types.ts';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
-import { ChequeBounceForm, type ChequeBounce } from './ChequeBounceForm.tsx';
-import { CHEQUE_STATUS_FA, chequeClearedQuestion } from './chequeWords.ts';
+import { ChequeBounceForm, ChequeReturnForm, type ChequeBounce } from './ChequeBounceForm.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
+import { chequeClearedQuestion, chequeStatusLabel, chequeStepBackNote } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { wasSentBack } from '../engine/approvals.ts';
 import { invoiceStages } from '../engine/documentStages.ts';
@@ -49,6 +50,8 @@ interface DetailPanelProps {
   checks: CheckRecord[];
   onClose: () => void;
   onChangeCheckStatus: (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string, bounce?: ChequeBounce) => Promise<void>;
+  /** Takes back the last step of a cheque; absent when this person may not. */
+  onStepBackCheck?: (check: CheckRecord, reason: string) => Promise<void>;
   onSendReminder: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
   onConfirmDraft: (invoiceId: string) => Promise<void>;
   onSendAgain?: (invoiceId: string) => Promise<void>;
@@ -66,6 +69,7 @@ export function DetailPanel({
   checks,
   onClose,
   onChangeCheckStatus,
+  onStepBackCheck,
   onSendReminder,
   onConfirmDraft,
   onSendAgain,
@@ -169,6 +173,7 @@ export function DetailPanel({
               const c = item.check;
               const checkParty = parties.find((p) => p.id === c.partyId);
               const pSummary = checkParty ? computePartyBalance(checkParty, [], checks, [], today) : undefined;
+              const endorseTo = endorsePartyId !== c.partyId ? endorsePartyId : (parties.find((p) => p.id !== c.partyId)?.id ?? '');
               return (
                 <div className="space-y-4">
                   <div>
@@ -217,15 +222,18 @@ export function DetailPanel({
 
                   <div className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs space-y-1 tabular-nums">
                     <div>شناسه صیاد (۱۶ رقم): {toPersianDigits(c.sayadId)}</div>
-                    <div>وضعیت فعلی: {CHEQUE_STATUS_FA[c.status]}</div>
+                    <div>وضعیت فعلی: {chequeStatusLabel(c)}</div>
                     {c.status === 'bounced' && c.bounceReason && (
                       <div>برگشت: {c.bouncedDateIso ? `${jalaliDateLabel(c.bouncedDateIso)} · ` : ''}{c.bounceReason}</div>
+                    )}
+                    {c.status === 'returned' && c.returnedReason && (
+                      <div>{chequeStatusLabel(c)}: {c.returnedDateIso ? `${jalaliDateLabel(c.returnedDateIso)} · ` : ''}{c.returnedReason}</div>
                     )}
                     {c.endorsedToPartyName && <div>واگذار شده به: {c.endorsedToPartyName}</div>}
                   </div>
 
                   {/* Status Flow Actions */}
-                  {(c.status === 'in_flow' || c.status === 'deposited' || c.status === 'bounced') && (
+                  {(c.status === 'in_flow' || c.status === 'deposited' || c.status === 'bounced' || c.status === 'endorsed') && (
                     <div className="space-y-2 pt-2">
                       <div className="text-xs font-semibold text-[var(--text-secondary)]">تغییر وضعیت در چرخه چک:</div>
                       {c.status === 'in_flow' && (
@@ -238,16 +246,18 @@ export function DetailPanel({
                           خواباندن چک به بانک
                         </button>
                       )}
-                      <ConfirmAction
-                        key={`cleared:${c.id}`}
-                        disabled={chequeBusy}
-                        question={chequeClearedQuestion(c)}
-                        confirmLabel="بله، وصول شد"
-                        onConfirm={() => onChangeCheckStatus(c.id, 'cleared')}
-                        className="w-full min-h-[42px] rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        تأیید وصول شدن چک ✓
-                      </ConfirmAction>
+                      {c.status !== 'endorsed' && (
+                        <ConfirmAction
+                          key={`cleared:${c.id}`}
+                          disabled={chequeBusy}
+                          question={chequeClearedQuestion(c)}
+                          confirmLabel="بله، وصول شد"
+                          onConfirm={() => onChangeCheckStatus(c.id, 'cleared')}
+                          className="w-full min-h-[42px] rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          تأیید وصول شدن چک ✓
+                        </ConfirmAction>
+                      )}
                       {c.status !== 'bounced' && (
                         <ChequeBounceForm
                           key={`bounced:${c.id}`}
@@ -256,15 +266,23 @@ export function DetailPanel({
                           onConfirm={(bounce) => changeCheque(c.id, 'bounced', undefined, bounce)}
                         />
                       )}
+                      {(c.status === 'in_flow' || c.status === 'bounced') && (
+                        <ChequeReturnForm
+                          key={`returned:${c.id}`}
+                          check={c}
+                          disabled={chequeBusy}
+                          onConfirm={(event) => changeCheque(c.id, 'returned', undefined, event)}
+                        />
+                      )}
                       {c.status === 'in_flow' && c.direction === 'receivable' && parties.length > 1 && (
                         <div className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-2">
                           <label className="text-xs font-medium">واگذاری (ظهرنویسی) به:</label>
                           <select
-                            value={endorsePartyId}
+                            value={endorseTo}
                             onChange={(e) => setEndorsePartyId(e.target.value)}
                             className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
                           >
-                            {parties.map((p) => (
+                            {parties.filter((p) => p.id !== c.partyId).map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.name}
                               </option>
@@ -273,7 +291,7 @@ export function DetailPanel({
                           <button
                             type="button"
                             disabled={chequeBusy}
-                            onClick={() => void changeCheque(c.id, 'endorsed', endorsePartyId)}
+                            onClick={() => void changeCheque(c.id, 'endorsed', endorseTo)}
                             className="w-full disabled:opacity-50 min-h-[38px] rounded-full bg-[var(--brand-gold)] text-white text-xs font-medium cursor-pointer"
                           >
                             ثبت واگذاری چک
@@ -286,6 +304,25 @@ export function DetailPanel({
                         </p>
                       )}
                     </div>
+                  )}
+
+                  {onStepBackCheck && chequeStepBackNote(c) && (
+                    c.status === 'in_flow' && (c.invoiceId || c.settlementPaymentId) ? (
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                        این چک همراه {c.invoiceId ? 'یک فاکتور' : 'یک دریافت یا پرداخت'} ثبت شده است؛ اگر اشتباه است، همان سند را برگردانید.
+                      </p>
+                    ) : (
+                      <ReverseWithReason
+                        key={`back:${c.id}:${c.status}`}
+                        what="چک"
+                        label={c.status === 'in_flow' ? 'باطل‌کردن ثبت این چک' : 'اصلاح آخرین گام'}
+                        buttonText={c.status === 'in_flow' ? 'باطل‌کردن ثبت این چک' : 'اصلاح آخرین گام'}
+                        submitLabel={c.status === 'in_flow' ? 'بله، باطل شود' : 'بله، برگردانده شود'}
+                        note={chequeStepBackNote(c) ?? undefined}
+                        buttonClass="w-full min-h-[40px] rounded-full border border-[var(--border-hairline)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer"
+                        onReverse={(reason) => onStepBackCheck(c, reason)}
+                      />
+                    )
                   )}
 
                   {c.direction === 'receivable' && (

@@ -69,6 +69,7 @@ import {
   postLoanOpeningTx,
 } from '../services/assetLoanService.ts';
 import { createEmployeeTx, setEmployeeStatusTx, updateEmployeeTx } from '../services/employeeService.ts';
+import { stepBackCheckTx } from '../services/checkService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { reverseEntryTx } from '../services/journalReversalService.ts';
@@ -1379,6 +1380,16 @@ export function registerExtensionRoutes(app: Express): void {
         res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : 'خطا در ثبت سند حسابداری.' });
       }
     }
+  );
+
+  // Takes back the last step of a cheque that was pressed by mistake; before any step, its registration
+  app.post(
+    '/api/checks/:id/step-back',
+    requireAuth,
+    requirePermission('finance.check.manage'),
+    serviceMutation('این اصلاح انجام نشد.', (actor, id, body) =>
+      stepBackCheckTx(db, actor, { checkId: id, expectedStatus: body.expectedStatus, reason: body.reason })
+    )
   );
 
   // Takes back a manual entry or an expense with a mirror entry

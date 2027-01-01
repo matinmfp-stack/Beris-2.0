@@ -482,7 +482,8 @@ export interface InvoiceRecord extends ComputedInvoice {
 
 export type CheckDirection = 'receivable' | 'payable';
 /** `cancelled`: the invoice or payment the cheque belonged to was reversed. */
-export type CheckStatus = 'in_flow' | 'deposited' | 'cleared' | 'bounced' | 'endorsed' | 'cancelled';
+/** `returned`: handed back to the person who wrote it, or ours taken back; the debt it covered is open. */
+export type CheckStatus = 'in_flow' | 'deposited' | 'cleared' | 'bounced' | 'endorsed' | 'returned' | 'cancelled';
 
 export interface ChequeDetails {
   sayadId: string;
@@ -511,6 +512,9 @@ export interface CheckRecord {
   /** Why and on which day it last bounced; absent for cheques that bounced before this was asked. */
   bounceReason?: string;
   bouncedDateIso?: string;
+  /** Why and on which day it was given back (or ours was taken back). */
+  returnedReason?: string;
+  returnedDateIso?: string;
   notes?: string;
   version?: number;
   createdAt: string;

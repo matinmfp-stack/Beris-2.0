@@ -507,11 +507,12 @@ export function generateJournalForInvoice(
 }
 
 const VALID_CHECK_TRANSITIONS: Record<CheckStatus, CheckStatus[]> = {
-  in_flow: ['deposited', 'cleared', 'bounced', 'endorsed'],
+  in_flow: ['deposited', 'cleared', 'bounced', 'endorsed', 'returned'],
   deposited: ['cleared', 'bounced'],
   cleared: [],
-  bounced: ['deposited', 'cleared'], // re-presented check
-  endorsed: [],
+  bounced: ['deposited', 'cleared', 'returned'], // re-presented check
+  endorsed: ['bounced'], // it comes back to us
+  returned: [],
   cancelled: [],
 };
 
@@ -590,6 +591,10 @@ export function generateJournalForCheckStatusChange(
     // Memo transition: check is placed at bank for collection, not yet cleared
     return null;
   }
+  if (nextStatus === 'returned' && previousStatus === 'bounced') {
+    // The bounce has already opened the debt again; only the paper changes hands.
+    return null;
+  }
   if (nextStatus === 'endorsed') {
     if (check.direction !== 'receivable') {
       throw new Error('فقط چک دریافتی قابل واگذاری (ظهرنویسی) است.');
@@ -637,7 +642,13 @@ export function generateJournalForCheckStatusChange(
           creditRial: check.amountRial,
         },
       ];
-    } else if (nextStatus === 'bounced') {
+    } else if (nextStatus === 'bounced' || nextStatus === 'returned') {
+      // A cheque that was given on is no longer ours in 1120: both debts it had closed are open again.
+      const givenOnTo = previousStatus === 'endorsed' ? check.endorsedToPartyId : undefined;
+      if (previousStatus === 'endorsed' && !givenOnTo) {
+        throw new Error('گیرندهٔ این چک واگذارشده ثبت نشده است.');
+      }
+      const creditAccount: AccountCode = givenOnTo ? '2100' : '1120';
       lines = [
         {
           accountCode: '1100',
@@ -647,9 +658,9 @@ export function generateJournalForCheckStatusChange(
           creditRial: 0,
         },
         {
-          accountCode: '1120',
-          accountName: ACCOUNT_NAMES['1120'],
-          partyId: check.partyId,
+          accountCode: creditAccount,
+          accountName: ACCOUNT_NAMES[creditAccount],
+          partyId: givenOnTo ?? check.partyId,
           debitRial: 0,
           creditRial: check.amountRial,
         },
@@ -708,7 +719,7 @@ export function generateJournalForCheckStatusChange(
           creditRial: check.amountRial,
         },
       ];
-    } else if (nextStatus === 'bounced') {
+    } else if (nextStatus === 'bounced' || nextStatus === 'returned') {
       lines = [
         {
           accountCode: '2120',
@@ -737,6 +748,7 @@ export function generateJournalForCheckStatusChange(
     cleared: 'وصول شده',
     bounced: 'برگشتی',
     endorsed: 'واگذار شده (ظهرنویسی)',
+    returned: check.direction === 'receivable' ? 'پس‌داده‌شده' : 'پس‌گرفته‌شده',
     cancelled: 'باطل‌شده',
   };
 

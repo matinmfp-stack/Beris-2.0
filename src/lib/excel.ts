@@ -69,6 +69,7 @@ export function downloadBusinessExcelWorkbook(params: {
     cleared: 'وصول شده',
     bounced: 'برگشتی',
     endorsed: 'واگذار شده',
+    returned: 'پس‌داده‌شده',
     cancelled: 'باطل‌شده',
   };
 

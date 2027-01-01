@@ -384,6 +384,7 @@ describe('Security guards and idempotent database migrations', () => {
       '049_recovered_staff_advances',
       '050_cheque_bounce_reason',
       '051_employee_end_date',
+      '052_cheque_returned_reason',
       '057_delivery_invoice_link',
       '060_free_bank_lines_of_reversed_settlements',
     ]);

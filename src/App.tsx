@@ -3102,6 +3102,15 @@ export default function App() {
             setDetailItem(null);
             showToast('وضعیت چک به‌روز شد ✓');
           }}
+          onStepBackCheck={
+            grantedPermissions.has('finance.check.manage')
+              ? async (check, reason) => {
+                  await apiMutate(`/api/checks/${check.id}/step-back`, 'POST', { expectedStatus: check.status, reason }, 'اصلاح آخرین گام چک');
+                  setDetailItem(null);
+                  showToast(check.status === 'in_flow' ? 'ثبت چک باطل شد ✓' : 'آخرین گام چک برگردانده شد ✓');
+                }
+              : undefined
+          }
           onSendReminder={saveReminder}
           onConfirmDraft={handleConfirmDraft}
           onSendAgain={handleSendAgain}

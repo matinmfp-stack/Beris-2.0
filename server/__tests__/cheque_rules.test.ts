@@ -88,3 +88,27 @@ it('FIN-18: a cheque of ours lowers what we owe, and an unclear direction is not
   expect((await post('/api/checks', cheque('9100000000000002', { direction: 'pay' }))).status).toBe(400);
   expect(books()).toEqual(before);
 });
+
+it('FIN-21: a wrong step is taken back once over the network, with the day and reason of a return', async () => {
+  const { body } = await post('/api/checks', cheque('9100000000000003'));
+  const id = body.check.id as string;
+  expect((await post(`/api/checks/${id}/status`, { nextStatus: 'cleared' })).status).toBe(200);
+  const before = count('journal_entries');
+  const send = (key: string) =>
+    fetch(`${srv.base}/api/checks/${id}/step-back`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner}`, 'Idempotency-Key': key },
+      body: JSON.stringify({ expectedStatus: 'cleared', reason: 'اشتباه زده شد' }),
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const [a, b] = await Promise.all([send('back_1'), send('back_1')]);
+  expect([a.status, b.status, b.body]).toEqual([200, 200, a.body]);
+  expect(a.body.status).toBe('in_flow');
+  // Another press, from a screen that still shows the old step, does not take a second step back.
+  expect((await send('back_2')).status).toBe(409);
+  expect(count('journal_entries')).toBe(before + 1);
+
+  expect((await post(`/api/checks/${id}/status`, { nextStatus: 'returned' })).status).toBe(400);
+  expect((await post(`/api/checks/${id}/status`, { nextStatus: 'returned', reason: 'نقد پرداخت شد', dateIso: today })).status).toBe(200);
+  const shown = (await srv.call(owner, 'GET', '/api/workspace')).body.checks.find((c: { id: string }) => c.id === id);
+  expect(shown).toMatchObject({ status: 'returned', returnedReason: 'نقد پرداخت شد', returnedDateIso: today });
+});

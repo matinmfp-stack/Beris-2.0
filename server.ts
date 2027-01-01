@@ -985,8 +985,8 @@ app.post(
         execute: () => {
           changeCheckStatusTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
             checkId: String(req.params.id), nextStatus, endorsedToPartyId, expectedVersion,
-            // The person names the day of a bounce only; every other step is dated today.
-            ...(nextStatus === 'bounced' ? { reason, dateIso } : {}),
+            // The person names the day of a bounce or a return only; every other step is dated today.
+            ...(nextStatus === 'bounced' || nextStatus === 'returned' ? { reason, dateIso } : {}),
           });
           return { statusCode: 200, body: { ok: true, status: nextStatus } };
         },

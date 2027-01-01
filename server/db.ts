@@ -1607,6 +1607,8 @@ export function getWorkspaceSnapshot(
       settlement_payment_id: string | null;
       bounce_reason: string | null;
       bounced_date_iso: string | null;
+      returned_reason: string | null;
+      returned_date_iso: string | null;
       notes: string;
       version?: number;
       created_at: string;
@@ -1631,6 +1633,8 @@ export function getWorkspaceSnapshot(
     settlementPaymentId: r.settlement_payment_id ?? undefined,
     bounceReason: r.bounce_reason ?? undefined,
     bouncedDateIso: r.bounced_date_iso ?? undefined,
+    returnedReason: r.returned_reason ?? undefined,
+    returnedDateIso: r.returned_date_iso ?? undefined,
     notes: r.notes,
     version: r.version ?? 1,
     createdAt: r.created_at,
