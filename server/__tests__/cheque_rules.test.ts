@@ -51,3 +51,28 @@ it('FIN-26: an empty serial, bank or due date is asked for, never filled in', as
   }
   expect(books()).toEqual(before);
 });
+
+it('FIN-20: a bounce is recorded with its reason and day, and only with both', async () => {
+  const day = (back: number) => new Date(Date.parse(today) - back * 86_400_000).toISOString().slice(0, 10);
+  const { body } = await post('/api/checks', cheque('6666666666666666', { issueDateIso: day(10) }));
+  const id = body.check.id as string;
+  const bounce = (more: object) => post(`/api/checks/${id}/status`, { nextStatus: 'bounced', ...more });
+  const before = books();
+  for (const more of [{}, { reason: 'کسری موجودی' }, { dateIso: today }, { reason: ' ', dateIso: today }, { reason: 'کسری موجودی', dateIso: day(-1) }, { reason: 'کسری موجودی', dateIso: day(11) }, { reason: 'کسری موجودی', dateIso: '1405/10/01' }]) {
+    expect((await bounce(more)).status, JSON.stringify(more)).toBe(400);
+  }
+  expect(books()).toEqual(before);
+
+  expect((await bounce({ reason: 'کسری موجودی', dateIso: day(2) })).status).toBe(200);
+  const ws = (await srv.call(owner, 'GET', '/api/workspace')).body;
+  expect(ws.checks.find((c: { id: string }) => c.id === id)).toMatchObject({ status: 'bounced', bounceReason: 'کسری موجودی', bouncedDateIso: day(2) });
+  const entry = srv.db.prepare("SELECT date_iso FROM journal_entries WHERE reference_id = ? AND id LIKE '%bounced%'").get(id);
+  expect(entry).toEqual({ date_iso: day(2) });
+  const log = srv.db.prepare("SELECT summary FROM audit_logs WHERE target_id = ? ORDER BY rowid DESC LIMIT 1").get(id) as { summary: string };
+  expect(log.summary).toContain('کسری موجودی');
+
+  // Only a bounce takes a day from the request: a collection is still dated today.
+  const other = (await post('/api/checks', cheque('7777777777777777', { issueDateIso: day(10) }))).body.check.id as string;
+  expect((await post(`/api/checks/${other}/status`, { nextStatus: 'cleared', dateIso: day(5) })).status).toBe(200);
+  expect(srv.db.prepare("SELECT date_iso FROM journal_entries WHERE reference_id = ? AND id LIKE '%cleared%'").get(other)).toEqual({ date_iso: today });
+});

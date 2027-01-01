@@ -47,6 +47,6 @@ describe('documents entered later on their own date', () => {
     changeCheckStatusTx(db, owner, { checkId: check.id, nextStatus: 'cleared', dateIso: '2025-05-03' });
     expect(dates()).toEqual(['2025-04-01', '2025-05-03']);
 
-    expect(() => changeCheckStatusTx(db, owner, { checkId: check.id, nextStatus: 'bounced', dateIso: '2999-01-01' })).toThrow(/آینده/);
+    expect(() => changeCheckStatusTx(db, owner, { checkId: check.id, nextStatus: 'bounced', reason: 'کسری موجودی', dateIso: '2999-01-01' })).toThrow(/آینده/);
   });
 });

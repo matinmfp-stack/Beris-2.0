@@ -1921,6 +1921,14 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    id: 50,
+    name: '050_cheque_bounce_reason',
+    run: (db) => {
+      db.exec('ALTER TABLE checks ADD COLUMN bounce_reason TEXT');
+      db.exec('ALTER TABLE checks ADD COLUMN bounced_date_iso TEXT');
+    },
+  },
+  {
     id: 60,
     name: '060_free_bank_lines_of_reversed_settlements',
     run: (db) => {

@@ -23,7 +23,8 @@ import type {
 } from '../engine/types.ts';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
-import { chequeClearedQuestion } from './chequeWords.ts';
+import { ChequeBounceForm, type ChequeBounce } from './ChequeBounceForm.tsx';
+import { CHEQUE_STATUS_FA, chequeClearedQuestion } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { wasSentBack } from '../engine/approvals.ts';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
@@ -40,7 +41,7 @@ interface DetailPanelProps {
   parties: Party[];
   checks: CheckRecord[];
   onClose: () => void;
-  onChangeCheckStatus: (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string) => Promise<void>;
+  onChangeCheckStatus: (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string, bounce?: ChequeBounce) => Promise<void>;
   onSendReminder: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
   onConfirmDraft: (invoiceId: string) => Promise<void>;
   onSendAgain?: (invoiceId: string) => Promise<void>;
@@ -64,10 +65,10 @@ export function DetailPanel({
   const { run: runOnce, isBusy: isRunning } = useAsyncAction();
   const [chequeError, setChequeError] = useState<{ checkId: string; message: string } | null>(null);
   const chequeBusy = isRunning('cheque');
-  const changeCheque = async (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string) => {
+  const changeCheque = async (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string, bounce?: ChequeBounce) => {
     setChequeError(null);
     try {
-      await runOnce('cheque', () => onChangeCheckStatus(checkId, nextStatus, endorsedToPartyId));
+      await runOnce('cheque', () => onChangeCheckStatus(checkId, nextStatus, endorsedToPartyId, bounce));
     } catch (err) {
       setChequeError({ checkId, message: err instanceof Error ? err.message : 'تغییر وضعیت چک انجام نشد.' });
     }
@@ -203,7 +204,10 @@ export function DetailPanel({
 
                   <div className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs space-y-1 tabular-nums">
                     <div>شناسه صیاد (۱۶ رقم): {toPersianDigits(c.sayadId)}</div>
-                    <div>وضعیت فعلی: {c.status}</div>
+                    <div>وضعیت فعلی: {CHEQUE_STATUS_FA[c.status]}</div>
+                    {c.status === 'bounced' && c.bounceReason && (
+                      <div>برگشت: {c.bouncedDateIso ? `${jalaliDateLabel(c.bouncedDateIso)} · ` : ''}{c.bounceReason}</div>
+                    )}
                     {c.endorsedToPartyName && <div>واگذار شده به: {c.endorsedToPartyName}</div>}
                   </div>
 
@@ -232,14 +236,12 @@ export function DetailPanel({
                         تأیید وصول شدن چک ✓
                       </ConfirmAction>
                       {c.status !== 'bounced' && (
-                        <button
-                          type="button"
+                        <ChequeBounceForm
+                          key={`bounced:${c.id}`}
+                          check={c}
                           disabled={chequeBusy}
-                          onClick={() => void changeCheque(c.id, 'bounced')}
-                          className="w-full disabled:opacity-50 min-h-[40px] rounded-full border border-[var(--status-danger)] text-[var(--status-danger)] text-xs font-medium cursor-pointer"
-                        >
-                          ثبت برگشت خوردن چک
-                        </button>
+                          onConfirm={(bounce) => changeCheque(c.id, 'bounced', undefined, bounce)}
+                        />
                       )}
                       {c.status === 'in_flow' && c.direction === 'receivable' && parties.length > 1 && (
                         <div className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-2">

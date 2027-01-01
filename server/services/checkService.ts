@@ -4,7 +4,7 @@ import {
   generateJournalForCheckReceipt,
   validateSayadId,
 } from '../../src/engine/accounting.ts';
-import { isIsoDate } from '../../src/engine/jalali.ts';
+import { isIsoDate, jalaliDateLabel } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type { CheckRecord, CheckStatus } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
@@ -139,13 +139,19 @@ export interface ChangeCheckStatusInput {
   nextStatus: unknown;
   endorsedToPartyId?: unknown;
   expectedVersion?: unknown;
-  /** The day it happened, when history is entered later; today otherwise. The HTTP route does not take one. */
+  /** The day it happened: required for a bounce; when history is entered later for the rest, today otherwise. */
   dateIso?: string;
+  /** Why it bounced; required for a bounce. */
+  reason?: unknown;
 }
 
 /** Moves a cheque to its next status and posts the matching entry. */
 export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: ChangeCheckStatusInput): void {
   const { nextStatus, endorsedToPartyId, expectedVersion } = p;
+  const bounced = nextStatus === 'bounced';
+  const reason = bounced && typeof p.reason === 'string' ? p.reason.trim().slice(0, 200) : '';
+  if (bounced && reason.length < 3) throw new HttpServiceError(400, 'دلیل برگشت چک را بنویسید.');
+  if (bounced && !p.dateIso) throw new HttpServiceError(400, 'تاریخ برگشت چک را وارد کنید.');
   runInTransaction(db, () => {
   const row = db
     .prepare('SELECT * FROM checks WHERE id = ? AND business_id = ?')
@@ -176,6 +182,9 @@ export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: Chan
   assertActorAmountLimit(resolveActorAuth(db, s), Number(row.amount_rial), { alone: false });
 
   const actionDateIso = resolveActionDateIso(p.dateIso);
+  if (bounced && actionDateIso < row.issue_date_iso) {
+    throw new HttpServiceError(400, 'تاریخ برگشت چک نمی‌تواند پیش از تاریخ صدور آن باشد.');
+  }
   assertExpectedVersion(expectedVersion, row.version ?? 1, row);
   assertPeriodNotLocked(actionDateIso, getBusinessRecord(db, s.businessId).settings.lockedUntilIso);
   let endorsedName: string | undefined;
@@ -230,6 +239,9 @@ export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: Chan
     check.id,
     s.businessId
   );
+  if (bounced) {
+    db.prepare('UPDATE checks SET bounce_reason = ?, bounced_date_iso = ? WHERE id = ? AND business_id = ?').run(reason, actionDateIso, check.id, s.businessId);
+  }
 
   if (journal) {
     db.prepare(
@@ -256,9 +268,9 @@ export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: Chan
     action: 'تغییر وضعیت چک',
     targetType: 'check',
     targetId: check.id,
-    summary: `وضعیت چک ${check.serialNumber} از ${row.status} به ${nextStatus} تغییر یافت`,
+    summary: `وضعیت چک ${check.serialNumber} از ${row.status} به ${nextStatus} تغییر یافت${bounced ? ` (${reason}، ${jalaliDateLabel(actionDateIso)})` : ''}`,
     beforeJson: JSON.stringify({ status: row.status, version: row.version ?? 1 }),
-    afterJson: JSON.stringify({ status: nextStatus, endorsedToPartyId: endorsedToPartyId ?? null }),
+    afterJson: JSON.stringify({ status: nextStatus, endorsedToPartyId: endorsedToPartyId ?? null, ...(bounced ? { reason, dateIso: actionDateIso } : {}) }),
   });
   });
 }

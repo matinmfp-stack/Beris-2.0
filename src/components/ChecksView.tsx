@@ -6,7 +6,7 @@ import { formatToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
 import type { CheckRecord, CheckStatus, Party } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
-import { chequeClearedQuestion } from './chequeWords.ts';
+import { CHEQUE_STATUS_FA, chequeClearedQuestion } from './chequeWords.ts';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
@@ -27,32 +27,32 @@ const STATUS_META: Record<
   { label: string; colorClass: string; icon: typeof Clock }
 > = {
   in_flow: {
-    label: 'در جریان',
+    label: CHEQUE_STATUS_FA.in_flow,
     colorClass: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
     icon: Clock,
   },
   deposited: {
-    label: 'خوابانده',
+    label: CHEQUE_STATUS_FA.deposited,
     colorClass: 'text-slate-700 dark:text-slate-300 bg-slate-500/12',
     icon: Landmark,
   },
   cleared: {
-    label: 'وصول شده',
+    label: CHEQUE_STATUS_FA.cleared,
     colorClass: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
     icon: CheckCircle2,
   },
   bounced: {
-    label: 'برگشتی',
+    label: CHEQUE_STATUS_FA.bounced,
     colorClass: 'text-red-700 dark:text-red-300 bg-red-500/12',
     icon: AlertTriangle,
   },
   endorsed: {
-    label: 'واگذار شده',
+    label: CHEQUE_STATUS_FA.endorsed,
     colorClass: 'text-teal-700 dark:text-teal-300 bg-teal-500/12',
     icon: Repeat,
   },
   cancelled: {
-    label: 'باطل‌شده',
+    label: CHEQUE_STATUS_FA.cancelled,
     colorClass: 'text-[var(--text-secondary)] bg-black/5 dark:bg-white/10',
     icon: XCircle,
   },
@@ -370,6 +370,12 @@ export function ChecksView({
                     <span>{chk.bankName}</span>
                     <span>·</span>
                     <span>سررسید {jalaliDateLabel(chk.dueDateIso)}</span>
+                    {chk.status === 'bounced' && chk.bounceReason && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[var(--status-danger)]">علت برگشت: {chk.bounceReason}</span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

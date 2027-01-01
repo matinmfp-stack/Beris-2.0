@@ -466,6 +466,9 @@ export interface CheckRecord {
   endorsedToPartyName?: string;
   invoiceId?: string;
   settlementPaymentId?: string;
+  /** Why and on which day it last bounced; absent for cheques that bounced before this was asked. */
+  bounceReason?: string;
+  bouncedDateIso?: string;
   notes?: string;
   version?: number;
   createdAt: string;

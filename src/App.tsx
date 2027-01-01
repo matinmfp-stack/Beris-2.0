@@ -3092,12 +3092,12 @@ export default function App() {
           parties={workspace.parties}
           checks={workspace.checks}
           onClose={() => setDetailItem(null)}
-          onChangeCheckStatus={async (checkId, nextStatus, endorsedToPartyId) => {
+          onChangeCheckStatus={async (checkId, nextStatus, endorsedToPartyId, bounce) => {
             const existing = workspace.checks.find((c) => c.id === checkId);
             await apiMutate(
               `/api/checks/${checkId}/status`,
               'POST',
-              { nextStatus, endorsedToPartyId },
+              { nextStatus, endorsedToPartyId, ...bounce },
               'تغییر وضعیت چک',
               existing?.version
             );

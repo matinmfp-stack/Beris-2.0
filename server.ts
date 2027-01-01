@@ -973,7 +973,7 @@ app.post(
   requirePermission('finance.check.manage'),
   (req: AuthenticatedRequest, res) => {
     const s = req.session!;
-    const { nextStatus, endorsedToPartyId, expectedVersion } = req.body ?? {};
+    const { nextStatus, endorsedToPartyId, expectedVersion, reason, dateIso } = req.body ?? {};
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
 
     try {
@@ -985,6 +985,8 @@ app.post(
         execute: () => {
           changeCheckStatusTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
             checkId: String(req.params.id), nextStatus, endorsedToPartyId, expectedVersion,
+            // The person names the day of a bounce only; every other step is dated today.
+            ...(nextStatus === 'bounced' ? { reason, dateIso } : {}),
           });
           return { statusCode: 200, body: { ok: true, status: nextStatus } };
         },
