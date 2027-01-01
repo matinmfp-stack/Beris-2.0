@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import compression from 'compression';
@@ -2239,12 +2240,23 @@ registerSearchRoutes(app);
 registerWorkbookIntelligenceRoutes(app);
 app.use(apiNotFoundHandler);
 
+/** The only parts of the project a browser needs in development. Real paths, because node_modules may be a link. */
+function clientSourcePaths(root: string): string[] {
+  return ['index.html', 'src', 'public', 'node_modules']
+    .map((name) => path.join(root, name))
+    .filter((target) => fs.existsSync(target))
+    .map((target) => fs.realpathSync(target));
+}
+
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
-  // Only this computer can reach the server when HOST is 127.0.0.1; the default accepts the whole network.
-  const HOST = process.env.HOST || '0.0.0.0';
-  // The Windows test build serves the built client without being a production deployment.
-  const serveBuiltClient = process.env.NODE_ENV === 'production' || process.env.BERIS_SERVE_BUILT_CLIENT === '1';
+  // Only this computer can reach the server unless HOST opens it (HOST=0.0.0.0 accepts the whole network).
+  const HOST = process.env.HOST || '127.0.0.1';
+  // `npm start` (--built) and the Windows test build serve the built client without being a production deployment.
+  const serveBuiltClient =
+    process.env.NODE_ENV === 'production' ||
+    process.env.BERIS_SERVE_BUILT_CLIENT === '1' ||
+    process.argv.includes('--built');
   const httpServer = http.createServer(app);
 
   if (!serveBuiltClient) {
@@ -2253,12 +2265,17 @@ async function startServer() {
       server: {
         middlewareMode: true,
         ws: { server: httpServer },
+        // Vite would otherwise send any file of the project to whoever asks, the database included.
+        fs: { strict: true, allow: clientSourcePaths(process.cwd()) },
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+      console.warn('The client is not built yet. Run "npm run build" first, or use "npm run dev".');
+    }
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "start": "node server.ts --built",
     "build": "vite build",
     "build:exe": "node scripts/build-exe.mjs",
     "import:workbook": "node scripts/import-workbook.ts",
