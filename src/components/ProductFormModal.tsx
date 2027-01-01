@@ -6,6 +6,7 @@ import { toPersianDigits } from '../engine/persian.ts';
 import { tradeById, type TradeSettingsSlice } from '../engine/trades.ts';
 import type { Product, ProductTechnicalSpec, ProductVariant } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
+import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
@@ -517,10 +518,7 @@ export function ProductFormModal({
                 {trackBatches && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <TextField label="شماره لات" value={lotNumber} onChange={setLotNumber} />
-                    <label className={LABEL_CLASS}>
-                      تاریخ انقضا
-                      <input type="date" value={expiryDateIso} onChange={(e) => setExpiryDateIso(e.target.value)} className={FIELD_CLASS} />
-                    </label>
+                    <DateInput label="تاریخ انقضا" value={expiryDateIso} onChange={setExpiryDateIso} labelClassName={LABEL_CLASS} className={FIELD_CLASS} />
                   </div>
                 )}
               </div>

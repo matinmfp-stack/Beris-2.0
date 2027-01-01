@@ -46,7 +46,7 @@ describe('asset, loan and employee forms', () => {
     for (const label of [/حقوق پایه/, /مساعده/]) expect((form('ثبت همکار جدید').getByLabelText(label) as HTMLInputElement).value).toBe('');
     fireEvent.click(screen.getByRole('button', { name: /دارایی ثابت و وام/ }));
     for (const label of [/بهای خرید/, /عمر مفید/, /ارزش اسقاط/, /پرداخت از/]) expect((form('ثبت دارایی ثابت').getByLabelText(label) as HTMLInputElement).value).toBe('');
-    for (const label of [/اصل وام/, /مبلغ هر قسط/, /اقساط باقی‌مانده/, /سررسید قسط بعدی/, /پول وام/]) expect((form('ثبت وام').getByLabelText(label) as HTMLInputElement).value).toBe('');
+    for (const label of [/اصل وام/, /مبلغ هر قسط/, /اقساط باقی‌مانده/, 'سررسید قسط بعدی', /پول وام/]) expect((form('ثبت وام').getByLabelText(label) as HTMLInputElement).value).toBe('');
   });
 
   it('FIN-37: a name alone saves nothing and says what is missing', async () => {
@@ -97,13 +97,13 @@ describe('asset, loan and employee forms', () => {
     type(box, /^اصل وام/, '100000000');
     type(box, /مبلغ هر قسط/, '6500000');
     type(box, /اقساط باقی‌مانده/, '18');
-    type(box, /سررسید قسط بعدی/, '2027-02-19');
+    type(box, 'سررسید قسط بعدی', '۱۴۰۵/۱۱/۳۰');
     expect(box.queryByLabelText(/ماندهٔ اصل وام/)).toBeNull();
     type(box, /پول وام/, 'existing');
     type(box, /ماندهٔ اصل وام/, '90000000');
     fireEvent.click(box.getByRole('button', { name: 'ثبت وام' }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0].body).toMatchObject({ principalRial: 1_000_000_000, source: 'existing', balanceRial: 900_000_000, remainingInstallments: 18 });
+    expect(sent[0].body).toMatchObject({ principalRial: 1_000_000_000, source: 'existing', balanceRial: 900_000_000, remainingInstallments: 18, nextDueDateIso: '2027-02-19' });
   });
 
   it('FIN-36: an old row says it is not on the books and is posted only when asked', async () => {

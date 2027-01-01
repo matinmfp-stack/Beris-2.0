@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { materialise } from '../lib/motion.ts';
 import { AlertCircle, X } from 'lucide-react';
+import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber, TypedNumberInput } from './forms/TypedNumberInput.tsx';
@@ -475,12 +476,11 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">تاریخ پیگیری بعدی</label>
-                <input
-                  type="date"
+                <DateInput
+                  label="تاریخ پیگیری بعدی"
                   value={nextFollowUpIso}
-                  onChange={(e) => setNextFollowUpIso(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                  onChange={setNextFollowUpIso}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
                 />
               </div>
               <div>

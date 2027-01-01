@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { addDaysIso } from '../../engine/jalali.ts';
+import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import type { Party, Product } from '../../engine/types.ts';
 import { PartiesView } from '../PartiesView.tsx';
 import { PartyFormModal } from '../PartyFormModal.tsx';
@@ -217,13 +217,15 @@ describe('SAL-40: a promise to pay', () => {
     fireEvent.click(screen.getByRole('button', { name: /قول پرداخت/ }));
     const day = screen.getByLabelText('تاریخ قول پرداخت') as HTMLInputElement;
     const keep = () => fireEvent.click(screen.getByRole('button', { name: 'ثبت قول پرداخت' }));
-    const today = day.value;
+    const today = todayIsoDate();
+    expect(day.value).toBe(jalaliDateLabel(today));
     type(screen.getByLabelText('مبلغ قول پرداخت (تومان)') as HTMLInputElement, '۱۲۵۰۰');
-    fireEvent.change(day, { target: { value: addDaysIso(today, -1) } });
+    fireEvent.change(day, { target: { value: jalaliDateLabel(addDaysIso(today, -1)) } });
+    fireEvent.blur(day);
     keep();
-    expect(screen.getByRole('alert').textContent).toContain('امروز یا پس از آن');
+    expect(screen.getByRole('alert').textContent).toContain(`از ${jalaliDateLabel(today)} به بعد`);
     expect(onCreatePromise).not.toHaveBeenCalled();
-    fireEvent.change(day, { target: { value: addDaysIso(today, 3) } });
+    fireEvent.change(day, { target: { value: jalaliDateLabel(addDaysIso(today, 3)) } });
     keep();
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('سرور نپذیرفت'));
     keep();

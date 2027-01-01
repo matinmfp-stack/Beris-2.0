@@ -36,6 +36,7 @@ import type {
   SourceTrace,
 } from '../engine/types.ts';
 import { DebtReminder } from './DebtReminder.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { PartyMergeChoice } from './PartyMergeChoice.tsx';
@@ -879,12 +880,12 @@ export function PartiesView({
                         placeholder="خلاصه تماس، ویزیت یا یادداشت..."
                         className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
                       />
-                      <input
-                        type="date"
+                      <DateInput
+                        ariaLabel="تاریخ پیگیری بعدی"
+                        placeholder="پیگیری بعدی"
                         value={actNextDate}
-                        onChange={(e) => setActNextDate(e.target.value)}
-                        title="تاریخ پیگیری بعدی"
-                        className="px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                        onChange={setActNextDate}
+                        className="w-full px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
                       />
                       <input
                         type="text"
@@ -1007,16 +1008,13 @@ export function PartiesView({
                       }}
                       className="p-3 rounded-2xl bg-[var(--bg-canvas)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end"
                     >
-                      <label className="block text-[var(--text-secondary)]">
-                        تاریخ قول پرداخت
-                        <input
-                          type="date"
-                          min={today}
-                          value={promiseDate}
-                          onChange={(e) => setPromiseDate(e.target.value)}
-                          className={`${PROMISE_FIELD} text-[var(--text-primary)]`}
-                        />
-                      </label>
+                      <DateInput
+                        label="تاریخ قول پرداخت"
+                        min={today}
+                        value={promiseDate}
+                        onChange={setPromiseDate}
+                        className={`${PROMISE_FIELD} text-[var(--text-primary)]`}
+                      />
                       <MoneyInput label="مبلغ قول پرداخت" valueRial={promiseAmountRial} onChange={setPromiseAmountRial} className={`${PROMISE_FIELD} text-[var(--text-primary)]`} />
                       <input
                         type="text"

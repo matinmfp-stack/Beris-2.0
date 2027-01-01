@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
+import { todayIsoDate } from '../engine/jalali.ts';
 import type { CheckRecord } from '../engine/types.ts';
 import { chequeBouncedQuestion } from './chequeWords.ts';
 import { fieldClass, Labeled, LabeledForm } from './LabeledForm.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 export interface ChequeBounce {
   reason: string;
@@ -52,9 +53,7 @@ export function ChequeBounceForm({
       <Labeled label="دلیل برگشت">
         <input type="text" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="مثلاً کسری موجودی" className={fieldClass} />
       </Labeled>
-      <Labeled label="تاریخ برگشت" hint={dateIso ? jalaliDateLabel(dateIso) : undefined}>
-        <input type="date" min={check.issueDateIso} max={todayIsoDate()} value={dateIso} onChange={(e) => setDateIso(e.target.value)} className={fieldClass} />
-      </Labeled>
+      <DateInput label="تاریخ برگشت" min={check.issueDateIso} max={todayIsoDate()} value={dateIso} onChange={setDateIso} className={fieldClass} />
     </LabeledForm>
   );
 }

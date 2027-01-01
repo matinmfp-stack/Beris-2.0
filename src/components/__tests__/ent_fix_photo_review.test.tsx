@@ -106,13 +106,13 @@ describe('PhotoReviewView fixes', () => {
         ],
       })
     );
-    const dateInput = document.querySelector('input[type="date"]') as HTMLInputElement;
+    const dateInput = screen.getByLabelText('تاریخ صدور سند') as HTMLInputElement;
     expect(dateInput.value).toBe('');
     expect(screen.getAllByText('نیاز به بررسی').length).toBeGreaterThan(0);
     const approve = screen.getByRole('button', { name: 'ساخت پیش‌نویس فاکتور' }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
 
-    fireEvent.change(dateInput, { target: { value: '2026-12-20' } });
+    fireEvent.change(dateInput, { target: { value: '۱۴۰۵/۰۹/۲۹' } });
     await waitFor(() => expect(approve.disabled).toBe(false));
     fireEvent.click(approve);
     await waitFor(() =>
@@ -122,5 +122,17 @@ describe('PhotoReviewView fixes', () => {
         expect.objectContaining({ editedIssueDateIso: '2026-12-20' })
       )
     );
+  });
+
+  it('DSN-04: a date that was emptied or cannot be read blocks approval, the one on the photo does not come back', () => {
+    renderView(makeItem({ issueDateIso: '2026-12-20' }));
+    const dateInput = screen.getByLabelText('تاریخ صدور سند') as HTMLInputElement;
+    const approve = screen.getByRole('button', { name: 'ساخت پیش‌نویس فاکتور' }) as HTMLButtonElement;
+    expect(dateInput.value).toBe('۱۴۰۵/۰۹/۲۹');
+    for (const text of ['', '۱۴۰۵/۱۳/۰۱']) {
+      fireEvent.change(dateInput, { target: { value: text } });
+      expect(dateInput.value).toBe(text);
+      expect(approve.disabled).toBe(true);
+    }
   });
 });

@@ -15,6 +15,7 @@ import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { ReverseWithReason } from './ReverseWithReason.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 interface AccountantViewProps {
   workspace: WorkspaceSnapshot;
@@ -254,6 +255,10 @@ export function AccountantView({
       setManErr('شرح سند الزامی است.');
       return;
     }
+    if (!manDateIso) {
+      setManErr('تاریخ سند را بنویسید.');
+      return;
+    }
     if (!manualTotals.balanced) {
       setManErr('مبلغ همهٔ ردیف‌ها را وارد کنید؛ جمع بدهکار و بستانکار باید دقیقاً برابر باشد.');
       return;
@@ -323,12 +328,11 @@ export function AccountantView({
           {manErr && <div className="text-xs text-[var(--status-danger)]">{manErr}</div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-            <input
-              type="date"
-              aria-label="تاریخ سند"
+            <DateInput
+              ariaLabel="تاریخ سند"
               value={manDateIso}
-              onChange={(e) => setManDateIso(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+              onChange={setManDateIso}
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
             <input
               type="text"
@@ -508,15 +512,15 @@ export function AccountantView({
           ) : (
             <>
               <Unlock className="w-4 h-4 text-[var(--status-success)]" />
-              <input
-                type="date"
-                aria-label="تاریخ قفل دوره"
+              <DateInput
+                ariaLabel="تاریخ قفل دوره"
                 value={lockInput}
-                onChange={(e) => setLockInput(e.target.value)}
-                className="min-h-[32px] text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-lg px-2 py-1"
+                onChange={setLockInput}
+                className="w-36 min-h-[32px] text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-lg px-2 py-1"
               />
               <ConfirmAction
                 key="lock"
+                disabled={!lockInput}
                 question={`تا ${lockInput ? jalaliDateLabel(lockInput) : 'این تاریخ'} دیگر سندی ثبت یا برگردان نمی‌شود. قفل شود؟`}
                 confirmLabel="بله، قفل شود"
                 onConfirm={() => onUpdatePeriodLock(lockInput)}

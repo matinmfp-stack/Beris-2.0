@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/index.tsx';
 import { amountProblem, fieldClass, Labeled, LabeledForm, optionalRial, quietButton } from './LabeledForm.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 /** Who a payroll list is made for: people who work here and whose salary is known. */
 export const isOnPayroll = (employee: EmployeeRecord) => employee.status === 'active' && employee.baseSalaryRial > 0;
@@ -194,9 +195,7 @@ function EmployeeForm({
         <Labeled label={t('شماره موبایل (اختیاری)', 'Phone (optional)')}>
           <input type="tel" value={form.phone} onChange={(e) => edit({ phone: e.target.value })} className={`${fieldClass} tabular-nums`} />
         </Labeled>
-        <Labeled label={t('تاریخ شروع به کار', 'Start date')} hint={form.hireDateIso ? jalaliDateLabel(form.hireDateIso) : undefined}>
-          <input type="date" value={form.hireDateIso} onChange={(e) => edit({ hireDateIso: e.target.value })} className={fieldClass} />
-        </Labeled>
+        <DateInput label={t('تاریخ شروع به کار', 'Start date')} value={form.hireDateIso} onChange={(hireDateIso) => edit({ hireDateIso })} className={fieldClass} />
         <Labeled
           label={t('حقوق پایه در ماه (تومان)', 'Base salary a month (Toman)')}
           hint={employee ? t('از لیست حقوق بعدی حساب می‌شود.', 'Counts from the next payroll list.') : undefined}
@@ -230,9 +229,7 @@ function EndForm({ employee, busy, onCancel, onEnd }: { employee: EmployeeRecord
         )}
         {employee.advancesRial > 0 && ` ${t(`${formatToman(employee.advancesRial)} مساعدهٔ او هنوز مانده است.`, `${formatToman(employee.advancesRial)} of advances is still owed.`)}`}
       </p>
-      <Labeled label={t('آخرین روز کار', 'Last day of work')} hint={endDateIso ? jalaliDateLabel(endDateIso) : undefined}>
-        <input type="date" min={employee.hireDateIso} max={todayIsoDate()} value={endDateIso} onChange={(e) => setEndDateIso(e.target.value)} className={fieldClass} />
-      </Labeled>
+      <DateInput label={t('آخرین روز کار', 'Last day of work')} min={employee.hireDateIso} max={todayIsoDate()} value={endDateIso} onChange={setEndDateIso} className={fieldClass} />
     </LabeledForm>
   );
 }

@@ -38,6 +38,8 @@ import { IdentityAvatar } from '../os/IdentityAvatar.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { MoreDetails } from '../os/MoreDetails.tsx';
 import { WorkCenterDetailPanel } from './WorkCenterDetailPanel.tsx';
+import { DateInput } from '../forms/DateInput.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 
 export interface WorkCenterViewProps {
   /** In-memory Bearer session token from React state (never localStorage). */
@@ -857,7 +859,8 @@ export function WorkCenterView({
           <button
             type="button"
             disabled={busy || newTaskTitle.trim().length < 2}
-            onClick={async () => {
+            onClick={async (e) => {
+              if (goToUnreadNumber(e.currentTarget.closest('[role="dialog"]'))) return;
               await runMutation(async () => {
                 await authedMutate(
                   `create_task:${newTaskTitle.trim()}:${newTaskAssignee}:${newTaskPriority}:${newTaskDue}`,
@@ -933,15 +936,12 @@ export function WorkCenterView({
               </select>
             </label>
           </div>
-          <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">{t('موعد انجام (اختیاری)', 'Due date (optional)')}</span>
-            <input
-              type="date"
-              value={newTaskDue}
-              onChange={(e) => setNewTaskDue(e.target.value)}
-              className="w-full min-h-[40px] rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 text-xs"
-            />
-          </label>
+          <DateInput
+            label={t('موعد انجام (اختیاری)', 'Due date (optional)')}
+            value={newTaskDue}
+            onChange={setNewTaskDue}
+            className="w-full min-h-[40px] rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 text-xs"
+          />
         </div>
       </GlassSheet>
 

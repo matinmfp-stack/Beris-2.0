@@ -8,6 +8,7 @@ import { toPersianDigits } from '../engine/persian.ts';
 import { buildOcrDocumentDraft, ocrFieldsChangedByReviewer } from '../engine/policies.ts';
 import type { OcrReviewItem, Party, Product, SourceTrace, UserAccount } from '../engine/types.ts';
 import { prepareUploadDocumentDataUrl } from '../lib/imageUpload.ts';
+import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
@@ -84,7 +85,8 @@ export function PhotoReviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeItem?.id]);
   const [editedPartyId, setEditedPartyId] = useState<string>('');
-  const [editedIssueDateIso, setEditedIssueDateIso] = useState<string>('');
+  /** Null: untouched, so the date read from the photo counts. Emptied by a person, it stays empty. */
+  const [editedIssueDateIso, setEditedIssueDateIso] = useState<string | null>(null);
   const [editedLines, setEditedLines] = useState<OcrReviewItem['lines']>([]);
   const lineRef = useRef<HTMLDivElement>(null);
   const [manualVerifiedMap, setManualVerifiedMap] = useState<Record<string, string[]>>({});
@@ -117,7 +119,7 @@ export function PhotoReviewView({
     // A name that matched nobody stays unpicked: the person chooses, the screen never guesses.
     '';
   // Never invent a date: a missing OCR date stays empty and blocks approval until entered.
-  const currentIssueDateIso = editedIssueDateIso || activeItem?.issueDateIso || '';
+  const currentIssueDateIso = editedIssueDateIso ?? activeItem?.issueDateIso ?? '';
   const dateLabel = (iso: string) => (iso ? jalaliDateLabel(iso) : '—');
 
   // Option lists are built once per catalog / party change, not per line and keystroke.
@@ -158,7 +160,7 @@ export function PhotoReviewView({
         ? item.partyId
         : ''
     );
-    setEditedIssueDateIso(item.issueDateIso || '');
+    setEditedIssueDateIso(null);
     setEditedLines(item.lines.map((line) => ({ ...line })));
     setFocusedFieldKey(null);
     setLineIndex(0);
@@ -187,7 +189,7 @@ export function PhotoReviewView({
 
     setEditedLines([]);
     setEditedPartyId('');
-    setEditedIssueDateIso('');
+    setEditedIssueDateIso(null);
     setFocusedFieldKey(null);
     setLineIndex(0);
     if (errors.length > 0) {
@@ -231,7 +233,7 @@ export function PhotoReviewView({
           // The same rule the server applies: only what differs from the photo counts as reviewed.
           ...ocrFieldsChangedByReviewer(activeItem, {
             partyId: editedPartyId,
-            issueDateIso: editedIssueDateIso,
+            issueDateIso: editedIssueDateIso ?? undefined,
             lines: editedLines,
           }),
         ])
@@ -490,14 +492,13 @@ export function PhotoReviewView({
                   </span>
                 )}
               </div>
-              <input
-                type="date"
-                aria-label="تاریخ صدور سند"
+              <DateInput
+                ariaLabel="تاریخ صدور سند"
                 value={currentIssueDateIso}
                 onFocus={() => setFocusedFieldKey('issueDateIso')}
-                onChange={(e) => setEditedIssueDateIso(e.target.value)}
+                onChange={setEditedIssueDateIso}
                 disabled={activeItem.status !== 'pending'}
-                className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
               />
               {dateMissing && activeItem.status === 'pending' && (
                 <p role="status" className="text-[12px] text-[var(--status-warning)]">

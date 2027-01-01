@@ -30,6 +30,7 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
@@ -941,11 +942,12 @@ export function WarehouseAndMedicalView({
                 placeholder={t('شماره لات (مثلاً LOT-2605)', 'Lot number')}
                 className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
               />
-              <input
-                type="date"
+              <DateInput
+                ariaLabel={t('تاریخ انقضا', 'Expiry date')}
+                placeholder={t('تاریخ انقضا', 'Expiry date')}
                 value={batExpiry}
-                onChange={(e) => setBatExpiry(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                onChange={setBatExpiry}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
               />
               <div className="flex gap-2">
                 <input

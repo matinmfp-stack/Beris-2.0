@@ -8,6 +8,7 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { amountProblem, fieldClass, Labeled, LabeledForm, optionalRial, quietButton } from './LabeledForm.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 const NotOnBooks = () => (
   <span className="inline-block px-2 py-0.5 rounded-full bg-[var(--bg-surface-muted)] text-[12px] font-medium text-[var(--status-warning)]">
@@ -132,9 +133,7 @@ export function AssetsAndLoansPanel({ workspace, busy, onSave }: AssetsAndLoansP
                 </select>
               </Labeled>
             )}
-            <Labeled label="تاریخ خرید" hint={asset.dateIso ? jalaliDateLabel(asset.dateIso) : undefined}>
-              <input type="date" max={todayIsoDate()} value={asset.dateIso} onChange={(e) => editAsset({ dateIso: e.target.value })} className={fieldClass} />
-            </Labeled>
+            <DateInput label="تاریخ خرید" max={todayIsoDate()} value={asset.dateIso} onChange={(dateIso) => editAsset({ dateIso })} className={fieldClass} />
             <Labeled label="عمر مفید (ماه)">
               <input type="text" inputMode="numeric" value={asset.life} onChange={(e) => editAsset({ life: e.target.value })} placeholder="مثلاً ۶۰" className={`${fieldClass} tabular-nums`} />
             </Labeled>
@@ -213,9 +212,7 @@ export function AssetsAndLoansPanel({ workspace, busy, onSave }: AssetsAndLoansP
                 <input type="text" inputMode="numeric" value={loan.balance} onChange={(e) => editLoan({ balance: e.target.value })} className={`${fieldClass} tabular-nums`} />
               </Labeled>
             ) : (
-              <Labeled label="تاریخ دریافت وام" hint={loan.receivedIso ? jalaliDateLabel(loan.receivedIso) : undefined}>
-                <input type="date" max={todayIsoDate()} value={loan.receivedIso} onChange={(e) => editLoan({ receivedIso: e.target.value })} className={fieldClass} />
-              </Labeled>
+              <DateInput label="تاریخ دریافت وام" max={todayIsoDate()} value={loan.receivedIso} onChange={(receivedIso) => editLoan({ receivedIso })} className={fieldClass} />
             )}
             <Labeled label="مبلغ هر قسط (تومان)">
               <input type="text" inputMode="numeric" value={loan.installment} onChange={(e) => editLoan({ installment: e.target.value })} className={`${fieldClass} tabular-nums`} />
@@ -223,9 +220,7 @@ export function AssetsAndLoansPanel({ workspace, busy, onSave }: AssetsAndLoansP
             <Labeled label="تعداد اقساط باقی‌مانده">
               <input type="text" inputMode="numeric" value={loan.remaining} onChange={(e) => editLoan({ remaining: e.target.value })} className={`${fieldClass} tabular-nums`} />
             </Labeled>
-            <Labeled label="سررسید قسط بعدی" hint={loan.nextDue ? jalaliDateLabel(loan.nextDue) : undefined}>
-              <input type="date" value={loan.nextDue} onChange={(e) => editLoan({ nextDue: e.target.value })} className={fieldClass} />
-            </Labeled>
+            <DateInput label="سررسید قسط بعدی" value={loan.nextDue} onChange={(nextDue) => editLoan({ nextDue })} className={fieldClass} />
           </div>
         </LabeledForm>
 
@@ -346,9 +341,7 @@ function LoanStepForm({ loan, busy, onSave, onClose }: { loan: LoanObligation; b
             <option value="cash">صندوق</option>
           </select>
         </Labeled>
-        <Labeled label="تاریخ پرداخت" hint={dateIso ? jalaliDateLabel(dateIso) : undefined}>
-          <input type="date" max={todayIsoDate()} value={dateIso} onChange={(e) => setDateIso(e.target.value)} className={fieldClass} />
-        </Labeled>
+        <DateInput label="تاریخ پرداخت" max={todayIsoDate()} value={dateIso} onChange={setDateIso} className={fieldClass} />
       </div>
       <p className="text-[var(--text-secondary)] tabular-nums">
         جمع قسط: {principalRial === null || interestRial === null ? 'خوانا نیست' : formatToman(principalRial + interestRial)} · سهم اصل و سود هر قسط در برگهٔ اقساط بانک نوشته شده است.

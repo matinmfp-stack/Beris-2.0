@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { parseTomanToRial } from '../engine/money.ts';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 
 export const fieldClass =
   'w-full min-h-[40px] px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)]';
@@ -42,6 +43,8 @@ export function LabeledForm({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (sending) return;
+    setProblem(null);
+    if (goToUnreadNumber(e.currentTarget as HTMLFormElement)) return;
     const result = onSubmit();
     setProblem(typeof result === 'string' ? result : null);
     if (typeof result === 'string') return;

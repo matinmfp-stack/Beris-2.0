@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ConflictHttpError } from '../lib/apiClient.ts';
+import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
@@ -1295,15 +1296,13 @@ export function QuickActionModal({
                                 className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
                               />
                             </label>
-                            <label className="text-[12px] text-[var(--text-secondary)]">
-                              تاریخ انقضا
-                              <input
-                                type="date"
-                                value={l.expiryDateIso ?? ''}
-                                onChange={(e) => setLines(lines.map((x, i) => (i === idx ? { ...x, expiryDateIso: e.target.value } : x)))}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
-                              />
-                            </label>
+                            <DateInput
+                              label="تاریخ انقضا"
+                              value={l.expiryDateIso ?? ''}
+                              onChange={(expiryDateIso) => setLines(lines.map((x, i) => (i === idx ? { ...x, expiryDateIso } : x)))}
+                              labelClassName="text-[12px] text-[var(--text-secondary)]"
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
+                            />
                           </>
                         )}
                       </div>
@@ -1560,14 +1559,13 @@ export function QuickActionModal({
             {prefillCheck ? (
               <div>
                 <label className="text-xs text-[var(--text-secondary)]">
-                  تاریخ سررسید چک ({checkDueDateIso ? jalaliDateLabel(checkDueDateIso) : 'خوانده نشد'})
+                  تاریخ سررسید چک{checkDueDateIso ? '' : ' (خوانده نشد)'}
                 </label>
-                <input
-                  type="date"
-                  aria-label="تاریخ سررسید چک"
+                <DateInput
+                  ariaLabel="تاریخ سررسید چک"
                   value={checkDueDateIso}
-                  onChange={(e) => setCheckDueDateIso(e.target.value)}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                  onChange={setCheckDueDateIso}
+                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                 />
                 {checkDueDateIso && checkDueDateIso < today && (
                   <p role="status" className="mt-1 text-[12px] text-[var(--status-warning)]">

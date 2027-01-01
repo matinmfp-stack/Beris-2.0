@@ -5,6 +5,7 @@ import { formatToman } from '../../engine/money.ts';
 import { normalizePersianText, toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
 import { fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
+import { DateInput } from '../forms/DateInput.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard } from '../os/GlassPrimitives.tsx';
@@ -231,6 +232,10 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
       onError(t('ابتدا یک حساب بانکی یا صندوق ایجاد کنید.', 'Create a bank/cash account first.'));
       return;
     }
+    if (!stmtDate) {
+      onError(t('تاریخ ردیف را بنویسید.', 'Write the date of the line.'));
+      return;
+    }
     if (!stmtAmount) {
       onError(t('مبلغ ردیف را بنویسید.', 'Write the amount of the line.'));
       return;
@@ -438,11 +443,11 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
                 </option>
               ))}
             </select>
-            <input
-              type="date"
+            <DateInput
+              ariaLabel={t('تاریخ ردیف بانک', 'Date of the bank line')}
               value={stmtDate}
-              onChange={(e) => setStmtDate(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
+              onChange={setStmtDate}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             />
             <select
               value={stmtDir}
