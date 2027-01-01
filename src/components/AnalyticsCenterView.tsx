@@ -28,6 +28,7 @@ import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { AnalyticsSubTab, WorkspaceSnapshot } from '../types/workspace.ts';
 import { ReportsView } from './InvoicesAndInventoryView.tsx';
+import { ListPager, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import type { DetailSectionInput } from './os/DetailSections.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -86,6 +87,13 @@ export function AnalyticsCenterView({
         : null,
     [activeSubTab, workspace.journalEntries, workspace.products, workspace.invoices, today, ledger]
   );
+
+  // A page at a time, so what has to be ordered must not wait on a later page.
+  const productRows = useMemo(() => {
+    const rows = overview?.invAnalytics.rows ?? [];
+    return [...rows.filter((r) => r.reorderSuggestedQty > 0), ...rows.filter((r) => r.reorderSuggestedQty <= 0)];
+  }, [overview]);
+  const pagedProducts = usePagedList(productRows);
 
   const simBase = useMemo(() => {
     if (activeSubTab !== 'simulator') return null;
@@ -433,7 +441,7 @@ export function AnalyticsCenterView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
-                {overview.invAnalytics.rows.map((r) => (
+                {pagedProducts.items.map((r) => (
                   <tr key={r.productId}>
                     <td className="py-2.5 font-medium">{r.productName}</td>
                     <td className="py-2.5">{formatNum(r.stockQty)}</td>
@@ -454,6 +462,7 @@ export function AnalyticsCenterView({
                 ))}
               </tbody>
             </table>
+            <ListPager paged={pagedProducts} />
           </section>
         </div>
       )}
