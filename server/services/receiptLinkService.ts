@@ -163,6 +163,13 @@ export function assertMatchesOwnReceipt(db: DatabaseSync, businessId: string, in
   return true;
 }
 
+/** Two invoices of one receipt would put its goods in the books twice. */
+export function assertReceiptNotInvoiced(db: DatabaseSync, businessId: string, receiptId: string): void {
+  if (!loadUninvoicedReceipts(db, businessId).some((r) => r.id === receiptId)) {
+    throw new HttpServiceError(409, 'رسید کالای این فاکتور قبلاً با فاکتور دیگری فاکتور شده است؛ اگر آن فاکتور اشتباه است، ابتدا آن را برگردانید.');
+  }
+}
+
 export function createReceiptInvoiceDraftTx(
   db: DatabaseSync,
   actor: LifecycleActor,

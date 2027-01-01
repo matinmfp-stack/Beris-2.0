@@ -49,7 +49,7 @@ import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
-import { assertMatchesOwnReceipt, assertNoReceiptConflict } from './receiptLinkService.ts';
+import { assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced } from './receiptLinkService.ts';
 import {
   assertNoReturnConflict,
   assertReturnSource,
@@ -1642,7 +1642,7 @@ export function confirmDraftInvoiceTx(
     if (inv.type === 'purchase' && inv.inventoryReceiptManaged && !assertMatchesOwnReceipt(db, actor.businessId, inv)) {
       const match = db
         .prepare(
-          `SELECT m.status, m.discrepancy_json, m.summary_json,
+          `SELECT m.status, m.grn_id, m.discrepancy_json, m.summary_json,
                   po.updated_at_iso AS po_updated_at_iso,
                   grn.updated_at_iso AS grn_updated_at_iso
            FROM three_way_match_records m
@@ -1653,6 +1653,7 @@ export function confirmDraftInvoiceTx(
         .get(actor.businessId, inv.id) as
         | {
             status: string;
+            grn_id: string;
             discrepancy_json: string;
             summary_json: string;
             po_updated_at_iso: string;
@@ -1689,6 +1690,7 @@ export function confirmDraftInvoiceTx(
       if (!snapshotIsCurrent) {
         throw new HttpServiceError(409, 'اسناد پس از آخرین تطبیق تغییر کرده‌اند؛ برای تأیید مالی، کنترل سه‌طرفه را دوباره اجرا کنید.');
       }
+      assertReceiptNotInvoiced(db, actor.businessId, match.grn_id);
     }
 
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
@@ -2136,7 +2138,8 @@ export function reverseConfirmedInvoiceTx(
             sourceType: 'adjustment',
             sourceId: inv.id,
             qty: line.qty,
-            totalValueRial: restoredValue > 0 ? restoredValue : line.qty * prod.cost_price_rial,
+            // What the sale cost is what comes back, also when that was nothing. Only an old sale without a cost record is valued today.
+            totalValueRial: lineCosts.length > 0 ? restoredValue : line.qty * prod.cost_price_rial,
             acquiredDateIso: inv.issueDateIso,
             nowIso,
           });

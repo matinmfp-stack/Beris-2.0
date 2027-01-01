@@ -10,7 +10,7 @@ import {
   postInventoryLedgerCorrectionTx,
   postStockValueJournalTx,
 } from '../inventoryAdjustmentService.ts';
-import { createInvoiceTx } from '../invoiceLifecycleService.ts';
+import { createInvoiceTx, reverseConfirmedInvoiceTx } from '../invoiceLifecycleService.ts';
 
 const actor = { userId: 'usr_owner', businessId: 'biz_led', name: 'مدیر', role: 'owner' as const };
 const NOW = '2026-12-22T08:00:00.000Z';
@@ -82,6 +82,20 @@ describe('stock that enters or leaves outside an invoice reaches the ledger', ()
     stocktakeTx(db, actor, { counts: [{ productId: 'prd', countedQty: 9 }], notes: 'شمارش' });
     expect([layerQty(db), layerValue(db)]).toEqual([9, 900]);
     expect(balance(db, '1200')).toBe(900);
+  });
+
+  it.each(['fifo', 'weighted_avg'] as const)('goods that cost nothing come back at nothing when their sale is reversed (%s)', (method) => {
+    const db = makeDb(method);
+    addProduct(db);
+    db.prepare('UPDATE stock_valuation_layers SET unit_cost_rial = 0').run();
+    db.prepare('UPDATE products SET cost_price_rial = 0').run();
+    const sale = sell(db, 4).invoice;
+    createInvoiceTx(db, {
+      actor, type: 'purchase', partyId: 'pty_c', confirmNow: true,
+      lines: [{ productId: 'prd', description: 'کالا', qty: 10, unit: 'عدد', unitPriceRial: 100 }],
+    });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id, reason: 'فروش اشتباه' });
+    expect([layerQty(db), layerValue(db), balance(db, '1200')]).toEqual([20, 1000, 1000]);
   });
 
   it('a stocktake of a batch-tracked product changes its batches too', () => {

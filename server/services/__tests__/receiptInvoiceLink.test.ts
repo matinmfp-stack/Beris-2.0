@@ -94,6 +94,22 @@ describe('a purchase invoice for goods that already have a receipt', () => {
     expect(ledger1200(db)).toBe(1000);
   });
 
+  it('a second invoice of the same ordered receipt is refused, until the first one is reversed', () => {
+    const db = makeDb();
+    const { poId, grnId } = receive(db, true);
+    const [first, second] = [buy(db, { confirmNow: false }), buy(db, { confirmNow: false })];
+    for (const draft of [first, second]) {
+      expect(runThreeWayMatchTx(db, actor, { poId: poId!, grnId, invoiceId: draft.id }).status).toBe('matched');
+    }
+    confirmDraftInvoiceTx(db, { actor, invoiceId: first.id });
+    const confirmSecond = () => confirmDraftInvoiceTx(db, { actor, invoiceId: second.id });
+    expect(confirmSecond).toThrow(/فاکتور شده است/);
+    expect(ledger1200(db)).toBe(1000);
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: first.id, reason: 'فاکتور اشتباه' });
+    confirmSecond();
+    expect(ledger1200(db)).toBe(1000);
+  });
+
   it('an invoice draft made from an ordered receipt still needs the three-way match', () => {
     const db = makeDb();
     const { poId, grnId } = receive(db, true);
