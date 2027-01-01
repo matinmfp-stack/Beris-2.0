@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeLiquiditySummary,
-  computePartyBalances,
+  knownPartyBalances,
   getCheckReminderStage,
 } from '../../src/engine/accounting.ts';
 import { findExpiringBatches, isLowStock } from '../../src/engine/inventory.ts';
@@ -533,11 +533,8 @@ export function getDailyClosingBrief(
       });
     }
 
-    const overdueParties = computePartyBalances(
-      snapshot.parties,
-      snapshot.invoices,
-      snapshot.checks,
-      snapshot.journalEntries,
+    const overdueParties = knownPartyBalances(
+      snapshot,
       dateIso
     ).filter((p) => p.maxOverdueDays > 0 && p.netReceivableRial > 0);
     if (overdueParties.length > 0) {

@@ -1,7 +1,7 @@
 import {
   computeLiquiditySummary,
-  computePartyBalances,
   computeProfitAndLoss,
+  knownPartyBalances,
   getCheckReminderStage,
 } from '../../src/engine/accounting.ts';
 import { isService } from '../../src/engine/inventory.ts';
@@ -30,11 +30,8 @@ export function buildBusinessAdvisorContext(
     ? computeProfitAndLoss(snapshot.journalEntries)
     : null;
 
-  const partyBalances = computePartyBalances(
-    snapshot.parties,
-    snapshot.invoices,
-    snapshot.checks,
-    snapshot.journalEntries,
+  const partyBalances = knownPartyBalances(
+    snapshot,
     todayIso
   );
 

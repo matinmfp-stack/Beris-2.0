@@ -17,8 +17,9 @@ import {
   computeCashFlowStatement,
   computeInvoiceTotals,
   computeLiquiditySummary,
-  computePartyBalances,
   computeProfitAndLoss,
+  BALANCE_NOT_SHOWN_FA,
+  knownPartyBalances,
   getCheckReminderStage,
   invoiceOpenBalanceRial,
   simulateCheckBounceImpact,
@@ -349,11 +350,8 @@ export function scanAllBusinessAnomalies(snapshot: WorkspaceSnapshot, asOfIso = 
   }
 
   // 4. Overdue customers
-  const balances = computePartyBalances(
-    snapshot.parties,
-    snapshot.invoices,
-    snapshot.checks,
-    snapshot.journalEntries,
+  const balances = knownPartyBalances(
+    snapshot,
     asOfIso,
     ledgerFor(snapshot)
   );
@@ -497,11 +495,8 @@ function executeDeterministicTool(
     case 'search_parties': {
       if (!hasPermission('sales.customer.read', 'procurement.supplier.read', 'finance.reports.read')) return denied();
       const q = String(args.query ?? '').trim();
-      const balances = computePartyBalances(
-        snapshot.parties,
-        snapshot.invoices,
-        snapshot.checks,
-        snapshot.journalEntries,
+      const balances = knownPartyBalances(
+        snapshot,
         today,
         ledgerFor(snapshot)
       );
@@ -509,6 +504,8 @@ function executeDeterministicTool(
       const filtered = q
         ? balances.filter((b) => partyMatches(b.partyName))
         : balances.slice(0, 10);
+      const known = new Set(balances.map((b) => b.partyId));
+      const notShown = q ? snapshot.parties.filter((p) => !known.has(p.id) && partyMatches(p.name)) : [];
       if (filtered.length > 0) {
         addEvidence(state, [{
           kind: 'table',
@@ -524,7 +521,10 @@ function executeDeterministicTool(
         }]);
       }
       return {
-        count: filtered.length,
+        count: filtered.length + notShown.length,
+        ...(notShown.length > 0
+          ? { balanceNotShown: notShown.map((p) => ({ id: p.id, name: p.name, type: p.type, noteFa: BALANCE_NOT_SHOWN_FA })) }
+          : {}),
         parties: filtered.map((b) => ({
           id: b.partyId,
           name: b.partyName,
@@ -1914,13 +1914,24 @@ function answerByRules(
     const rawRes = executeDeterministicTool('search_parties', { query: matchedParty.name }, snapshot, session, state);
     if (isDenied(rawRes)) return noAccess();
     const res = rawRes as {
-      parties: Array<{ name: string; netReceivableFormatted: string; maxOverdueDays: number; riskLevel: string }>;
+      parties: Array<{ name: string; netReceivableToman: number; maxOverdueDays: number; riskLevel: string }>;
     };
-    const p = res.parties[0];
-    if (p) {
+    if (res.parties.length === 0) {
       return {
         providerName: 'دستیار قطعی بومی (آفلاین)',
-        reply: `وضعیت حساب «${p.name}»: مانده ${p.netReceivableFormatted} · حداکثر تأخیر ${toPersianDigits(p.maxOverdueDays)} روز · ریسک ${p.riskLevel}.`,
+        reply: `«${matchedParty.name}»: ${BALANCE_NOT_SHOWN_FA}.`,
+        toolsUsed,
+        suggestedActions: [{ label: lang === 'en' ? 'View Customers' : 'پروفایل طرف‌حساب‌ها', targetSection: 'business', targetSubTab: 'parties' }],
+      };
+    }
+    const p = res.parties[0];
+    if (p) {
+      const amount = formatToman(Math.abs(p.netReceivableToman) * 10);
+      const balance =
+        p.netReceivableToman > 0 ? `${amount} به شما بدهکار است` : p.netReceivableToman < 0 ? `شما ${amount} به او بدهکارید` : 'تسویه است';
+      return {
+        providerName: 'دستیار قطعی بومی (آفلاین)',
+        reply: `وضعیت حساب «${p.name}»: ${balance} · حداکثر تأخیر ${toPersianDigits(p.maxOverdueDays)} روز · ریسک ${p.riskLevel}.`,
         toolsUsed,
         suggestedActions: [{ label: lang === 'en' ? 'View Customers' : 'پروفایل طرف‌حساب‌ها', targetSection: 'business', targetSubTab: 'parties' }],
       };
