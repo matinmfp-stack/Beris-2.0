@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { todayIsoDate } from '../../../src/engine/jalali.ts';
 import { stocktakeTx, transferStockTx } from '../../routes/extensions.ts';
 import { changeCheckStatusTx } from '../checkService.ts';
 import { computeInventoryLedgerPosition } from '../inventoryAdjustmentService.ts';
@@ -52,12 +53,13 @@ describe.each(METHODS)('the books agree with the warehouse and the documents at 
       });
 
     // Buy, then receive more against an order; the receipt's invoice comes later.
-    step('a purchase with a discount and tax', () =>
+    const bought = step('a purchase with a discount and tax', () =>
       invoice({ type: 'purchase', invoiceDiscountRial: 37, taxRateBps: 1000, lines: [line('prd', 10, 103), line('prd2', 7, 311)] }));
     const poId = createPurchaseOrderTx(db, actor, { supplierId: 'sup', warehouseId: 'wh', lines: [{ productId: 'prd', qty: 20, unitPriceRial: 130 }] }).id;
     const grnId = step('a receipt, part of it held for quality control', () =>
       postGoodsReceiptTx(db, actor, {
         poId, supplierId: 'sup', warehouseId: 'wh', lines: [{ productId: 'prd', acceptedQty: 15, quarantinedQty: 5, unitCostRial: 130 }],
+        separateFromInvoices: true,
       }).id, 15 * 130);
     step('quality control accepts the rest', () => inspect(5, 0), 20 * 130);
 
@@ -104,7 +106,7 @@ describe.each(METHODS)('the books agree with the warehouse and the documents at 
       settle('receive', 'cus', [{ kind: 'cash', amountRial: 2000 }, { kind: 'cheque', amountRial: 1000, ...cheque }], orderInvoice.id));
     const { id: chequeId } = db.prepare('SELECT id FROM checks WHERE settlement_payment_id = ?').get(receipt.id) as { id: string };
     for (const nextStatus of ['deposited', 'bounced'] as const) {
-      step(`the cheque is ${nextStatus}`, () => changeCheckStatusTx(db, actor, { checkId: chequeId, nextStatus }));
+      step(`the cheque is ${nextStatus}`, () => changeCheckStatusTx(db, actor, { checkId: chequeId, nextStatus, reason: 'کسری موجودی', dateIso: todayIsoDate() }));
     }
     step('the receipt is reversed', () => reverseSettlementPaymentTx(db, actor, { paymentId: receipt.id, reason: 'چک برگشت خورد' }));
     step('the customer pays everything and a little more', () =>
@@ -112,7 +114,11 @@ describe.each(METHODS)('the books agree with the warehouse and the documents at 
     step('the extra is given back', () => settle('pay', 'cus', [{ kind: 'cash', amountRial: 250 }]));
     expect(balance(db, '1100', 'cus')).toBe(0);
     step('the supplier is paid in part', () => settle('pay', 'sup', [{ kind: 'bank_transfer', amountRial: 1000 }]));
-    step('goods go back to the supplier at another price than they cost', () => invoice({ type: 'purchase_return', lines: [line('prd', 2, 120)] }));
+    step('goods go back to the supplier at what was paid for them, which is not what they cost by now', () =>
+      invoice({
+        type: 'purchase_return', originalInvoiceId: bought.id, taxRateBps: 1000,
+        lines: [{ ...line('prd', 2, 103), discountRial: 2 }], // two tenths of the line's share of the discount
+      }));
 
     // The warehouse: move, count, and an invoice that turns out to be wrong after all of this.
     step('goods move to another warehouse', () =>
