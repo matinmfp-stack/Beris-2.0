@@ -93,6 +93,7 @@ describe('STK-28: money in the operations centre is typed in toman and sent in r
   it('mixed settlement', async () => {
     const sent = show('settlements');
     await screen.findByText('پخش نمونه', { selector: 'span' });
+    fireEvent.change(screen.getByLabelText('طرف‌حساب تسویه'), { target: { value: screen.getByRole<HTMLOptionElement>('option', { name: 'پخش نمونه' }).value } });
     type('نقد (تومان)', '1000');
     type('بانکی (تومان)', '۲٬۰۰۰');
     press('ثبت سند تسویه');
@@ -103,6 +104,7 @@ describe('STK-28: money in the operations centre is typed in toman and sent in r
     const sent = show('sales');
     press('ثبت سفارش جدید');
     const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('مشتری'), { target: { value: dialog.getByRole<HTMLOptionElement>('option', { name: 'پخش نمونه' }).value } });
     fireEvent.change(dialog.getByLabelText('کالا'), { target: { value: 'prd' } });
     type('تعداد', '3');
     type('قیمت واحد (تومان)', '1000');

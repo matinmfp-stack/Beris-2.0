@@ -642,6 +642,11 @@ function emptyQuickInvoiceLine(): QuickInvoiceLine {
   return { description: '', qty: 1, unit: 'عدد', unitPriceRial: null };
 }
 
+/** Suggestions only: an expense without a category is kept as «عمومی». */
+const EXPENSE_CATEGORIES = [
+  'اجاره', 'قبوض و اینترنت', 'حمل‌ونقل', 'ملزومات', 'تعمیر و نگهداری', 'تبلیغات', 'پذیرایی', 'مالیات و عوارض', 'کارمزد بانکی',
+];
+
 export function QuickActionModal({
   modalType,
   parties,
@@ -677,7 +682,7 @@ export function QuickActionModal({
   onRestartOnboarding?: () => void;
 }) {
   const today = todayIsoDate();
-  const [partyId, setPartyId] = useState(initialPartyId || parties[0]?.id || '');
+  const [partyId, setPartyId] = useState(initialPartyId || '');
   const [dueDays, setDueDays] = useState<number | null>(30);
   const [paymentMode, setPaymentMode] = useState<'credit' | 'cash' | 'bank' | 'check'>('credit');
   const [discountRial, setDiscountRial] = useState<number | null>(null);
@@ -697,7 +702,7 @@ export function QuickActionModal({
 
   // Expense state
   const [expTitle, setExpTitle] = useState('');
-  const [expCategory, setExpCategory] = useState('حمل‌ونقل');
+  const [expCategory, setExpCategory] = useState('');
   const [expAmountRial, setExpAmountRial] = useState<number | null>(null);
   const [expSource, setExpSource] = useState<'cash' | 'bank'>('cash');
 
@@ -739,10 +744,6 @@ export function QuickActionModal({
 
   const partiesRef = useRef(parties);
   partiesRef.current = parties;
-  // With a cheque photo the party is the one that was read, or nobody: the first party is never put in its place.
-  const partyFromPhotoOnly = modalType === 'check' && Boolean(prefillCheck);
-  const partyFromPhotoOnlyRef = useRef(partyFromPhotoOnly);
-  partyFromPhotoOnlyRef.current = partyFromPhotoOnly;
 
   // Reset every form each time the modal opens (or is opened for another party): no drafts carry over.
   // Deliberately NOT dependent on `parties`/`partyId`, so a workspace refetch cannot undo the user's choices.
@@ -770,7 +771,7 @@ export function QuickActionModal({
     setCheckDueDateIso('');
     setCheckComparedWithPhoto(false);
     setExpTitle('');
-    setExpCategory('حمل‌ونقل');
+    setExpCategory('');
     setExpAmountRial(null);
     setExpSource('cash');
     setNewPartyName('');
@@ -788,14 +789,10 @@ export function QuickActionModal({
     setProdMinStock(null);
     const known = partiesRef.current;
     const targetParty = initialPartyId ? known.find((p) => p.id === initialPartyId) : undefined;
-    setPartyId(initialPartyId || (partyFromPhotoOnlyRef.current ? '' : known[0]?.id) || '');
+// Nobody is picked for the person: a party that was never chosen is money on the wrong account.
+    setPartyId(initialPartyId || '');
     setSettleDirection(targetParty?.type === 'supplier' ? 'pay' : 'receive');
   }, [modalType, initialPartyId]);
-
-  // Parties may arrive after the modal opened: only fill an empty selection.
-  useEffect(() => {
-    if (modalType && !partyFromPhotoOnly && !partyId && parties[0]?.id) setPartyId(parties[0].id);
-  }, [modalType, parties, partyId, partyFromPhotoOnly]);
 
   useEffect(() => {
     if (modalType === 'check' && prefillCheck) {
@@ -935,6 +932,10 @@ export function QuickActionModal({
     setReturnConflict(false);
     setZeroPriceQuestion(false);
     if (goToUnreadNumber(panelRef.current)) return;
+    if (!partyId) {
+      setError('طرف‌حساب را انتخاب کنید.');
+      return;
+    }
     // The price of a purchase return is on its purchase: left empty, the server answers with it.
     const priceFromPurchase = modalType === 'purchase_return' && !answer.withoutOriginalInvoice;
     const unfinished = lines.find((l) => l.qty === null || (l.unitPriceRial === null && !priceFromPurchase));
@@ -1083,6 +1084,7 @@ export function QuickActionModal({
                   <div>
                     <label className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
                     <select
+                      aria-label="طرف‌حساب"
                       value={partyId}
                       onChange={(e) => {
                         setPartyId(e.target.value);
@@ -1090,6 +1092,7 @@ export function QuickActionModal({
                       }}
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                     >
+                      {!partyId && <option value="">انتخاب کنید…</option>}
                       {parties.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
@@ -1608,12 +1611,30 @@ export function QuickActionModal({
               <label className="text-xs text-[var(--text-secondary)]">شرح هزینه</label>
               <input
                 type="text"
+                aria-label="شرح هزینه"
                 value={expTitle}
                 onChange={(e) => setExpTitle(e.target.value)}
                 placeholder="مثلاً کرایه بار، قبض برق، بسته‌بندی"
                 className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
               />
             </div>
+            <label className="block text-xs text-[var(--text-secondary)]">
+              دسته‌بندی (اختیاری)
+              <input
+                type="text"
+                list="expense-categories"
+                value={expCategory}
+                maxLength={60}
+                onChange={(e) => setExpCategory(e.target.value)}
+                placeholder="انتخاب کنید یا بنویسید"
+                className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
+              />
+              <datalist id="expense-categories">
+                {EXPENSE_CATEGORIES.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </label>
             <div className="grid grid-cols-2 gap-3">
               <MoneyInput label="مبلغ" valueRial={expAmountRial} onChange={setExpAmountRial} />
               <div>
@@ -1637,7 +1658,7 @@ export function QuickActionModal({
                 try {
                   await onSubmitExpense({
                     title: expTitle.trim(),
-                    category: expCategory,
+                    category: expCategory.trim() || undefined,
                     amountRial: expAmountRial,
                     paymentSource: expSource,
                     dateIso: today,
@@ -1722,10 +1743,16 @@ export function QuickActionModal({
               <div>
                 <label className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
                 <select
+                  aria-label="طرف‌حساب"
                   value={partyId}
-                  onChange={(e) => setPartyId(e.target.value)}
+                  onChange={(e) => {
+                    setPartyId(e.target.value);
+                    const type = parties.find((p) => p.id === e.target.value)?.type;
+                    if (type === 'supplier' || type === 'customer') setSettleDirection(type === 'supplier' ? 'pay' : 'receive');
+                  }}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                 >
+                  {!partyId && <option value="">انتخاب کنید…</option>}
                   {parties.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -1736,6 +1763,7 @@ export function QuickActionModal({
               <div>
                 <label className="text-xs text-[var(--text-secondary)]">نوع تراکنش</label>
                 <select
+                  aria-label="نوع تراکنش"
                   value={settleDirection}
                   onChange={(e) => setSettleDirection(e.target.value as 'receive' | 'pay')}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"

@@ -67,6 +67,9 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
   const [retReason, setRetReason] = useState('');
 
   const warehouses = workspace.warehouses ?? [];
+  // With a single warehouse there is nothing to choose; otherwise nothing is chosen for the person.
+  const warehouseId = retWhId || (warehouses.length === 1 ? warehouses[0].id : '');
+  const customers = workspace.parties.filter((p) => p.type !== 'supplier');
 
   const { run, isBusy } = useAsyncAction();
 
@@ -81,7 +84,7 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
           body: {
             subject,
             priority,
-            partyId: ticketPartyId || workspace.parties[0]?.id || null,
+            partyId: ticketPartyId || null,
           },
         });
         setSubject('');
@@ -94,9 +97,8 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
 
   const handleCreateReturn = async () => {
     if (goToUnreadNumber(returnFormRef.current)) return;
-    const partyId = retPartyId || workspace.parties[0]?.id;
-    const warehouseId = retWhId || warehouses[0]?.id;
-    const product = workspace.products.find((p) => p.id === retProdId) ?? workspace.products[0];
+    const partyId = retPartyId;
+    const product = workspace.products.find((p) => p.id === retProdId);
     if (!partyId || !warehouseId || !product) {
       onError(t('مشتری، انبار و کالا الزامی است.', 'Select customer, warehouse, and product.'));
       return;
@@ -182,10 +184,12 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs sm:col-span-2"
             />
             <select
+              aria-label={t('طرف‌حساب تیکت', 'Ticket party')}
               value={ticketPartyId}
               onChange={(e) => setTicketPartyId(e.target.value)}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             >
+              <option value="">{t('بدون طرف‌حساب', 'No party')}</option>
               {workspace.parties.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -220,21 +224,25 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
           </h3>
           <div ref={returnFormRef} className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
             <select
+              aria-label={t('مشتری مرجوعی', 'Returning customer')}
               value={retPartyId}
               onChange={(e) => setRetPartyId(e.target.value)}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             >
-              {workspace.parties.map((p) => (
+              {!retPartyId && <option value="">{t('مشتری را انتخاب کنید…', 'Choose the customer…')}</option>}
+              {customers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
             </select>
             <select
-              value={retWhId}
+              aria-label={t('انبار مرجوعی', 'Return warehouse')}
+              value={warehouseId}
               onChange={(e) => setRetWhId(e.target.value)}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             >
+              {!warehouseId && <option value="">{t('انبار را انتخاب کنید…', 'Choose the warehouse…')}</option>}
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
@@ -242,10 +250,12 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
               ))}
             </select>
             <select
+              aria-label={t('کالای مرجوعی', 'Returned goods')}
               value={retProdId}
               onChange={(e) => setRetProdId(e.target.value)}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             >
+              {!retProdId && <option value="">{t('کالا را انتخاب کنید…', 'Choose the goods…')}</option>}
               {workspace.products.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}

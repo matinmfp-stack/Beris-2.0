@@ -103,6 +103,7 @@ describe('a return invoice for goods a warehouse return already took back', () =
     render(
       <QuickActionModal
         modalType="sale_return"
+        initialPartyId={party.id}
         parties={[party]}
         products={[product]}
         onClose={() => {}}
@@ -142,7 +143,7 @@ describe('STK-17: a purchase return takes its price from the purchase', () => {
   const oil = { id: 'oil', businessId: 'b', sku: 'S', name: 'روغن', unit: 'عدد', unitPriceRial: 900_000, costPriceRial: 100_000, stockQty: 5, minStockThreshold: 0 } as Product;
   const open = (onSubmitInvoice: ReturnType<typeof vi.fn>, onClose = vi.fn()) =>
     render(
-      <QuickActionModal modalType="purchase_return" parties={[supplier]} products={[oil]} onClose={onClose} onSubmitInvoice={onSubmitInvoice as never}
+      <QuickActionModal modalType="purchase_return" initialPartyId={supplier.id} parties={[supplier]} products={[oil]} onClose={onClose} onSubmitInvoice={onSubmitInvoice as never}
         onSubmitCheck={vi.fn()} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()} />
     );
   const post = () => act(async () => { fireEvent.click(screen.getByText('تأیید و ثبت قطعی')); });

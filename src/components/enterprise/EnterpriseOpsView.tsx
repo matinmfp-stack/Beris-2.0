@@ -631,7 +631,7 @@ export function EnterpriseOpsView({
 
   // The server only accepts an allocation to an invoice of the payment's party whose type
   // matches the direction (receive: sale / purchase_return, pay: purchase / sale_return).
-  const settlementPartyId = stPartyId || workspace.parties[0]?.id || '';
+  const settlementPartyId = stPartyId;
   const allocatableInvoices = (settlements?.openInvoices ?? []).filter(
     (inv) =>
       inv.partyId === settlementPartyId &&
@@ -642,7 +642,7 @@ export function EnterpriseOpsView({
 
   const handleCreateMixedSettlement = async () => {
     if (goToUnreadNumber(viewRef.current)) return;
-    const partyId = stPartyId || workspace.parties[0]?.id;
+    const partyId = stPartyId;
     if (!partyId) {
       setErrorMsg(t('طرف‌حساب را انتخاب کنید.', 'Select a party.'));
       return;
@@ -1157,6 +1157,7 @@ export function EnterpriseOpsView({
                 <option value="pay">{t('پرداخت به تأمین‌کننده', 'Supplier Payment')}</option>
               </select>
               <select
+                aria-label={t('طرف‌حساب تسویه', 'Settlement party')}
                 value={stPartyId}
                 onChange={(e) => {
                   setStPartyId(e.target.value);
@@ -1164,6 +1165,7 @@ export function EnterpriseOpsView({
                 }}
                 className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
               >
+                {!stPartyId && <option value="">{t('طرف‌حساب را انتخاب کنید…', 'Choose the party…')}</option>}
                 {workspace.parties.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}

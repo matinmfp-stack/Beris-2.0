@@ -270,8 +270,8 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
             type="button"
             disabled={workspace.parties.length === 0 || warehouses.length === 0 || workspace.products.length === 0}
             onClick={() => {
-              setPartyId(workspace.parties[0]?.id ?? '');
-              setWarehouseId(warehouses[0]?.id ?? '');
+              setPartyId('');
+              setWarehouseId(warehouses.length === 1 ? warehouses[0].id : '');
               setOrderFormError(null);
               setOrderSheetOpen(true);
             }}

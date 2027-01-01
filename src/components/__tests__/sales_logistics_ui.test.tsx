@@ -69,6 +69,7 @@ describe('SalesLogisticsTab — real user interaction', () => {
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
 
     const dialog = screen.getByRole('dialog', { name: 'ثبت سفارش فروش' });
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'party-1' } });
     const productSelects = within(dialog).getAllByLabelText('کالا');
     fireEvent.change(productSelects[0], { target: { value: 'product-1' } });
     fireEvent.change(within(dialog).getAllByLabelText('تعداد')[0], { target: { value: '2' } });
@@ -156,6 +157,7 @@ describe('SalesLogisticsTab — real user interaction', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
     const dialog = screen.getByRole('dialog', { name: 'ثبت سفارش فروش' });
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'party-1' } });
     fireEvent.change(within(dialog).getAllByLabelText('کالا')[0], { target: { value: 'product-1' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'ثبت پیش‌نویس سفارش' }));
 

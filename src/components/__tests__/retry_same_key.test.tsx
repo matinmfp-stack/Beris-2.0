@@ -94,6 +94,7 @@ describe('a retry after a lost connection repeats the same request', () => {
     render(sales());
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
     const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'p_1' } });
     fireEvent.change(within(dialog).getAllByLabelText('کالا')[0], { target: { value: 'prd_1' } });
     await twice(keys, () => within(dialog).getByRole('button', { name: 'ثبت پیش‌نویس سفارش' }));
   });

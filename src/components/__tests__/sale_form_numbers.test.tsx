@@ -17,6 +17,7 @@ function open(modalType: 'sale' | 'purchase' | 'expense' | 'settlement' = 'sale'
   render(
     <QuickActionModal
       modalType={modalType}
+      initialPartyId="p1"
       parties={[{ id: 'p1', name: 'مشتری', type: 'customer' } as Party]}
       products={[product('a', 'شکر', 500_000), product('b', 'نمونه', 0)]}
       onClose={vi.fn()} onSubmitInvoice={onSubmitInvoice} onSubmitCheck={vi.fn()} onSubmitExpense={onSubmitExpense} onSubmitParty={vi.fn()}
