@@ -10,7 +10,7 @@ import {
   updateDeliveryStatusTx,
 } from '../salesLogisticsService.ts';
 import { createQuarantineReturnTx } from '../supportDocsService.ts';
-import { confirmDraftInvoiceTx, createSalesOrderInvoiceDraftTx, HttpServiceError } from '../invoiceLifecycleService.ts';
+import { confirmDraftInvoiceTx, createInvoiceTx, createSalesOrderInvoiceDraftTx, HttpServiceError } from '../invoiceLifecycleService.ts';
 
 const owner = { userId: 'usr_owner', businessId: 'biz_test', name: 'مدیر', role: 'owner' as const };
 const seller = { userId: 'usr_sales', businessId: 'biz_test', name: 'فروشنده', role: 'salesperson' as const };
@@ -201,5 +201,47 @@ describe('partial and repeated deliveries', () => {
     runMigrations(db);
     expect([partial, again, open].map((o) => statusOf(db, o.id))).toEqual(['partially_delivered', 'delivered', 'partially_delivered']);
     expect((db.prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE id LIKE 'aud_mig029_%'").get() as { c: number }).c).toBe(2);
+  });
+});
+
+describe('SAL-41: goods held for an order are not sold to somebody else', () => {
+  const sell = (db: DatabaseSync, qty: number, confirmNow = true) =>
+    createInvoiceTx(db, {
+      actor: owner, type: 'sale', partyId: 'pty_other', confirmNow,
+      lines: [{ productId: 'prd_a', description: 'کالا', qty, unit: 'عدد', unitPriceRial: 1000 }],
+    }).invoice;
+  const refusal = (run: () => unknown) => {
+    try { run(); } catch (e) { if (e instanceof HttpServiceError) return e; throw e; }
+    throw new Error('was accepted');
+  };
+
+  it('a direct sale takes only what no order holds, and says which order holds the rest', () => {
+    const db = makeDb();
+    const so = createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 45 }] });
+    reserveSalesOrderInventoryTx(db, owner, so.id);
+
+    const error = refusal(() => sell(db, 6));
+    expect([error.statusCode, error.details?.availableQty]).toEqual([409, 5]);
+    expect(error.message).toContain(so.number);
+    const draft = sell(db, 6, false);
+    expect(refusal(() => confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id })).statusCode).toBe(409);
+
+    expect(sell(db, 5).status).toBe('confirmed');
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId: so.id, lines: [{ productId: 'prd_a', qty: 45 }] });
+  });
+
+  it('what was sent or let go is not held any more', () => {
+    const db = makeDb();
+    const so = createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 40 }] });
+    reserveSalesOrderInventoryTx(db, owner, so.id);
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId: so.id, lines: [{ productId: 'prd_a', qty: 30 }] });
+    expect(refusal(() => sell(db, 11)).details?.availableQty).toBe(10);
+    expect(sell(db, 10).status).toBe('confirmed');
+
+    const other = makeDb();
+    const cancelled = createSalesOrderTx(other, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 50 }] });
+    reserveSalesOrderInventoryTx(other, owner, cancelled.id);
+    cancelSalesOrderTx(other, owner, cancelled.id);
+    expect(sell(other, 50).status).toBe('confirmed');
   });
 });

@@ -378,7 +378,23 @@ export function selectEngineValuationPool(
   );
 }
 
-/** Outbound stock movements (sale, purchase return) must never silently clamp stock at zero, nor push one warehouse below it. */
+/** Orders that hold this product in the warehouse, and how much they hold together. */
+function heldForOrders(db: DatabaseSync, businessId: string, productId: string, warehouseId: string): { qty: number; orders: string[] } {
+  const rows = db
+    .prepare(
+      `SELECT so.number AS number, SUM(r.reserved_qty - r.released_qty) AS qty
+       FROM inventory_reservations r JOIN sales_orders so ON so.id = r.sales_order_id AND so.business_id = r.business_id
+       WHERE r.business_id = ? AND r.product_id = ? AND r.warehouse_id = ? AND r.status = 'active' AND r.reserved_qty > r.released_qty
+       GROUP BY so.id ORDER BY so.created_at_iso, so.id`
+    )
+    .all(businessId, productId, warehouseId) as Array<{ number: string; qty: number }>;
+  return { qty: rows.reduce((sum, r) => sum + Number(r.qty), 0), orders: rows.map((r) => r.number) };
+}
+
+/**
+ * Outbound stock movements (sale, purchase return) must never silently clamp stock at zero, nor push one warehouse
+ * below it, nor take the goods an order holds: that order could then not be sent.
+ */
 function assertStockAvailable(db: DatabaseSync, prod: ProductRow, qty: number, warehouseId: string, defaultWarehouseId: string): void {
   const inWarehouse = warehouseStockQty(db, prod.business_id, prod.id, warehouseId, defaultWarehouseId, prod.stock_qty);
   const available = Math.max(0, Math.min(prod.stock_qty, inWarehouse));
@@ -395,6 +411,16 @@ function assertStockAvailable(db: DatabaseSync, prod: ProductRow, qty: number, w
           : 'ابتدا موجودی را اصلاح یا مقدار را کم کنید.'
       }`,
       { productId: prod.id, availableQty: available, requestedQty: qty }
+    );
+  }
+  const held = heldForOrders(db, prod.business_id, prod.id, warehouseId);
+  const free = Math.max(0, available - held.qty);
+  if (free < qty) {
+    const orders = held.orders.slice(0, 3).join('، ') + (held.orders.length > 3 ? ` و ${held.orders.length - 3} سفارش دیگر` : '');
+    throw new HttpServiceError(
+      409,
+      `از ${available} عدد موجودی «${prod.name}»، ${Math.min(held.qty, available)} عدد برای سفارش ${orders} نگه داشته شده است و ${free} عدد آزاد است (درخواستی: ${qty}). مقدار را کم کنید، یا اگر آن سفارش دیگر لازم نیست، نخست آن را لغو کنید.`,
+      { productId: prod.id, availableQty: free, requestedQty: qty }
     );
   }
 }
