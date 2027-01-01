@@ -68,16 +68,15 @@ describe('STK-28: money in the operations centre is typed in toman and sent in r
     expect((await body(sent)).lines).toEqual([{ productId: 'prd', qty: 5, unitPriceRial: 10_000 }]);
   });
 
-  it('goods receipt, with the price of the order shown and kept exactly', async () => {
+  it('STK-29: a goods receipt asks for quantities only; the cost is on the order', async () => {
     const sent = show('procurement');
     await screen.findByText('PO-1001');
     press('ثبت رسید');
     await screen.findByRole('dialog');
-    expect((screen.getByLabelText('بهای واحد (تومان)') as HTMLInputElement).value).toBe('۱۲٬۳۴۵٫۶');
+    expect(screen.queryByLabelText(/بهای واحد/)).toBeNull();
     type('سالم', '2');
-    type('بهای واحد (تومان)', '1000');
     press('ثبت نهایی رسید کالا');
-    expect((await body(sent)).lines).toMatchObject([{ acceptedQty: 2, unitCostRial: 10_000 }]);
+    expect((await body(sent)).lines).toEqual([{ productId: 'prd', acceptedQty: 2, quarantinedQty: 0, damagedQty: 0 }]);
   });
 
   it('a receipt quantity that cannot be read is not posted as another number', async () => {

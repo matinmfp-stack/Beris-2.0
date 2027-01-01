@@ -183,7 +183,6 @@ describe('procurement goods receipt UI', () => {
         acceptedQty: 2,
         quarantinedQty: 1,
         damagedQty: 0,
-        unitCostRial: 100_000,
       }],
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -334,7 +333,6 @@ describe('procurement goods receipt UI', () => {
           acceptedQty: 3,
           quarantinedQty: 1,
           damagedQty: 0,
-          unitCostRial: 100_000,
         }],
       },
     });

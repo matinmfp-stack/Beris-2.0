@@ -237,7 +237,6 @@ export function EnterpriseOpsView({
     acceptedQty: number | null;
     quarantinedQty: number | null;
     damagedQty: number | null;
-    unitCostRial: number | null;
     lotNumber?: string;
     expiryDateIso?: string;
   }>>({});
@@ -454,7 +453,6 @@ export function EnterpriseOpsView({
         acceptedQty: remainingQty,
         quarantinedQty: null,
         damagedQty: null,
-        unitCostRial: line.unitPriceRial,
       }];
     })));
   };
@@ -467,15 +465,13 @@ export function EnterpriseOpsView({
         acceptedQty: null,
         quarantinedQty: null,
         damagedQty: null,
-        unitCostRial: line.unitPriceRial,
       };
-      // An empty box means none of the goods arrived that way; an empty cost is not zero.
+      // An empty box means none of the goods arrived that way. What they cost is on the order.
       return {
         productId: line.productId,
         acceptedQty: values.acceptedQty ?? 0,
         quarantinedQty: values.quarantinedQty ?? 0,
         damagedQty: values.damagedQty ?? 0,
-        unitCostRial: values.unitCostRial ?? Number.NaN,
         ...(isTracked(line.productId)
           ? { lotNumber: values.lotNumber?.trim() ?? '', expiryDateIso: values.expiryDateIso ?? '' }
           : {}),
@@ -501,10 +497,6 @@ export function EnterpriseOpsView({
       return;
     }
 
-    if (receivedLines.some((line) => Number.isNaN(line.unitCostRial))) {
-      setGrnError(t('بهای واحد کالای رسیده را بنویسید.', 'Write the unit cost of the received goods.'));
-      return;
-    }
     if (receivedLines.some((line) => 'lotNumber' in line && line.acceptedQty + line.quarantinedQty > 0 && (!line.lotNumber || !line.expiryDateIso))) {
       setGrnError(t('شماره لات و تاریخ انقضای کالاهای بچ‌دار را وارد کنید.', 'Enter the lot number and expiry date of batch-tracked goods.'));
       return;
@@ -1585,7 +1577,6 @@ export function EnterpriseOpsView({
                 acceptedQty: null,
                 quarantinedQty: null,
                 damagedQty: null,
-                unitCostRial: line.unitPriceRial,
               };
               const change = (part: Partial<typeof values>) =>
                 setGrnLineValues((previous) => ({ ...previous, [line.productId]: { ...values, ...part } }));
@@ -1597,7 +1588,7 @@ export function EnterpriseOpsView({
                       {t('سفارش:', 'Ordered:')} {fmtNum(line.qty)} · {t('قبلاً دریافت:', 'Received:')} {fmtNum(receivedBefore)} · {t('مانده:', 'Remaining:')} {fmtNum(remainingQty)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {([
                       ['acceptedQty', t('سالم', 'Accepted')],
                       ['quarantinedQty', t('قرنطینه', 'Quarantined')],
@@ -1612,13 +1603,6 @@ export function EnterpriseOpsView({
                         className={GRN_FIELD_CLASS}
                       />
                     ))}
-                    <MoneyInput
-                      label={t('بهای واحد', 'Unit cost')}
-                      valueRial={values.unitCostRial}
-                      disabled={grnSubmitting}
-                      onChange={(unitCostRial) => change({ unitCostRial })}
-                      className={GRN_FIELD_CLASS}
-                    />
                     {isTracked(line.productId) &&
                       (
                         [
@@ -1626,7 +1610,7 @@ export function EnterpriseOpsView({
                           ['expiryDateIso', t('تاریخ انقضا', 'Expiry date'), 'date'],
                         ] as const
                       ).map(([key, label, type]) => (
-                        <label key={key} className="block space-y-1 sm:col-span-2">
+                        <label key={key} className="block space-y-1">
                           <span className="text-[12px] text-[var(--text-secondary)]">{label}</span>
                           <input
                             type={type}

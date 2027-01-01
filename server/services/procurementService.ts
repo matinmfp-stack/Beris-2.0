@@ -534,7 +534,8 @@ export function postGoodsReceiptTx(
       acceptedQty: number;
       quarantinedQty?: number;
       damagedQty?: number;
-      unitCostRial: number;
+      /** Only for a receipt without an order; with an order the price of the order is the cost. */
+      unitCostRial?: number;
       lotNumber?: string;
       expiryDateIso?: string;
     }>;
@@ -602,6 +603,7 @@ export function postGoodsReceiptTx(
     }
 
     const orderedByProduct = new Map<string, number>();
+    const orderPriceByProduct = new Map<string, number>();
     if (purchaseOrder) {
       const purchaseOrderLines = safeParse<ProcurementLineItem[]>(purchaseOrder.lines_json, []);
       for (const line of purchaseOrderLines) {
@@ -610,6 +612,7 @@ export function postGoodsReceiptTx(
           throw new HttpServiceError(409, 'اقلام سفارش خرید مرجع معتبر نیستند؛ ابتدا اطلاعات سفارش را اصلاح کنید.');
         }
         orderedByProduct.set(line.productId, (orderedByProduct.get(line.productId) ?? 0) + qty);
+        if (!orderPriceByProduct.has(line.productId)) orderPriceByProduct.set(line.productId, Number(line.unitPriceRial));
       }
       if (orderedByProduct.size === 0) {
         throw new HttpServiceError(409, 'سفارش خرید مرجع فاقد اقلام معتبر است.');
@@ -695,9 +698,10 @@ export function postGoodsReceiptTx(
         throw new HttpServiceError(400, `مقدار دریافتی «${prod.name}» از مقدار سفارش بیشتر است.`);
       }
 
+      // Nobody types what ordered goods cost: a wrong figure would change the average cost of all the stock.
       const unitCostRial = parseNonNegativeInteger(
-        line.unitCostRial,
-        Number(prod.cost_price_rial ?? 0),
+        orderPriceByProduct.get(prod.id) ?? line.unitCostRial,
+        lastPurchasePriceRial(db, actor.businessId, supplier.id, prod.id) ?? Number(prod.cost_price_rial ?? 0),
         'بهای واحد',
         prod.name
       );
@@ -851,6 +855,19 @@ function goodQtyOfOrder(db: DatabaseSync, businessId: string, poId: string): Map
     total.set(line.productId, (total.get(line.productId) ?? 0) + goodQty(line));
   }
   return total;
+}
+
+/** What this supplier charged for one unit the last time, on a posted invoice. */
+function lastPurchasePriceRial(db: DatabaseSync, businessId: string, supplierId: string, productId: string): number | undefined {
+  const row = db
+    .prepare(
+      `SELECT json_extract(line.value, '$.unitPriceRial') AS price FROM invoices i, json_each(i.data_json, '$.lines') line
+       WHERE i.business_id = ? AND i.party_id = ? AND i.type = 'purchase' AND i.status = 'confirmed'
+         AND json_extract(line.value, '$.productId') = ? AND json_extract(line.value, '$.unitPriceRial') > 0
+       ORDER BY i.issue_date_iso DESC, i.created_at DESC, i.rowid DESC LIMIT 1`
+    )
+    .get(businessId, supplierId, productId) as { price: number } | undefined;
+  return row && Number(row.price);
 }
 
 function isBatchTracked(db: DatabaseSync, businessId: string, productId: string): boolean {
