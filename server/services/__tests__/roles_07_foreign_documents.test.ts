@@ -35,8 +35,15 @@ describe('finding 7: nobody changes a document outside their own work', () => {
 
   it('lets a salesperson discard their own or their customer\'s sale draft only', () => {
     const { db, acc, sales, other, buyer } = team();
+    // Both drafts were written before the customer changed hands.
+    const assign = (partyId: string, sellerId: string) =>
+      db.prepare('UPDATE parties SET assigned_salesperson_id = ? WHERE id = ?').run(sellerId, partyId);
+    assign('pty_other', sales.userId);
     const mine = createInvoiceTx(db, saleParams(sales, 1, false, 'pty_other')).invoice;
+    assign('pty_other', other.userId);
+    assign('pty_mine', other.userId);
     const forMyCustomer = createInvoiceTx(db, saleParams(other, 1, false, 'pty_mine')).invoice;
+    assign('pty_mine', sales.userId);
     const theirs = createInvoiceTx(db, saleParams(other, 1, false, 'pty_other')).invoice;
     const purchase = createInvoiceTx(db, { ...saleParams(buyer, 1, false, 'pty_sup'), type: 'purchase' }).invoice;
     const discard = (actor: typeof acc, id: string) => statusOf(() => discardDraftInvoiceTx(db, actor, id));

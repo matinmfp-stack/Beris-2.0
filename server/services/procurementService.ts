@@ -69,6 +69,11 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
   const canReceive = auth.permissions.includes('inventory.receipt.confirm');
   const canMatch = auth.permissions.includes('procurement.three_way_match.manage');
 
+  // Orders, receipts and inspections belong to a warehouse; a person sees those of their own.
+  const scoped = auth.scopes.warehouseScope !== 'all';
+  const inScope = scoped ? ' AND warehouse_id IN (SELECT value FROM json_each(?))' : '';
+  const scopeParams = scoped ? [JSON.stringify(auth.scopes.allowedWarehouseIds)] : [];
+
   const requisitions = (
     db
       .prepare('SELECT * FROM purchase_requisitions WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
@@ -90,8 +95,8 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
 
   const orders = (
     db
-      .prepare('SELECT * FROM purchase_orders WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-      .all(actor.businessId) as Array<Record<string, unknown>>
+      .prepare(`SELECT * FROM purchase_orders WHERE business_id = ?${inScope} ORDER BY created_at_iso DESC LIMIT 100`)
+      .all(actor.businessId, ...scopeParams) as Array<Record<string, unknown>>
   ).map((r) => ({
     id: String(r.id),
     number: String(r.number),
@@ -110,8 +115,8 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
   const uninvoicedReceiptIds = new Set(loadUninvoicedReceipts(db, actor.businessId).map((r) => r.id));
   const grns = (
     db
-      .prepare('SELECT * FROM goods_receipt_notes WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-      .all(actor.businessId) as Array<Record<string, unknown>>
+      .prepare(`SELECT * FROM goods_receipt_notes WHERE business_id = ?${inScope} ORDER BY created_at_iso DESC LIMIT 100`)
+      .all(actor.businessId, ...scopeParams) as Array<Record<string, unknown>>
   ).map((r) => ({
     id: String(r.id),
     number: String(r.number),
@@ -130,8 +135,8 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
 
   const inspections = (
     db
-      .prepare('SELECT * FROM quality_inspections WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-      .all(actor.businessId) as Array<Record<string, unknown>>
+      .prepare(`SELECT * FROM quality_inspections WHERE business_id = ?${inScope} ORDER BY created_at_iso DESC LIMIT 100`)
+      .all(actor.businessId, ...scopeParams) as Array<Record<string, unknown>>
   ).map((r) => ({
     id: String(r.id),
     sourceType: String(r.source_type),
@@ -158,8 +163,14 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
 
   const matches = (
     db
-      .prepare('SELECT * FROM three_way_match_records WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-      .all(actor.businessId) as Array<Record<string, unknown>>
+      .prepare(
+        `SELECT * FROM three_way_match_records WHERE business_id = ?${
+          scoped
+            ? ' AND po_id IN (SELECT id FROM purchase_orders WHERE business_id = ? AND warehouse_id IN (SELECT value FROM json_each(?)))'
+            : ''
+        } ORDER BY created_at_iso DESC LIMIT 100`
+      )
+      .all(actor.businessId, ...(scoped ? [actor.businessId, ...scopeParams] : [])) as Array<Record<string, unknown>>
   ).map((r) => ({
     id: String(r.id),
     poId: String(r.po_id),

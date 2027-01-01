@@ -1349,13 +1349,16 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     }
 
     const party = db
-      .prepare('SELECT id, name, national_or_economic_id, customer_group FROM parties WHERE id = ? AND business_id = ?')
+      .prepare('SELECT id, name, national_or_economic_id, customer_group, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
       .get(String(params.partyId), actor.businessId) as
-      | { id: string; name: string; national_or_economic_id: string; customer_group?: string | null }
+      | { id: string; name: string; national_or_economic_id: string; customer_group?: string | null; assigned_salesperson_id: string | null }
       | undefined;
 
     if (!party) {
       throw new HttpServiceError(400, 'طرف‌حساب انتخاب‌شده در این کسب‌وکار یافت نشد.');
+    }
+    if ((type === 'sale' || type === 'sale_return') && !seesWholeBusiness(actorAuth) && party.assigned_salesperson_id !== actor.userId) {
+      throw new HttpServiceError(403, 'این مشتری به شما تخصیص داده نشده است و مجاز به ثبت سند فروش برای آن نیستید.');
     }
 
     const lines = resolveLineProducts(db, actor.businessId, params.lines);

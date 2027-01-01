@@ -14,6 +14,7 @@ import {
   assertActorAmountLimit,
   assertActorPermission,
   enforceSegregationOfDuties,
+  ownPartyIds,
   sodAuditJson,
 } from './actorAuthorization.ts';
 import { loadBouncedByInvoice } from './bouncedCheques.ts';
@@ -167,9 +168,19 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
   const auth = assertActorPermission(db, actor, 'finance.settlement.read', {}, 'مجوز مشاهده تسویه مالی را ندارید.');
   const canReverse = auth.permissions.includes('finance.settlement.reverse');
 
+  // Applied before the limits, so a person's own rows are never pushed out by rows they may not see.
+  const own = ownPartyIds(db, actor, auth);
+  const ownParams = own ? [JSON.stringify(own.customers), JSON.stringify(own.suppliers)] : [];
   const payments = db
-    .prepare('SELECT * FROM settlement_payments WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-    .all(actor.businessId) as Array<Record<string, unknown>>;
+    .prepare(
+      `SELECT * FROM settlement_payments WHERE business_id = ?${
+        own
+          ? ` AND ((direction = 'receive' AND party_id IN (SELECT value FROM json_each(?)))
+                OR (direction = 'pay' AND party_id IN (SELECT value FROM json_each(?))))`
+          : ''
+      } ORDER BY created_at_iso DESC LIMIT 100`
+    )
+    .all(actor.businessId, ...ownParams) as Array<Record<string, unknown>>;
 
   // One set-based query for the allocations of all listed payments.
   const allocsByPayment = new Map<
@@ -256,12 +267,17 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
            WHERE business_id = ? AND status = 'active'
            GROUP BY invoice_id
          ) a ON a.invoice_id = i.id
-         WHERE i.business_id = ? AND i.status = 'confirmed'
+         WHERE i.business_id = ? AND i.status = 'confirmed'${
+           own
+             ? ` AND ((i.type IN ('sale', 'sale_return') AND i.party_id IN (SELECT value FROM json_each(?)))
+                   OR (i.type IN ('purchase', 'purchase_return') AND i.party_id IN (SELECT value FROM json_each(?))))`
+             : ''
+         }
        )
        WHERE grand - upfront - allocated > 0 OR id IN (SELECT value FROM json_each(?))
        ORDER BY issue_date_iso DESC`
     )
-    .all(actor.businessId, actor.businessId, JSON.stringify([...bounced.keys()])) as Array<{
+    .all(actor.businessId, actor.businessId, ...ownParams, JSON.stringify([...bounced.keys()])) as Array<{
     id: string;
     number: string;
     type: string;

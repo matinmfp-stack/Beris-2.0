@@ -44,6 +44,28 @@ export function seesWholeBusiness(ctx: EffectivePermissionContext): boolean {
   return role === 'admin' || role === 'accountant';
 }
 
+/** Ids of the counterparties a person works with, per side; null when they see every one. */
+export function ownPartyIds(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  ctx: EffectivePermissionContext
+): { customers: string[]; suppliers: string[] } | null {
+  if (seesWholeBusiness(ctx)) return null;
+  const ids = (sql: string, ...params: string[]) => (db.prepare(sql).all(...params) as Array<{ id: string }>).map((r) => r.id);
+  return {
+    customers: ctx.activeRoles.some((r) => r === 'sales' || r === 'medical_plugin')
+      ? ids(
+          "SELECT id FROM parties WHERE business_id = ? AND type IN ('customer', 'both') AND assigned_salesperson_id = ?",
+          actor.businessId,
+          actor.userId
+        )
+      : [],
+    suppliers: ctx.activeRoles.includes('buyer')
+      ? ids("SELECT id FROM parties WHERE business_id = ? AND type IN ('supplier', 'both')", actor.businessId)
+      : [],
+  };
+}
+
 /**
  * Throws 403 unless the person holds one of the permissions at all. For services that check the warehouse
  * or customer themselves once the document is loaded; otherwise use assertActorPermission.
