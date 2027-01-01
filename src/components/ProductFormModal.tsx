@@ -4,6 +4,7 @@ import { materialise } from '../lib/motion.ts';
 import { AlertCircle, Image as ImageIcon, Plus, Trash2, Upload, X } from 'lucide-react';
 import { rialToToman, tomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
+import { tradeById, type TradeSettingsSlice } from '../engine/trades.ts';
 import type { Product, ProductTechnicalSpec, ProductVariant } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
 
@@ -11,6 +12,8 @@ interface ProductFormModalProps {
   open: boolean;
   product?: Product | null;
   allProducts: Product[];
+  /** The trade and the sections that are on decide the wording and whether batches are followed. */
+  settings?: TradeSettingsSlice;
   onClose: () => void;
   onSave: (payload: Record<string, unknown>, existingProduct?: Product | null) => Promise<void>;
 }
@@ -28,6 +31,7 @@ const MEDICAL_CATEGORIES = [
   'عمومی',
 ];
 
+/** What to fill in for each medical category. The values are examples shown in the empty fields, never stored. */
 const SPEC_TEMPLATES: Record<string, ProductTechnicalSpec[]> = {
   سرنگ: [
     { key: 'حجم', value: '۵ سی‌سی' },
@@ -74,21 +78,76 @@ const SPEC_TEMPLATES: Record<string, ProductTechnicalSpec[]> = {
   ],
 };
 
+const FIELD_CLASS = 'w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)]';
+const LABEL_CLASS = 'block text-xs text-[var(--text-secondary)]';
+
+function TextField(props: {
+  label: string; value: string; onChange: (value: string) => void; placeholder?: string; required?: boolean; list?: string; className?: string;
+}) {
+  return (
+    <label className={`${LABEL_CLASS} ${props.className ?? ''}`}>
+      {props.label}
+      <input
+        type="text"
+        required={props.required}
+        list={props.list}
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        placeholder={props.placeholder}
+        className={FIELD_CLASS}
+      />
+    </label>
+  );
+}
+
+/** Empty is not zero: a figure nobody typed stays null. */
+function NumberField(props: { label: string; value: number | null; onChange: (value: number | null) => void; placeholder?: string }) {
+  return (
+    <label className={LABEL_CLASS}>
+      {props.label}
+      <input
+        type="number"
+        min={0}
+        value={props.value ?? ''}
+        onChange={(e) => props.onChange(e.target.value === '' ? null : Math.max(0, parseInt(e.target.value, 10)))}
+        placeholder={props.placeholder}
+        className={`${FIELD_CLASS} tabular-nums`}
+      />
+    </label>
+  );
+}
+
+function TomanField(props: { label: string; valueRial: number | null; onChange: (rial: number | null) => void; placeholder?: string }) {
+  return (
+    <NumberField
+      label={`${props.label} (تومان)`}
+      value={props.valueRial === null ? null : rialToToman(props.valueRial)}
+      onChange={(toman) => props.onChange(toman === null ? null : tomanToRial(toman))}
+      placeholder={props.placeholder}
+    />
+  );
+}
+
 export function ProductFormModal({
   open,
   product,
   allProducts,
+  settings = {},
   onClose,
   onSave,
 }: ProductFormModalProps) {
   const isEdit = Boolean(product);
+  const trade = tradeById(settings.trade?.id);
+  const followsBatches = Boolean(settings.enabledModules?.includes('medical_supplies'));
+  // A business from before trades existed is read as medical when it follows batches, as it was then.
+  const medical = trade ? trade.group === 'health' : followsBatches;
   const [formTab, setFormTab] = useState<'basic' | 'units' | 'pricing' | 'specs'>('basic');
 
   // Basic info
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
   const [barcode, setBarcode] = useState('');
-  const [category, setCategory] = useState('عمومی');
+  const [category, setCategory] = useState('');
   const [subCategory, setSubCategory] = useState('');
   const [brand, setBrand] = useState('');
   const [model, setModel] = useState('');
@@ -96,27 +155,30 @@ export function ProductFormModal({
   const [colorSpec, setColorSpec] = useState('');
 
   // Units & Packaging
-  const [unit, setUnit] = useState('بسته');
-  const [purchaseUnit, setPurchaseUnit] = useState('کارتن');
-  const [saleUnit, setSaleUnit] = useState('بسته');
-  const [unitsPerBox, setUnitsPerBox] = useState('');
-  const [boxesPerCarton, setBoxesPerCarton] = useState('');
+  const [unit, setUnit] = useState('عدد');
+  const [purchaseUnit, setPurchaseUnit] = useState('');
+  const [saleUnit, setSaleUnit] = useState('');
+  const [unitsPerBox, setUnitsPerBox] = useState<number | null>(null);
+  const [boxesPerCarton, setBoxesPerCarton] = useState<number | null>(null);
   const [packagingType, setPackagingType] = useState('');
 
-  // Pricing & Inventory
-  const [unitPriceToman, setUnitPriceToman] = useState(0);
-  const [wholesalePriceToman, setWholesalePriceToman] = useState('');
-  const [institutionalPriceToman, setInstitutionalPriceToman] = useState('');
-  const [vipPriceToman, setVipPriceToman] = useState('');
-  const [costPriceToman, setCostPriceToman] = useState(0);
-  const [stockQty, setStockQty] = useState(0);
-  const [minStockThreshold, setMinStockThreshold] = useState(5);
-  const [safetyStock, setSafetyStock] = useState('');
-  const [reorderPoint, setReorderPoint] = useState('10');
-  const [leadTimeDays, setLeadTimeDays] = useState('3');
+  // Pricing & Inventory: null is "not typed"
+  const [unitPriceRial, setUnitPriceRial] = useState<number | null>(null);
+  const [wholesalePriceRial, setWholesalePriceRial] = useState<number | null>(null);
+  const [institutionalPriceRial, setInstitutionalPriceRial] = useState<number | null>(null);
+  const [vipPriceRial, setVipPriceRial] = useState<number | null>(null);
+  const [costPriceRial, setCostPriceRial] = useState<number | null>(null);
+  const [stockQty, setStockQty] = useState<number | null>(null);
+  const [costUnknown, setCostUnknown] = useState(false);
+  const [lotNumber, setLotNumber] = useState('');
+  const [expiryDateIso, setExpiryDateIso] = useState('');
+  const [minStockThreshold, setMinStockThreshold] = useState<number | null>(null);
+  const [safetyStock, setSafetyStock] = useState<number | null>(null);
+  const [reorderPoint, setReorderPoint] = useState<number | null>(null);
+  const [leadTimeDays, setLeadTimeDays] = useState<number | null>(null);
   const [storageCondition, setStorageCondition] = useState('');
   const [storageLocation, setStorageLocation] = useState('');
-  const [trackBatches, setTrackBatches] = useState(true);
+  const [trackBatches, setTrackBatches] = useState(false);
 
   // Specs, Variants, Image & Relations
   const [imageDataUrl, setImageDataUrl] = useState<string>('');
@@ -142,81 +204,44 @@ export function ProductFormModal({
     initializedKeyRef.current = formKey;
     setError(null);
     setFormTab('basic');
-    if (product) {
-      setName(product.name);
-      setSku(product.sku);
-      setBarcode(product.barcode ?? '');
-      setCategory(product.category ?? 'عمومی');
-      setSubCategory(product.subCategory ?? '');
-      setBrand(product.brand ?? '');
-      setModel(product.model ?? '');
-      setSizeSpec(product.sizeSpec ?? '');
-      setColorSpec(product.colorSpec ?? '');
-
-      setUnit(product.unit || 'عدد');
-      setPurchaseUnit(product.purchaseUnit ?? product.unit ?? 'کارتن');
-      setSaleUnit(product.saleUnit ?? product.unit ?? 'بسته');
-      setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
-      setBoxesPerCarton(product.boxesPerCarton ? String(product.boxesPerCarton) : '');
-      setPackagingType(product.packagingType ?? '');
-
-      setUnitPriceToman(rialToToman(product.unitPriceRial));
-      setWholesalePriceToman(product.wholesalePriceRial ? String(rialToToman(product.wholesalePriceRial)) : '');
-      setInstitutionalPriceToman(
-        product.institutionalPriceRial ? String(rialToToman(product.institutionalPriceRial)) : ''
-      );
-      setVipPriceToman(product.vipPriceRial ? String(rialToToman(product.vipPriceRial)) : '');
-      setCostPriceToman(rialToToman(product.costPriceRial));
-      setStockQty(product.stockQty);
-      setMinStockThreshold(product.minStockThreshold);
-      setSafetyStock(product.safetyStock !== undefined ? String(product.safetyStock) : '');
-      setReorderPoint(product.reorderPoint !== undefined ? String(product.reorderPoint) : String(product.minStockThreshold));
-      setLeadTimeDays(product.leadTimeDays !== undefined ? String(product.leadTimeDays) : '3');
-      setStorageCondition(product.storageCondition ?? '');
-      setStorageLocation(product.storageLocation ?? '');
-      setTrackBatches(Boolean(product.trackBatches));
-
-      setImageDataUrl(product.imageDataUrl ?? '');
-      setTechnicalSpecs(product.technicalSpecs ?? []);
-      setVariants(product.variants ?? []);
-      setSimilarProductIds(product.similarProductIds ?? []);
-      setSubstituteProductIds(product.substituteProductIds ?? []);
-    } else {
-      setName('');
-      setSku('');
-      setBarcode('');
-      setCategory('دستکش');
-      setSubCategory('');
-      setBrand('');
-      setModel('');
-      setSizeSpec('');
-      setColorSpec('');
-      setUnit('بسته');
-      setPurchaseUnit('کارتن');
-      setSaleUnit('بسته');
-      setUnitsPerBox('100');
-      setBoxesPerCarton('10');
-      setPackagingType('بسته مقوایی وکیوم');
-      setUnitPriceToman(250_000);
-      setWholesalePriceToman('');
-      setInstitutionalPriceToman('');
-      setVipPriceToman('');
-      setCostPriceToman(180_000);
-      setStockQty(20);
-      setMinStockThreshold(10);
-      setSafetyStock('5');
-      setReorderPoint('15');
-      setLeadTimeDays('3');
-      setStorageCondition('خشک و خنک (۱۵ تا ۲۵ درجه)');
-      setStorageLocation('');
-      setTrackBatches(true);
-      setImageDataUrl('');
-      setTechnicalSpecs(SPEC_TEMPLATES['دستکش'] ?? []);
-      setVariants([]);
-      setSimilarProductIds([]);
-      setSubstituteProductIds([]);
-    }
-  }, [open, product]);
+    // A new product opens empty; what the form knows comes from the product being edited, and from nowhere else.
+    setName(product?.name ?? '');
+    setSku(product?.sku ?? '');
+    setBarcode(product?.barcode ?? '');
+    setCategory(product?.category ?? '');
+    setSubCategory(product?.subCategory ?? '');
+    setBrand(product?.brand ?? '');
+    setModel(product?.model ?? '');
+    setSizeSpec(product?.sizeSpec ?? '');
+    setColorSpec(product?.colorSpec ?? '');
+    setUnit(product?.unit || 'عدد');
+    setPurchaseUnit(product?.purchaseUnit ?? '');
+    setSaleUnit(product?.saleUnit ?? '');
+    setUnitsPerBox(product?.unitsPerBox || null);
+    setBoxesPerCarton(product?.boxesPerCarton || null);
+    setPackagingType(product?.packagingType ?? '');
+    setUnitPriceRial(product?.unitPriceRial ?? null);
+    setWholesalePriceRial(product?.wholesalePriceRial || null);
+    setInstitutionalPriceRial(product?.institutionalPriceRial || null);
+    setVipPriceRial(product?.vipPriceRial || null);
+    setCostPriceRial(product?.costPriceRial ?? null);
+    setStockQty(null);
+    setCostUnknown(false);
+    setLotNumber('');
+    setExpiryDateIso('');
+    setMinStockThreshold(product?.minStockThreshold ?? null);
+    setSafetyStock(product?.safetyStock ?? null);
+    setReorderPoint(product?.reorderPoint ?? null);
+    setLeadTimeDays(product?.leadTimeDays ?? null);
+    setStorageCondition(product?.storageCondition ?? '');
+    setStorageLocation(product?.storageLocation ?? '');
+    setTrackBatches(product ? Boolean(product.trackBatches) : followsBatches);
+    setImageDataUrl(product?.imageDataUrl ?? '');
+    setTechnicalSpecs(product?.technicalSpecs ?? []);
+    setVariants(product?.variants ?? []);
+    setSimilarProductIds(product?.similarProductIds ?? []);
+    setSubstituteProductIds(product?.substituteProductIds ?? []);
+  }, [open, product, followsBatches]);
 
   useEffect(() => {
     if (!open) return;
@@ -229,13 +254,6 @@ export function ProductFormModal({
 
   if (!open) return null;
 
-  const parseOptionalInt = (val: string): number | null => {
-    const trimmed = val.trim();
-    if (!trimmed) return null;
-    const parsed = parseInt(trimmed, 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-  };
-
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -247,13 +265,6 @@ export function ProductFormModal({
       setError(err instanceof Error ? err.message : 'خواندن فایل تصویر ناموفق بود.');
     } finally {
       e.target.value = '';
-    }
-  };
-
-  const handleApplyCategoryTemplate = (cat: string) => {
-    setCategory(cat);
-    if (technicalSpecs.length === 0 && SPEC_TEMPLATES[cat]) {
-      setTechnicalSpecs(SPEC_TEMPLATES[cat]);
     }
   };
 
@@ -271,18 +282,26 @@ export function ProductFormModal({
       setError('نام کالا حداقل باید ۲ کاراکتر باشد.');
       return;
     }
+    const opening = isEdit ? 0 : stockQty ?? 0;
+    const missing =
+      opening > 0 && !costPriceRial && !costUnknown
+        ? 'برای موجودی اولیه، بهای خرید هر واحد را بنویسید یا «بهای آن را نمی‌دانم» را انتخاب کنید.'
+        : opening > 0 && trackBatches && (!lotNumber.trim() || !expiryDateIso)
+          ? 'این کالا با بچ نگهداری می‌شود؛ شماره لات و تاریخ انقضا را برای موجودی اولیه وارد کنید.'
+          : null;
+    if (missing) {
+      setFormTab('pricing');
+      setError(missing);
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
-      const wToman = parseOptionalInt(wholesalePriceToman);
-      const iToman = parseOptionalInt(institutionalPriceToman);
-      const vToman = parseOptionalInt(vipPriceToman);
-
       const payload: Record<string, unknown> = {
         name: name.trim(),
         sku: sku.trim() || undefined,
         barcode: barcode.trim() || undefined,
-        category: category.trim() || 'عمومی',
+        category: category.trim() || undefined,
         subCategory: subCategory.trim() || undefined,
         brand: brand.trim() || undefined,
         model: model.trim() || undefined,
@@ -291,18 +310,19 @@ export function ProductFormModal({
         unit: unit.trim() || 'عدد',
         purchaseUnit: purchaseUnit.trim() || undefined,
         saleUnit: saleUnit.trim() || undefined,
-        unitsPerBox: parseOptionalInt(unitsPerBox),
-        boxesPerCarton: parseOptionalInt(boxesPerCarton),
+        unitsPerBox,
+        boxesPerCarton,
         packagingType: packagingType.trim() || undefined,
-        unitPriceRial: tomanToRial(Math.max(0, Math.trunc(unitPriceToman))),
-        wholesalePriceRial: wToman !== null ? tomanToRial(wToman) : null,
-        institutionalPriceRial: iToman !== null ? tomanToRial(iToman) : null,
-        vipPriceRial: vToman !== null ? tomanToRial(vToman) : null,
-        costPriceRial: tomanToRial(Math.max(0, Math.trunc(costPriceToman))),
-        minStockThreshold: Math.max(0, Math.trunc(minStockThreshold)),
-        safetyStock: parseOptionalInt(safetyStock),
-        reorderPoint: parseOptionalInt(reorderPoint) ?? Math.max(0, Math.trunc(minStockThreshold)),
-        leadTimeDays: parseOptionalInt(leadTimeDays) ?? 3,
+        unitPriceRial: unitPriceRial ?? 0,
+        wholesalePriceRial,
+        institutionalPriceRial,
+        vipPriceRial,
+        // The stored cost may hold part of a toman; it is sent only when a person changed it.
+        costPriceRial: isEdit && costPriceRial === product?.costPriceRial ? undefined : costPriceRial ?? 0,
+        minStockThreshold: minStockThreshold ?? 0,
+        safetyStock,
+        reorderPoint,
+        leadTimeDays,
         storageCondition: storageCondition.trim() || undefined,
         storageLocation: storageLocation.trim() || undefined,
         trackBatches,
@@ -313,7 +333,9 @@ export function ProductFormModal({
         substituteProductIds,
       };
       if (!isEdit) {
-        payload.stockQty = Math.max(0, Math.trunc(stockQty));
+        payload.stockQty = opening;
+        if (opening > 0 && !costPriceRial) payload.costUnknown = true;
+        if (opening > 0 && trackBatches) Object.assign(payload, { lotNumber: lotNumber.trim(), expiryDateIso });
       } else if (product?.version !== undefined) {
         payload.expectedVersion = product.version;
       }
@@ -328,8 +350,12 @@ export function ProductFormModal({
   };
 
   const otherProducts = allProducts.filter((p) => p.id !== product?.id);
-  const upbNum = parseOptionalInt(unitsPerBox) ?? 0;
-  const bpcNum = parseOptionalInt(boxesPerCarton) ?? 0;
+  const upbNum = unitsPerBox ?? 0;
+  const bpcNum = boxesPerCarton ?? 0;
+  const knownCategories = [
+    ...new Set([...(medical ? MEDICAL_CATEGORIES : []), ...allProducts.map((p) => p.category ?? '')].filter(Boolean)),
+  ];
+  const template = medical ? SPEC_TEMPLATES[category.trim()] : undefined;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -345,10 +371,10 @@ export function ProductFormModal({
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div>
             <h2 className="text-lg font-bold">
-              {isEdit ? `ویرایش کاتالوگ: ${product?.name}` : 'تعریف کالای پزشکی جدید'}
+              {isEdit ? `ویرایش کاتالوگ: ${product?.name}` : 'تعریف کالای جدید'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              اطلاعات پایه، بسته‌بندی، سطوح قیمت و مشخصات فنی در کاتالوگ ذخیره می‌شود
+              {isEdit ? 'هر بخشی که عوض شود در کاتالوگ ذخیره می‌شود' : 'برای شروع نام کافی است؛ هر بخش دیگر را که نخواستید خالی بگذارید'}
             </p>
           </div>
           <button
@@ -362,7 +388,7 @@ export function ProductFormModal({
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
+          <div role="alert" className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -393,108 +419,33 @@ export function ProductFormModal({
 
         {/* TAB 1: Basic Info */}
         {formTab === 'basic' && (
-          <div className="space-y-3 text-xs sm:text-sm">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">نام کامل کالا *</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="مثلاً آنژیوکت آبی گیج ۲۲ استریل (بسته ۵۰ عددی)"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد کالا (SKU)</label>
-                <input
-                  type="text"
-                  value={sku}
-                  onChange={(e) => setSku(e.target.value)}
-                  placeholder="مثلاً MED-ANG-22"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">بارکد (GTIN / EAN)</label>
-                <input
-                  type="text"
-                  value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  placeholder="6260123456789"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">دسته‌بندی اصلی</label>
-                <select
-                  value={MEDICAL_CATEGORIES.includes(category) ? category : 'عمومی'}
-                  onChange={(e) => handleApplyCategoryTemplate(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {MEDICAL_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">زیرگروه</label>
-                <input
-                  type="text"
-                  value={subCategory}
-                  onChange={(e) => setSubCategory(e.target.value)}
-                  placeholder="مثلاً کاتتر وریدی / پانسمان"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">برند / سازنده</label>
-                <input
-                  type="text"
-                  value={brand}
-                  onChange={(e) => setBrand(e.target.value)}
-                  placeholder="مثلاً سوپا / آوا / حریر / بیکران"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">مدل</label>
-                <input
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="مثلاً لوئرلاک / بدون پودر"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">سایز / گیج / ابعاد</label>
-                <input
-                  type="text"
-                  value={sizeSpec}
-                  onChange={(e) => setSizeSpec(e.target.value)}
-                  placeholder="مثلاً سایز M یا ۲۲G"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">رنگ</label>
-                <input
-                  type="text"
-                  value={colorSpec}
-                  onChange={(e) => setColorSpec(e.target.value)}
-                  placeholder="مثلاً آبی / شفاف"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+            <TextField
+              className="sm:col-span-2"
+              label="نام کامل کالا *"
+              required
+              value={name}
+              onChange={setName}
+              placeholder={medical ? 'مثلاً آنژیوکت آبی گیج ۲۲ استریل (بسته ۵۰ عددی)' : 'همان‌طور که روی فاکتور می‌آید'}
+            />
+            <TextField label="کد کالا (SKU)" value={sku} onChange={setSku} placeholder="خالی بماند، خودکار داده می‌شود" />
+            <TextField label="بارکد (GTIN / EAN)" value={barcode} onChange={setBarcode} />
+            <TextField label="دسته‌بندی اصلی" value={category} onChange={setCategory} list="product-categories" placeholder="از فهرست انتخاب کنید یا بنویسید" />
+            <datalist id="product-categories">
+              {knownCategories.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+            <TextField label="زیرگروه" value={subCategory} onChange={setSubCategory} placeholder={medical ? 'مثلاً کاتتر وریدی / پانسمان' : undefined} />
+            <TextField label="برند / سازنده" value={brand} onChange={setBrand} />
+            <TextField label="مدل" value={model} onChange={setModel} placeholder={medical ? 'مثلاً لوئرلاک / بدون پودر' : undefined} />
+            <TextField
+              label={medical ? 'سایز / گیج / ابعاد' : 'سایز / ابعاد'}
+              value={sizeSpec}
+              onChange={setSizeSpec}
+              placeholder={medical ? 'مثلاً سایز M یا ۲۲G' : undefined}
+            />
+            <TextField label="رنگ" value={colorSpec} onChange={setColorSpec} />
           </div>
         )}
 
@@ -502,71 +453,17 @@ export function ProductFormModal({
         {formTab === 'units' && (
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">واحد پایه موجودی *</label>
-                <input
-                  type="text"
-                  value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
-                  placeholder="بسته / جعبه / رول"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">واحد خرید (تأمین)</label>
-                <input
-                  type="text"
-                  value={purchaseUnit}
-                  onChange={(e) => setPurchaseUnit(e.target.value)}
-                  placeholder="کارتن / بسته مادر"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">واحد فروش</label>
-                <input
-                  type="text"
-                  value={saleUnit}
-                  onChange={(e) => setSaleUnit(e.target.value)}
-                  placeholder="بسته / عدد"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">تعداد عدد در هر بسته/جعبه</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={unitsPerBox}
-                  onChange={(e) => setUnitsPerBox(e.target.value)}
-                  placeholder="مثلاً ۱۰۰"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">تعداد بسته در هر کارتن</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={boxesPerCarton}
-                  onChange={(e) => setBoxesPerCarton(e.target.value)}
-                  placeholder="مثلاً ۱۰"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">نوع بسته‌بندی</label>
-                <input
-                  type="text"
-                  value={packagingType}
-                  onChange={(e) => setPackagingType(e.target.value)}
-                  placeholder="بلیستر استریل / وکیوم"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
+              <TextField label="واحد پایه موجودی *" value={unit} onChange={setUnit} placeholder="عدد / بسته / کیلو" />
+              <TextField label="واحد خرید (تأمین)" value={purchaseUnit} onChange={setPurchaseUnit} placeholder="مثلاً کارتن" />
+              <TextField label="واحد فروش" value={saleUnit} onChange={setSaleUnit} placeholder="مثلاً بسته" />
+              <NumberField label="تعداد عدد در هر بسته/جعبه" value={unitsPerBox} onChange={setUnitsPerBox} />
+              <NumberField label="تعداد بسته در هر کارتن" value={boxesPerCarton} onChange={setBoxesPerCarton} />
+              <TextField
+                label="نوع بسته‌بندی"
+                value={packagingType}
+                onChange={setPackagingType}
+                placeholder={medical ? 'بلیستر استریل / وکیوم' : 'مثلاً شیشه‌ای / کیسه‌ای'}
+              />
             </div>
 
             {(upbNum > 0 || bpcNum > 0) && (
@@ -578,37 +475,26 @@ export function ProductFormModal({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">محل نگهداری / قفسه انبار</label>
-                <input
-                  type="text"
-                  value={storageLocation}
-                  onChange={(e) => setStorageLocation(e.target.value)}
-                  placeholder="مثلاً راهرو ۲ - قفسه B3"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">شرایط نگهداری</label>
-                <input
-                  type="text"
-                  value={storageCondition}
-                  onChange={(e) => setStorageCondition(e.target.value)}
-                  placeholder="خشک و خنک (۱۵ تا ۲۵ درجه)"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
+              <TextField label="محل نگهداری / قفسه انبار" value={storageLocation} onChange={setStorageLocation} placeholder="مثلاً راهرو ۲ - قفسه B3" />
+              <TextField
+                label="شرایط نگهداری"
+                value={storageCondition}
+                onChange={setStorageCondition}
+                placeholder={medical ? 'خشک و خنک (۱۵ تا ۲۵ درجه)' : undefined}
+              />
             </div>
 
-            <label className="flex items-center gap-2 pt-1 text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={trackBatches}
-                onChange={(e) => setTrackBatches(e.target.checked)}
-                className="w-4 h-4 accent-[var(--brand-primary)]"
-              />
-              <span>ردیابی شماره لات و تاریخ انقضا (FEFO) برای این کالا فعال باشد</span>
-            </label>
+            {(followsBatches || trackBatches) && (
+              <label className="flex items-center gap-2 pt-1 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={trackBatches}
+                  onChange={(e) => setTrackBatches(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--brand-primary)]"
+                />
+                <span>شماره لات و تاریخ انقضای این کالا دنبال شود و آنچه زودتر منقضی می‌شود زودتر فروخته شود</span>
+              </label>
+            )}
           </div>
         )}
 
@@ -616,117 +502,57 @@ export function ProductFormModal({
         {formTab === 'pricing' && (
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">بهای خرید / تمام‌شده (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={costPriceToman}
-                  onChange={(e) => setCostPriceToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">قیمت فروش استاندارد (تومان) *</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={unitPriceToman}
-                  onChange={(e) => setUnitPriceToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">قیمت عمده / همکار (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={wholesalePriceToman}
-                  onChange={(e) => setWholesalePriceToman(e.target.value)}
-                  placeholder="اختیاری"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">قیمت بیمارستانی / سازمانی (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={institutionalPriceToman}
-                  onChange={(e) => setInstitutionalPriceToman(e.target.value)}
-                  placeholder="اختیاری"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">قیمت VIP (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={vipPriceToman}
-                  onChange={(e) => setVipPriceToman(e.target.value)}
-                  placeholder="اختیاری"
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
+              <TomanField label="بهای خرید / تمام‌شده" valueRial={costPriceRial} onChange={setCostPriceRial} />
+              <TomanField label="قیمت فروش استاندارد" valueRial={unitPriceRial} onChange={setUnitPriceRial} />
+              <TomanField label="قیمت عمده / همکار" valueRial={wholesalePriceRial} onChange={setWholesalePriceRial} placeholder="اختیاری" />
+              <TomanField
+                label={medical ? 'قیمت بیمارستانی / سازمانی' : 'قیمت سازمانی'}
+                valueRial={institutionalPriceRial}
+                onChange={setInstitutionalPriceRial}
+                placeholder="اختیاری"
+              />
+              <TomanField label="قیمت مشتری ویژه" valueRial={vipPriceRial} onChange={setVipPriceRial} placeholder="اختیاری" />
               {!isEdit && (
-                <div>
-                  <label className="text-xs text-[var(--text-secondary)]">موجودی اولیه انبار</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stockQty}
-                    onChange={(e) => setStockQty(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                    className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                </div>
+                <NumberField label="موجودی اولیه انبار" value={stockQty} onChange={setStockQty} placeholder="اگر اکنون موجودی ندارید، خالی بگذارید" />
               )}
             </div>
 
+            {!isEdit && (stockQty ?? 0) > 0 && (
+              <div className="p-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-3 text-xs">
+                <p className="leading-relaxed">
+                  موجودی اولیه با بهای خرید هر واحد آن در حساب‌ها ثبت می‌شود و از انبار اصلی قابل فروش است.
+                </p>
+                {!costPriceRial && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={costUnknown}
+                      onChange={(e) => setCostUnknown(e.target.checked)}
+                      className="w-4 h-4 accent-[var(--brand-primary)]"
+                    />
+                    <span>بهای آن را نمی‌دانم</span>
+                  </label>
+                )}
+                {!costPriceRial && costUnknown && (
+                  <p className="text-[var(--status-warning)]">ارزش این موجودی صفر ثبت می‌شود و سود فروش آن بیشتر از واقع دیده خواهد شد.</p>
+                )}
+                {trackBatches && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <TextField label="شماره لات" value={lotNumber} onChange={setLotNumber} />
+                    <label className={LABEL_CLASS}>
+                      تاریخ انقضا
+                      <input type="date" value={expiryDateIso} onChange={(e) => setExpiryDateIso(e.target.value)} className={FIELD_CLASS} />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border-hairline)]">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">حداقل هشدار</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={minStockThreshold}
-                  onChange={(e) => setMinStockThreshold(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">ذخیره احتیاطی</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={safetyStock}
-                  onChange={(e) => setSafetyStock(e.target.value)}
-                  placeholder="مثلاً ۵"
-                  className="w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">نقطه سفارش مجدد</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={reorderPoint}
-                  onChange={(e) => setReorderPoint(e.target.value)}
-                  placeholder="مثلاً ۱۵"
-                  className="w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">زمان تأمین (روز)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={leadTimeDays}
-                  onChange={(e) => setLeadTimeDays(e.target.value)}
-                  placeholder="۳"
-                  className="w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
+              <NumberField label="حداقل هشدار" value={minStockThreshold} onChange={setMinStockThreshold} />
+              <NumberField label="ذخیره احتیاطی" value={safetyStock} onChange={setSafetyStock} />
+              <NumberField label="نقطه سفارش مجدد" value={reorderPoint} onChange={setReorderPoint} />
+              <NumberField label="زمان تأمین (روز)" value={leadTimeDays} onChange={setLeadTimeDays} />
             </div>
           </div>
         )}
@@ -774,15 +600,20 @@ export function ProductFormModal({
             {/* Technical Specs editor */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[var(--text-secondary)]">مشخصات فنی انعطاف‌پذیر</span>
+                <span className="font-semibold text-[var(--text-secondary)]">مشخصات فنی</span>
                 <div className="flex items-center gap-2">
-                  {SPEC_TEMPLATES[category] && (
+                  {template && (
                     <button
                       type="button"
-                      onClick={() => setTechnicalSpecs(SPEC_TEMPLATES[category])}
+                      onClick={() =>
+                        setTechnicalSpecs([
+                          ...technicalSpecs,
+                          ...template.filter((t) => !technicalSpecs.some((s) => s.key === t.key)).map((t) => ({ key: t.key, value: '' })),
+                        ])
+                      }
                       className="text-[var(--brand-gold)] hover:underline cursor-pointer"
                     >
-                      الگوی پیش‌فرض {category}
+                      الگوی {category.trim()}
                     </button>
                   )}
                   <button
@@ -805,7 +636,7 @@ export function ProductFormModal({
                       next[idx] = { ...sp, key: e.target.value };
                       setTechnicalSpecs(next);
                     }}
-                    placeholder="عنوان (مثلاً جنس یا گیج)"
+                    placeholder="عنوان (مثلاً جنس)"
                     className="w-1/3 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
                   <input
@@ -816,7 +647,7 @@ export function ProductFormModal({
                       next[idx] = { ...sp, value: e.target.value };
                       setTechnicalSpecs(next);
                     }}
-                    placeholder="مقدار (مثلاً ۲۲G آبی)"
+                    placeholder={template?.find((t) => t.key === sp.key)?.value ?? 'مقدار'}
                     className="flex-1 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
                   <button
@@ -833,7 +664,7 @@ export function ProductFormModal({
             {/* Variants editor */}
             <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[var(--text-secondary)]">تنوع سایز / رنگ (Variants)</span>
+                <span className="font-semibold text-[var(--text-secondary)]">تنوع سایز / رنگ</span>
                 <button
                   type="button"
                   onClick={() =>

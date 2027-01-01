@@ -405,7 +405,7 @@ export function ProductCatalogView({
                 <div className="font-semibold mt-1">
                   حداقل {toPersianDigits(selectedProduct.minStockThreshold)} · احتیاطی{' '}
                   {toPersianDigits(selectedProduct.safetyStock ?? 0)} · تأمین{' '}
-                  {toPersianDigits(selectedProduct.leadTimeDays ?? 3)} روز
+                  {selectedProduct.leadTimeDays === undefined ? 'نوشته نشده' : `${toPersianDigits(selectedProduct.leadTimeDays)} روز`}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg-canvas)]">

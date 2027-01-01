@@ -3349,6 +3349,7 @@ export default function App() {
               open={productModalState.open}
               product={productModalState.product}
               allProducts={workspace.products}
+              settings={workspace.business.settings}
               onClose={() => setProductModalState({ open: false, product: null })}
               onSave={async (payload, existing) => {
                 if (existing) {

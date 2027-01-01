@@ -1183,7 +1183,16 @@ app.post(
       return;
     }
     try {
-      res.json(createProductTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { ...body, imageDataUrl: image }));
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: createProductTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { ...body, imageDataUrl: image }),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
     } catch (err) {
       if (!(err instanceof HttpServiceError)) throw err;
       res.status(err.statusCode).json({ error: err.message });

@@ -194,7 +194,7 @@ export function registerMasterDataRoutes(app: Express): void {
         vipPrice = numInt(body.vipPriceRial, (existing.vip_price_rial as number | null) ?? null);
         safetyStock = numInt(body.safetyStock, (existing.safety_stock as number | null) ?? null);
         reorderPoint = numInt(body.reorderPoint, (existing.reorder_point as number | null) ?? minThr);
-        leadTimeDays = numInt(body.leadTimeDays, (existing.lead_time_days as number | null) ?? 3);
+        leadTimeDays = numInt(body.leadTimeDays, (existing.lead_time_days as number | null) ?? null);
         unitsPerBox = numInt(body.unitsPerBox, (existing.units_per_box as number | null) ?? null);
         boxesPerCarton = numInt(body.boxesPerCarton, (existing.boxes_per_carton as number | null) ?? null);
       } catch (err) {
