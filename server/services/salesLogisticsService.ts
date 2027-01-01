@@ -284,7 +284,7 @@ export function getSalesLogisticsOverview(db: DatabaseSync, actor: LifecycleActo
     permissions: {
       canCreateOrder: auth.permissions.includes('sales.order.manage'),
       canDispatch: auth.permissions.includes('sales.order.manage') || auth.permissions.includes('inventory.movement.create'),
-      canReturnDelivery: auth.permissions.includes('sales.return.create'),
+      canReturnDelivery: auth.permissions.includes('sales.return.create') || auth.permissions.includes('inventory.movement.create'),
     },
   };
 }
@@ -870,7 +870,7 @@ export function updateDeliveryStatusTx(
           qty: line.qty,
           unitPriceRial: line.unitPriceRial,
         })),
-      });
+      }, { ofDelivery: true });
 
       if (dlv.sales_order_id) {
         const order = db.prepare(

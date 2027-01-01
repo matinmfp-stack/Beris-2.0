@@ -1,13 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { addMember, BIZ, DAY, makeTeamDb, NOW, statusOf } from '../../__tests__/helpers/teamFixture.ts';
+import { addMember, BIZ, DAY, makeTeamDb, NOW, statusOf, type TeamActor } from '../../__tests__/helpers/teamFixture.ts';
 import { createPurchaseOrderTx } from '../procurementService.ts';
 import {
   createSalesOrderTx,
   dispatchDeliveryOrderTx,
+  getSalesLogisticsOverview,
   reserveSalesOrderInventoryTx,
   updateDeliveryStatusTx,
 } from '../salesLogisticsService.ts';
+import { createQuarantineReturnTx } from '../supportDocsService.ts';
 
 function team() {
   const db = makeTeamDb();
@@ -68,6 +70,43 @@ describe('finding 2.11: sales orders and deliveries stay inside the person’s c
     expect(statusOf(() => reserveSalesOrderInventoryTx(db, keeperB, inB.id))).toBe('ok');
     const sentB = dispatchDeliveryOrderTx(db, keeperB, ship(inB.id));
     expect(statusOf(() => updateDeliveryStatusTx(db, keeperB, { deliveryId: sentB.id, status: 'delivered' }))).toBe('ok');
+  });
+});
+
+describe('CR-2.18: a delivery that comes back is taken in by the keeper of its warehouse', () => {
+  const failed = (db: DatabaseSync, owner: TeamActor, warehouseId: string) => {
+    const so = createSalesOrderTx(db, owner, order('pty_other', warehouseId));
+    const { id } = dispatchDeliveryOrderTx(db, owner, ship(so.id));
+    updateDeliveryStatusTx(db, owner, { deliveryId: id, status: 'failed', failureReason: 'نبود مشتری' });
+    return id;
+  };
+  const back = (deliveryId: string) => ({ deliveryId, status: 'returned' as const, failureReason: 'کارتن سالم برگشت' });
+  const inQuarantine = (db: DatabaseSync) =>
+    (db.prepare('SELECT warehouse_id, quarantined_qty FROM quality_inspections').all() as Array<Record<string, unknown>>).map((r) => ({ ...r }));
+
+  it('for any customer, into the quarantine of that warehouse', () => {
+    const { db, owner, keeperB } = team();
+    const id = failed(db, owner, 'wh_b');
+    expect(getSalesLogisticsOverview(db, keeperB).permissions.canReturnDelivery).toBe(true);
+    expect(statusOf(() => updateDeliveryStatusTx(db, keeperB, back(id)))).toBe('ok');
+    expect(inQuarantine(db)).toEqual([{ warehouse_id: 'wh_b', quarantined_qty: 2 }]);
+  });
+
+  it('not in another warehouse, not by a buyer, and not as a free customer return', () => {
+    const { db, owner, keeperB, buyerA } = team();
+    const id = failed(db, owner, 'wh_a');
+    expect(statusOf(() => updateDeliveryStatusTx(db, keeperB, back(id)))).toBe(403);
+    expect(statusOf(() => updateDeliveryStatusTx(db, buyerA, back(id)))).toBe(403);
+    const free = { partyId: 'pty_other', warehouseId: 'wh_b', reason: 'بدون حواله', lines: [{ productId: 'prd_x', qty: 2 }] };
+    expect(statusOf(() => createQuarantineReturnTx(db, keeperB, free))).toBe(403);
+    expect(statusOf(() => createQuarantineReturnTx(db, keeperB, { ...free, ofDelivery: true } as typeof free))).toBe(403);
+    expect(inQuarantine(db)).toEqual([]);
+  });
+
+  it('a salesperson still takes back only what went to their own customers', () => {
+    const { db, owner, sales } = team();
+    expect(statusOf(() => updateDeliveryStatusTx(db, sales, back(failed(db, owner, 'wh_a'))))).toBe(403);
+    expect(inQuarantine(db)).toEqual([]);
   });
 });
 

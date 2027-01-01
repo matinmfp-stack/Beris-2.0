@@ -607,14 +607,22 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     }),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          updateDeliveryStatusTx(db, actorFrom(req), {
-            deliveryId: String(req.params.id),
-            status: req.body?.status === 'failed' || req.body?.status === 'returned' ? req.body.status : 'delivered',
-            proofOfDeliveryNote: req.body?.proofOfDeliveryNote,
-            failureReason: req.body?.failureReason,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: updateDeliveryStatusTx(db, actorFrom(req), {
+              deliveryId: String(req.params.id),
+              status: req.body?.status === 'failed' || req.body?.status === 'returned' ? req.body.status : 'delivered',
+              proofOfDeliveryNote: req.body?.proofOfDeliveryNote,
+              failureReason: req.body?.failureReason,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در ثبت وضعیت تحویل.');
       }

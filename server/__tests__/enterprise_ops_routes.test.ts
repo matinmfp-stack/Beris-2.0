@@ -7,6 +7,7 @@ beforeAll(async () => {
   srv = await startLiveServer([
     { id: 'u_owner', role: 'admin' },
     { id: 'u_buyer', role: 'buyer' },
+    { id: 'u_keeper', role: 'warehouse', warehouses: ['wh_a'] },
   ]);
   srv.db.prepare(
     `INSERT INTO products (id, business_id, sku, name, unit, unit_price_rial, cost_price_rial, stock_qty, min_stock_threshold, track_batches)
@@ -43,4 +44,21 @@ it('a decision on a purchase request that is sent twice is taken once', async ()
   const first = await post('u_owner', url, { decision: 'approve', idempotencyKey: 'pr-once' });
   expect([first.status, first.body.status]).toEqual([200, 'approved']);
   expect(await post('u_owner', url, { decision: 'approve', idempotencyKey: 'pr-once' })).toEqual(first);
+});
+
+it('CR-2.18: the keeper takes in a delivery that came back, and a repeated request is the same one', async () => {
+  const layer = srv.db.prepare(
+    `INSERT INTO stock_valuation_layers (id, business_id, product_id, warehouse_id, source_type, source_id, unit_cost_rial, initial_qty, remaining_qty, acquired_date_iso, created_at)
+     VALUES ('svl_x', ?, 'prd_x', 'wh_a', 'opening', 'open', 700000, 1000, 1000, '2026-12-22', '2026-12-22T08:00:00.000Z')`
+  );
+  layer.run(BIZ);
+  const so = await post('u_owner', '/api/enterprise/sales-orders', { partyId: 'pty_other', warehouseId: 'wh_a', lines: [{ productId: 'prd_x', qty: 2 }] });
+  const sent = await post('u_keeper', '/api/enterprise/deliveries', { salesOrderId: so.body.id, lines: [{ productId: 'prd_x', qty: 2 }] });
+  const url = `/api/enterprise/deliveries/${sent.body.id}/status`;
+  expect((await post('u_keeper', url, { status: 'failed', failureReason: 'نبود مشتری' })).status).toBe(200);
+  const back = { status: 'returned', failureReason: 'کارتن سالم برگشت', idempotencyKey: 'back-once' };
+  const first = await post('u_keeper', url, back);
+  expect([first.status, first.body.status]).toEqual([200, 'returned']);
+  expect(await post('u_keeper', url, back)).toEqual(first);
+  expect((await post('u_keeper', '/api/enterprise/support/returns', { partyId: 'pty_other', warehouseId: 'wh_a', reason: 'بدون حواله', lines: [{ productId: 'prd_x', qty: 1 }] })).status).toBe(403);
 });
