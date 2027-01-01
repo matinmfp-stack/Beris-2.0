@@ -240,7 +240,9 @@ describe('Enterprise OS Full Operations — End-to-End Scenarios', () => {
       creditRial: number;
     }>;
     expect(journalLines.find((line) => line.accountCode === '5200')?.debitRial).toBe(1_800_000);
-    expect(journalLines.find((line) => line.accountCode === '1200')?.creditRial).toBe(1_800_000);
+    // The goods left stock (1200) when they were sent; the invoice takes their cost out of the waiting account.
+    expect(journalLines.find((line) => line.accountCode === '1210')?.creditRial).toBe(1_800_000);
+    expect(journalLines.some((line) => line.accountCode === '1200')).toBe(false);
     expect(
       journalLines.reduce((sum, line) => sum + line.debitRial, 0)
     ).toBe(journalLines.reduce((sum, line) => sum + line.creditRial, 0));

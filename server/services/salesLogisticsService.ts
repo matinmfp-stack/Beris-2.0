@@ -11,6 +11,7 @@ import {
 } from './invoiceLifecycleService.ts';
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
 import { withoutCost } from './costVisibility.ts';
+import { postDeliveryCostTx } from './deliveryCostService.ts';
 import { createQuarantineReturnTx } from './supportDocsService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -700,6 +701,10 @@ export function dispatchDeliveryOrderTx(
       nowIso,
       nowIso
     );
+
+    postDeliveryCostTx(db, actor, {
+      id: deliveryId, number, costRial: dispatchedLines.reduce((sum, line) => sum + line.cogsTotalRial, 0),
+    });
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,

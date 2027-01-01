@@ -298,6 +298,12 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('موجودی کالا', 'Inventory')}</span>
                     <span>{formatMoney(overview.bs.assets.inventoryCostRial)}</span>
                   </div>
+                  {overview.bs.assets.deliveredNotInvoicedRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('کالای تحویل‌شدهٔ بدون فاکتور', 'Goods delivered, not invoiced')}</span>
+                      <span>{formatMoney(overview.bs.assets.deliveredNotInvoicedRial)}</span>
+                    </div>
+                  ) : null}
                   {overview.bs.assets.inputVatCreditRial ? (
                     <div className="flex justify-between">
                       <span className="text-[var(--text-secondary)]">{t('مالیات خرید قابل تهاتر', 'Input VAT credit')}</span>

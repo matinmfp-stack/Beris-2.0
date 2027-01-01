@@ -46,6 +46,7 @@ export const ACCOUNT_NAMES: Record<AccountCode, string> = {
   '1120': 'اسناد دریافتنی (چک‌ها)',
   '1150': 'مساعده و وام پرسنل',
   '1200': 'موجودی کالا',
+  '1210': 'کالای تحویل‌شدهٔ بدون فاکتور',
   '1310': 'مالیات ارزش افزوده خرید (قابل تهاتر)',
   '1500': 'دارایی‌های ثابت',
   '2100': 'حساب‌های پرداختنی (بستانکاران)',
@@ -223,6 +224,7 @@ export function generateJournalForInvoice(
     | 'cogsTotalRial'
     | 'stockCostRial'
     | 'receiptCostDifference'
+    | 'deliveredCostRial'
   >,
   nowIso: string,
   options: { trackInventoryInLedger?: boolean; nonStockRial?: number; serviceSaleRial?: number } = {}
@@ -297,12 +299,10 @@ export function generateJournalForInvoice(
         debitRial: cogsTotalRial,
         creditRial: 0,
       });
-      lines.push({
-        accountCode: '1200',
-        accountName: ACCOUNT_NAMES['1200'],
-        debitRial: 0,
-        creditRial: cogsTotalRial,
-      });
+      const deliveredCostRial = Math.min(cogsTotalRial, invoice.deliveredCostRial ?? 0);
+      for (const [accountCode, creditRial] of [['1210', deliveredCostRial], ['1200', cogsTotalRial - deliveredCostRial]] as const) {
+        if (creditRial > 0) lines.push({ accountCode, accountName: ACCOUNT_NAMES[accountCode], debitRial: 0, creditRial });
+      }
     }
   } else if (invoice.type === 'sale_return') {
     lines.push({
@@ -1657,6 +1657,7 @@ export function computeBalanceSheet(
   const inputVatCreditRial = netDebit('1310');
   const staffReceivableRial = netDebit('1150');
   const fixedAssetsRial = netDebit('1500');
+  const deliveredNotInvoicedRial = netDebit('1210');
   const catalogInventoryValuationRial = products.reduce(
     (sum, p) => sum + Math.max(0, p.stockQty) * Math.max(0, p.costPriceRial),
     0
@@ -1670,7 +1671,8 @@ export function computeBalanceSheet(
     ledgerInventoryRial +
     inputVatCreditRial +
     staffReceivableRial +
-    fixedAssetsRial;
+    fixedAssetsRial +
+    deliveredNotInvoicedRial;
 
   const accountsPayableRial = netCredit('2100');
   const notesPayableRial = netCredit('2120');
@@ -1696,6 +1698,7 @@ export function computeBalanceSheet(
       inputVatCreditRial,
       ...(staffReceivableRial !== 0 ? { staffReceivableRial } : {}),
       ...(fixedAssetsRial !== 0 ? { fixedAssetsRial } : {}),
+      ...(deliveredNotInvoicedRial !== 0 ? { deliveredNotInvoicedRial } : {}),
       totalAssetsRial,
     },
     liabilities: {

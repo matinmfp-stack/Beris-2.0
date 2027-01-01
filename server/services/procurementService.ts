@@ -14,6 +14,7 @@ import {
 import { addToBatchTx, requireLot } from './batchStockService.ts';
 import { refreshProductCostTx } from './inventoryAdjustmentService.ts';
 import { assertKeepsStock, BUY_BY_INVOICE_FA } from './catalogKindService.ts';
+import { postReturnedDeliveryCostTx } from './deliveryCostService.ts';
 import { HttpServiceError, insertExactIntegerLayers, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { listReceiptConflicts, loadUninvoicedReceipts } from './receiptLinkService.ts';
 import { runInTransaction } from './transaction.ts';
@@ -997,8 +998,8 @@ export function resolveQualityInspectionTx(
        WHERE id = ? AND business_id = ?`
     ).run(qc.quarantined_qty, acceptedQty, damagedQty, qc.product_id, actor.businessId);
 
+    const valueRial = acceptedQty > 0 ? releasedValueRial(db, actor.businessId, qc, acceptedQty) : 0;
     if (acceptedQty > 0) {
-      const valueRial = releasedValueRial(db, actor.businessId, qc, acceptedQty);
       insertExactIntegerLayers(db, [], {
         idPrefix: `svl_qc_${qc.id}`,
         businessId: actor.businessId,
@@ -1065,6 +1066,12 @@ export function resolveQualityInspectionTx(
       qc.id,
       actor.businessId
     );
+
+    if (qc.source_type === 'sale_return') {
+      postReturnedDeliveryCostTx(db, actor, {
+        customerReturnId: qc.source_id, productId: qc.product_id, productName: qc.product_name, acceptedRial: valueRial,
+      });
+    }
 
     if (qc.source_type === 'grn') {
       const pendingInspections = db.prepare(

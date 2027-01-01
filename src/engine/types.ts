@@ -394,6 +394,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   inventoryReceiptManaged?: boolean;
   /** The sale a sale return takes goods back from. */
   originalInvoiceId?: string;
+  /** The part of the cost that already left stock with the deliveries of the order and waits in 1210. */
+  deliveredCostRial?: number;
   /** Cost of the goods a purchase return took out of stock; its price may differ. */
   stockCostRial?: number;
   /** The goods receipt this purchase invoice was made from. */
@@ -477,6 +479,7 @@ export type AccountCode =
   | '1120' // اسناد دریافتنی (چک‌ها)
   | '1150' // مساعده و وام پرسنل
   | '1200' // موجودی کالا
+  | '1210' // کالای تحویل‌شدهٔ بدون فاکتور
   | '1310' // مالیات ارزش افزوده خرید (قابل تهاتر)
   | '1500' // دارایی‌های ثابت
   | '2100' // حساب‌های پرداختنی
@@ -711,6 +714,8 @@ export interface BalanceSheetSummary {
     staffReceivableRial?: number;
     /** What fixed assets cost (1500); absent when none is on the books. */
     fixedAssetsRial?: number;
+    /** Cost of goods that left on a delivery and wait for their invoice (1210). */
+    deliveredNotInvoicedRial?: number;
     totalAssetsRial: number;
   };
   liabilities: {

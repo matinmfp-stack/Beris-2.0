@@ -45,6 +45,7 @@ import {
 } from './actorAuthorization.ts';
 import { addToBatchTx, requireLot, takeFromBatchesTx, warehouseStockQty } from './batchStockService.ts';
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
+import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
@@ -721,7 +722,7 @@ function loadSalesOrderInvoiceSource(
 function buildSalesOrderInvoiceInventoryEffects(
   db: DatabaseSync,
   inv: InvoiceRecord
-): Pick<InvoiceRecord, 'batchAllocations' | 'costAllocations' | 'cogsTotalRial' | 'valuationMethod'> {
+): Pick<InvoiceRecord, 'batchAllocations' | 'costAllocations' | 'cogsTotalRial' | 'deliveredCostRial' | 'valuationMethod'> {
   if (!inv.salesOrderId) throw new HttpServiceError(400, 'شناسه سفارش فروش برای این فاکتور ثبت نشده است.');
   const source = loadSalesOrderInvoiceSource(db, inv.businessId, inv.salesOrderId);
   const costAllocations: CostAllocationRecord[] = [];
@@ -781,6 +782,7 @@ function buildSalesOrderInvoiceInventoryEffects(
     batchAllocations,
     costAllocations,
     cogsTotalRial,
+    deliveredCostRial: source.deliveries.reduce((sum, d) => sum + deliveryWaitingCostRial(db, inv.businessId, d.id), 0) || undefined,
     valuationMethod: String(source.deliveryLines[0]?.valuationMethod) as InventoryValuationMethod,
   };
 }
