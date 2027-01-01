@@ -30,7 +30,11 @@ export interface CreateCheckInput {
 
 /** Records a received or issued cheque with its receipt entry. */
 export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: CreateCheckInput): CheckRecord {
-  const { direction, partyId, issueDateIso, dueDateIso, notes = '' } = input;
+  const { direction = 'receivable', partyId, issueDateIso, dueDateIso, notes = '' } = input;
+  // Taken for the wrong kind, a cheque would move the debt the wrong way.
+  if (direction !== 'receivable' && direction !== 'payable') {
+    throw new HttpServiceError(400, 'مشخص کنید چک دریافتی است یا پرداختی.');
+  }
   const sayadCheck = validateSayadId(String(input.sayadId ?? ''));
   if (!sayadCheck.valid) throw new HttpServiceError(400, sayadCheck.message ?? 'شناسه صیاد معتبر نیست.');
   const amt = input.amountRial;
@@ -57,7 +61,7 @@ export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: Create
   const check: CheckRecord = {
     id: `chk_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     businessId: s.businessId,
-    direction: direction === 'payable' ? 'payable' : 'receivable',
+    direction,
     partyId: party.id,
     partyName: party.name,
     sayadId: sayadCheck.normalized,

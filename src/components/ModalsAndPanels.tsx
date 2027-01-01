@@ -691,6 +691,7 @@ export function QuickActionModal({
   const [warehouseId, setWarehouseId] = useState('');
 
   // Check state
+  const [chequeDirection, setChequeDirection] = useState<CheckRecord['direction']>('receivable');
   const [sayadId, setSayadId] = useState('');
   const [serialNumber, setSerialNumber] = useState('');
   const [bankName, setBankName] = useState('');
@@ -744,6 +745,8 @@ export function QuickActionModal({
 
   const partiesRef = useRef(parties);
   partiesRef.current = parties;
+  const prefillCheckRef = useRef(prefillCheck);
+  prefillCheckRef.current = prefillCheck;
 
   // Reset every form each time the modal opens (or is opened for another party): no drafts carry over.
   // Deliberately NOT dependent on `parties`/`partyId`, so a workspace refetch cannot undo the user's choices.
@@ -789,9 +792,10 @@ export function QuickActionModal({
     setProdMinStock(null);
     const known = partiesRef.current;
     const targetParty = initialPartyId ? known.find((p) => p.id === initialPartyId) : undefined;
-// Nobody is picked for the person: a party that was never chosen is money on the wrong account.
+    // Nobody is picked for the person: a party that was never chosen is money on the wrong account.
     setPartyId(initialPartyId || '');
     setSettleDirection(targetParty?.type === 'supplier' ? 'pay' : 'receive');
+    setChequeDirection(targetParty?.type === 'supplier' && !prefillCheckRef.current ? 'payable' : 'receivable');
   }, [modalType, initialPartyId]);
 
   useEffect(() => {
@@ -896,6 +900,8 @@ export function QuickActionModal({
     (modalType === 'purchase' || modalType === 'sale_return') &&
     Boolean(products.find((p) => p.id === l.productId)?.trackBatches);
 
+  const chequePartyLabel = chequeDirection === 'payable' ? 'گیرنده چک' : 'صادرکننده چک (مشتری)';
+  const chequeParty = modalType === 'check' ? parties.find((p) => p.id === partyId) : undefined;
   // Parts of a photographed cheque that were read with doubt and still stand as they were read.
   const doubtfulChequeParts: string[] = [];
   if (modalType === 'check' && prefillCheck) {
@@ -1058,7 +1064,7 @@ export function QuickActionModal({
             {modalType === 'purchase' && 'ثبت فاکتور خرید جدید'}
             {modalType === 'sale_return' && 'ثبت برگشت از فروش'}
             {modalType === 'purchase_return' && 'ثبت برگشت از خرید'}
-            {modalType === 'check' && (prefillCheck ? 'تأیید چک استخراج‌شده از عکس' : 'ثبت دریافت چک صیادی')}
+            {modalType === 'check' && (prefillCheck ? 'تأیید چک استخراج‌شده از عکس' : 'ثبت چک صیادی')}
             {modalType === 'expense' && (prefillExpense ? 'تأیید هزینهٔ خوانده‌شده از دستور' : 'ثبت هزینه جدید')}
             {modalType === 'party' && 'افزودن مشتری / تأمین‌کننده'}
             {modalType === 'settlement' && 'ثبت دریافت یا پرداخت وجه (تسویه)'}
@@ -1446,22 +1452,53 @@ export function QuickActionModal({
                 )}
               </div>
             )}
+            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+              <legend className="text-xs text-[var(--text-secondary)] mb-1">این چک دریافتی است یا پرداختی؟</legend>
+              {(
+                [
+                  ['receivable', 'دریافتی (چکی که دریافت کرده‌ایم)'],
+                  ['payable', 'پرداختی (چک خودمان)'],
+                ] as const
+              ).map(([direction, label]) => (
+                <label key={direction} className="flex items-center gap-2 min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] has-checked:border-[var(--brand-primary)] cursor-pointer">
+                  <input
+                    type="radio"
+                    name="cheque-direction"
+                    checked={chequeDirection === direction}
+                    onChange={() => {
+                      setChequeDirection(direction);
+                      // The name read from a photo is the person who wrote the cheque, never the one who takes ours.
+                      const known = direction === 'payable' && prefillCheck ? '' : initialPartyId;
+                      setPartyId(known || (direction === 'payable' || prefillCheck ? '' : parties[0]?.id) || '');
+                    }}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </fieldset>
             <div>
-              <label className="text-xs text-[var(--text-secondary)]">صادرکننده چک (مشتری)</label>
+              <label className="text-xs text-[var(--text-secondary)]">{chequePartyLabel}</label>
               <select
-                aria-label="صادرکننده چک (مشتری)"
+                aria-label={chequePartyLabel}
                 value={partyId}
                 onChange={(e) => setPartyId(e.target.value)}
                 className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
               >
-                {!partyId && <option value="">صادرکننده را انتخاب کنید…</option>}
+                {!partyId && <option value="">{chequeDirection === 'payable' ? 'گیرنده' : 'صادرکننده'} را انتخاب کنید…</option>}
                 {parties.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
                 ))}
               </select>
-              {prefillCheck && !partyId && (
+              {chequeParty && (
+                <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                  {chequeDirection === 'payable'
+                    ? `با ثبت این چک، مبلغ آن از بدهی شما به «${chequeParty.name}» کم می‌شود.`
+                    : `با ثبت این چک، مبلغ آن از بدهی «${chequeParty.name}» به شما کم می‌شود.`}
+                </p>
+              )}
+              {prefillCheck && !partyId && chequeDirection === 'receivable' && (
                 <p role="status" className="mt-1 text-[12px] text-[var(--status-warning)]">
                   «{prefillCheck.partyName || 'نام روی چک'}» در طرف‌حساب‌های شما پیدا نشد؛ صادرکننده را خودتان انتخاب کنید.
                 </p>
@@ -1493,6 +1530,7 @@ export function QuickActionModal({
                 <label className="text-xs text-[var(--text-secondary)]">نام بانک</label>
                 <input
                   type="text"
+                  aria-label="نام بانک"
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
@@ -1555,7 +1593,7 @@ export function QuickActionModal({
                   return;
                 }
                 if (!partyId) {
-                  setError('صادرکننده چک را انتخاب کنید.');
+                  setError(chequeDirection === 'payable' ? 'گیرنده چک را انتخاب کنید.' : 'صادرکننده چک را انتخاب کنید.');
                   return;
                 }
                 if (!checkAmountRial) {
@@ -1577,7 +1615,7 @@ export function QuickActionModal({
                 setBusy(true);
                 try {
                   await onSubmitCheck({
-                    direction: 'receivable',
+                    direction: chequeDirection,
                     partyId,
                     sayadId: sCheck.normalized,
                     serialNumber: serialNumber.trim(),

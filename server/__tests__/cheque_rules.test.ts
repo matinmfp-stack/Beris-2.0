@@ -76,3 +76,15 @@ it('FIN-20: a bounce is recorded with its reason and day, and only with both', a
   expect((await post(`/api/checks/${other}/status`, { nextStatus: 'cleared', dateIso: day(5) })).status).toBe(200);
   expect(srv.db.prepare("SELECT date_iso FROM journal_entries WHERE reference_id = ? AND id LIKE '%cleared%'").get(other)).toEqual({ date_iso: today });
 });
+
+it('FIN-18: a cheque of ours lowers what we owe, and an unclear direction is not taken for a receipt', async () => {
+  const taken = await post('/api/checks', cheque('9100000000000001', { direction: 'payable' }));
+  expect(taken.status).toBe(200);
+  const entry = srv.db.prepare('SELECT lines_json FROM journal_entries WHERE reference_id = ?').get(taken.body.check.id) as { lines_json: string };
+  const lines = JSON.parse(entry.lines_json) as Array<{ accountCode: string; debitRial: number; creditRial: number }>;
+  expect(lines.find((l) => l.accountCode === '2120')?.creditRial).toBe(50_000_000);
+  expect(lines.filter((l) => l.accountCode !== '2120').reduce((s, l) => s + l.debitRial, 0)).toBe(50_000_000);
+  const before = books();
+  expect((await post('/api/checks', cheque('9100000000000002', { direction: 'pay' }))).status).toBe(400);
+  expect(books()).toEqual(before);
+});
