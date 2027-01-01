@@ -3362,6 +3362,7 @@ export default function App() {
             modalType={quickModal}
             parties={workspace.parties}
             products={workspace.products}
+            warehouseStock={workspace.warehouseStock}
             initialPartyId={initialModalPartyId}
             prefillCheck={checkPrefill}
             prefillExpense={expensePrefill}

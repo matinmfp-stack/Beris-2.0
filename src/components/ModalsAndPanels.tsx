@@ -4,6 +4,7 @@ import { ConflictHttpError } from '../lib/apiClient.ts';
 import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
+import { SearchSelect, type SelectOption } from './forms/SearchSelect.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { exitFast, materialise } from '../lib/motion.ts';
 import { AlertCircle, CheckCircle2, CreditCard, Info, Plus, Trash2, X } from 'lucide-react';
@@ -23,6 +24,7 @@ import type {
   Product,
   SourceTrace,
   UserAccount,
+  WarehouseStockRow,
 } from '../engine/types.ts';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -709,6 +711,7 @@ export function QuickActionModal({
   modalType,
   parties,
   products,
+  warehouseStock,
   initialPartyId,
   prefillCheck,
   prefillExpense,
@@ -725,6 +728,8 @@ export function QuickActionModal({
   modalType: QuickModalKind;
   parties: Party[];
   products: Product[];
+  /** Stock of each warehouse; without it the total of a product is shown. */
+  warehouseStock?: WarehouseStockRow[];
   initialPartyId?: string;
   prefillCheck?: CheckPrefill | null;
   prefillExpense?: ExpensePrefill | null;
@@ -892,8 +897,55 @@ export function QuickActionModal({
   // The server decides; this only keeps people without the right from meeting a refusal at the last step.
   const { authContext } = useWorkspaceContext();
   // Goods and services are picked from one list; with both kinds present they are grouped.
-  const serviceOptions = products.filter((p) => p.kind === 'service');
-  const goodsOptions = products.filter((p) => p.kind !== 'service');
+  const showsStock = modalType === 'sale' || modalType === 'purchase_return';
+  const fromWarehouseId = warehouses.length > 1 ? warehouseId || (warehouses.find((w) => w.isDefault) ?? warehouses[0]).id : '';
+  /** What there is to take from: of the chosen warehouse, where there is more than one. */
+  const stockOf = useMemo(() => {
+    if (!fromWarehouseId || !warehouseStock) return (p: Product) => p.stockQty;
+    const here = new Map(warehouseStock.filter((row) => row.warehouseId === fromWarehouseId).map((row) => [row.productId, row.qty]));
+    return (p: Product) => here.get(p.id) ?? 0;
+  }, [fromWarehouseId, warehouseStock]);
+  /** What the goods of a row are short of, said before the server has to refuse it. */
+  const stockLine = (line: QuickInvoiceLine) => {
+    const goods = showsStock ? products.find((p) => p.id === line.productId && p.kind !== 'service') : undefined;
+    const stock = goods && stockOf(goods);
+    if (!goods || stock === undefined) return null;
+    const short = (line.qty ?? 0) > stock;
+    return (
+      <p className={`text-[12px] tabular-nums ${short ? 'text-[var(--status-warning)]' : 'text-[var(--text-secondary)]'}`}>
+        {`موجودی${fromWarehouseId ? ' این انبار' : ''}: ${toPersianDigits(stock)} ${goods.unit}${short ? '؛ کمتر از تعداد این ردیف است.' : ''}`}
+      </p>
+    );
+  };
+  const productOptions = useMemo<SelectOption[]>(() => {
+    const services = products.some((p) => p.kind === 'service');
+    return [...products]
+      .sort((a, b) => Number(a.kind === 'service') - Number(b.kind === 'service'))
+      .map((p) => {
+        const stock = showsStock && p.kind !== 'service' ? stockOf(p) : undefined;
+        return {
+          id: p.id,
+          name: p.name,
+          group: services ? (p.kind === 'service' ? 'خدمات' : 'کالاها') : undefined,
+          hint: stock === undefined ? undefined : `موجودی ${toPersianDigits(stock)} ${p.unit}`,
+          keywords: `${p.sku ?? ''} ${p.barcode ?? ''}`,
+        };
+      });
+  }, [products, showsStock, stockOf]);
+  // Those a document of this kind is usually written for come first; nobody is left out.
+  const suppliersFirst = modalType === 'purchase' || modalType === 'purchase_return';
+  const partyOptions = useMemo<SelectOption[]>(() => {
+    const [first, last] = suppliersFirst ? ['تأمین‌کنندگان', 'مشتریان'] : ['مشتریان', 'تأمین‌کنندگان'];
+    const comesLast = (p: Party) => p.type === (suppliersFirst ? 'customer' : 'supplier');
+    return [...parties]
+      .sort((a, b) => Number(comesLast(a)) - Number(comesLast(b)))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        hint: p.phone ? toPersianDigits(p.phone) : undefined,
+        group: comesLast(p) ? last : first,
+      }));
+  }, [parties, suppliersFirst]);
   const canPostInvoice =
     !authContext ||
     invoiceConfirmPermissions(isInvoiceModal ? modalType : 'sale').some((p) => authContext.permissions.includes(p));
@@ -1149,25 +1201,16 @@ export function QuickActionModal({
             ) : (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block text-xs text-[var(--text-secondary)]">
-                    طرف‌حساب
-                    <select
-                      aria-label="طرف‌حساب"
-                      value={partyId}
-                      onChange={(e) => {
-                        setPartyId(e.target.value);
+                  <div>
+                    <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
+                    <SearchSelect
+                      id="quick-partyId" ariaLabel="طرف‌حساب" options={partyOptions} value={partyId} placeholder="انتخاب کنید…"
+                      onChange={(id) => {
+                        setPartyId(id);
                         setReturnOrigin(null);
                       }}
-                      className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
-                    >
-                      {!partyId && <option value="">انتخاب کنید…</option>}
-                      {parties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    />
+                  </div>
                   <div>
                     <label htmlFor="quick-paymentMode" className="text-xs text-[var(--text-secondary)]">نحوه تسویه</label>
                     <select
@@ -1194,7 +1237,7 @@ export function QuickActionModal({
                     <label className="block text-xs text-[var(--text-secondary)]">
                       انبار
                       <select
-                        value={warehouseId || (warehouses.find((w) => w.isDefault) ?? warehouses[0]).id}
+                        value={fromWarehouseId}
                         onChange={(e) => setWarehouseId(e.target.value)}
                         className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
                       >
@@ -1255,11 +1298,13 @@ export function QuickActionModal({
                     <div key={idx} className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-2">
                       <div className="flex items-center gap-2">
                         {products.length > 0 && (
-                          <select
-                            aria-label={`کالای ردیف ${toPersianDigits(idx + 1)}`}
+                          <SearchSelect
+                            ariaLabel={`کالای ردیف ${toPersianDigits(idx + 1)}`}
+                            options={productOptions}
                             value={l.productId ?? ''}
-                            onChange={(e) => {
-                              const pr = products.find((p) => p.id === e.target.value);
+                            placeholder={productOptions.some((o) => o.group) ? 'انتخاب کالا یا خدمت…' : 'انتخاب کالا…'}
+                            onChange={(productId) => {
+                              const pr = products.find((p) => p.id === productId);
                               if (!pr) return;
                               const next = [...lines];
                               next[idx] = {
@@ -1274,38 +1319,8 @@ export function QuickActionModal({
                               setLines(next);
                               setReturnOrigin(null);
                             }}
-                            className="flex-1 px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-                          >
-                            <option value="" disabled>
-                              {serviceOptions.length > 0 ? 'انتخاب کالا یا خدمت…' : 'انتخاب کالا…'}
-                            </option>
-                            {serviceOptions.length === 0 ? (
-                              products.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))
-                            ) : (
-                              <>
-                                {goodsOptions.length > 0 && (
-                                  <optgroup label="کالاها">
-                                    {goodsOptions.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                                <optgroup label="خدمات">
-                                  {serviceOptions.map((p) => (
-                                    <option key={p.id} value={p.id}>
-                                      {p.name}
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              </>
-                            )}
-                          </select>
+                            className="w-full flex-1 px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
+                          />
                         )}
                         {lines.length > 1 && (
                           <button
@@ -1317,6 +1332,7 @@ export function QuickActionModal({
                           </button>
                         )}
                       </div>
+                      {stockLine(l)}
                       <div className="grid grid-cols-2 gap-2">
                         <QuantityInput
                           label="تعداد"
@@ -1552,20 +1568,10 @@ export function QuickActionModal({
             </fieldset>
             <div>
               <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">{chequePartyLabel}</label>
-              <select
-                id="quick-partyId"
-                aria-label={chequePartyLabel}
-                value={partyId}
-                onChange={(e) => setPartyId(e.target.value)}
-                className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-              >
-                {!partyId && <option value="">{chequeDirection === 'payable' ? 'گیرنده' : 'صادرکننده'} را انتخاب کنید…</option>}
-                {parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                id="quick-partyId" ariaLabel={chequePartyLabel} options={partyOptions} value={partyId} onChange={setPartyId}
+                placeholder={`${chequeDirection === 'payable' ? 'گیرنده' : 'صادرکننده'} را انتخاب کنید…`}
+              />
               {chequeParty && (
                 <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
                   {chequeDirection === 'payable'
@@ -1862,24 +1868,14 @@ export function QuickActionModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
-                <select
-                  id="quick-partyId"
-                  aria-label="طرف‌حساب"
-                  value={partyId}
-                  onChange={(e) => {
-                    setPartyId(e.target.value);
-                    const type = parties.find((p) => p.id === e.target.value)?.type;
+                <SearchSelect
+                  id="quick-partyId" ariaLabel="طرف‌حساب" options={partyOptions} value={partyId} placeholder="انتخاب کنید…"
+                  onChange={(id) => {
+                    setPartyId(id);
+                    const type = parties.find((p) => p.id === id)?.type;
                     if (type === 'supplier' || type === 'customer') setSettleDirection(type === 'supplier' ? 'pay' : 'receive');
                   }}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-                >
-                  {!partyId && <option value="">انتخاب کنید…</option>}
-                  {parties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div>
                 <label htmlFor="quick-settleDirection" className="text-xs text-[var(--text-secondary)]">نوع تراکنش</label>
