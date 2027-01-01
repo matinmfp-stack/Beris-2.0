@@ -282,6 +282,7 @@ export function assertActorPolicy(
       ...policy,
       role: ctx.isOwnerOrAdmin ? 'admin' : ctx.activeRoles.includes('accountant') ? 'accountant' : policy.role,
       approvalLimitRial: ctx.limits.approvalLimitRial,
+      canOverrideAfterHours: ctx.limits.canOverrideAfterHours,
     },
     ...input,
   });

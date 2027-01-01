@@ -67,6 +67,7 @@ import { createPartyTx } from './server/services/partyService.ts';
 import { createProductTx } from './server/services/productCatalogService.ts';
 import { createBackup, restoreBackupTx } from './server/services/backupService.ts';
 import { changeOwnPasswordTx, completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
+import { refuseOutsideWorkHours } from './server/services/workHours.ts';
 import { getUserScopedWorkspaceSnapshot } from './server/services/workspaceScopeService.ts';
 import {
   dispatchBusinessMessage,
@@ -197,6 +198,7 @@ app.use(attachRequestContext);
 app.use(markChangesOnSuccess);
 // Licensing: an installation that needs a licence answers nothing else until it has one for this computer.
 app.use(licenseGuard);
+app.use('/api', refuseOutsideWorkHours);
 registerLicenseRoutes(app);
 
 // Silence direct /favicon.ico requests with 204
