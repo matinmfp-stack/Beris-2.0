@@ -116,3 +116,11 @@ export function usualBasket(invoices: readonly InvoiceRecord[], partyId: string,
     .sort((a, b) => b[1].times - a[1].times || a[1].first - b[1].first)
     .map(([productId, item]) => ({ productId, qty: item.qty }));
 }
+
+/**
+ * The warehouse a document takes from when nobody chose one: the one marked as default, otherwise the oldest. The server
+ * decides the same way, so what the form shows as stock is what the document will really take from.
+ */
+export function defaultWarehouse<T extends { isDefault: boolean; createdAt: string }>(warehouses: readonly T[]): T | undefined {
+  return [...warehouses].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))[0];
+}

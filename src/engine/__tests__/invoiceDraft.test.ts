@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { priceFor, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
+import { defaultWarehouse, priceFor, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
 import type { InvoiceRecord as Invoice, Party, Product } from '../types.ts';
 
 const product = (over: Partial<Product>): Product =>
@@ -85,5 +85,19 @@ describe('the usual basket of a customer', () => {
   it('is empty for somebody who bought once or never', () => {
     expect(usualBasket(invoices, 'other', 'sale')).toEqual([]);
     expect(usualBasket(invoices, 'nobody', 'sale')).toEqual([]);
+  });
+});
+
+describe('the warehouse a document takes from when nobody chose one', () => {
+  const east = { id: 'e', name: 'انبار شرق', isDefault: false, createdAt: '2026-03-02T00:00:00Z' };
+  const centre = { id: 'c', name: 'انبار مرکزی', isDefault: false, createdAt: '2026-03-01T00:00:00Z' };
+  it('is the one marked as default', () => {
+    expect(defaultWarehouse([centre, { ...east, isDefault: true }])?.id).toBe('e');
+  });
+  it('is the oldest one when none is marked, as the server decides, and not the first by name', () => {
+    expect(defaultWarehouse([east, centre])?.id).toBe('c');
+  });
+  it('is nothing for a business without a warehouse', () => {
+    expect(defaultWarehouse([])).toBeUndefined();
   });
 });

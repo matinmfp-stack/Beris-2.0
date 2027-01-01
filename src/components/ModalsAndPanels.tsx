@@ -10,6 +10,7 @@ import { exitFast, materialise } from '../lib/motion.ts';
 import { AlertCircle, CheckCircle2, CreditCard, Info, Plus, Trash2, X } from 'lucide-react';
 import { computeInvoiceTotals, computePartyBalance, invoiceOpenBalanceRial, simulateInvoiceImpact, validateSayadId } from '../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../engine/authorization.ts';
+import { defaultWarehouse } from '../engine/invoiceDraft.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../engine/money.ts';
 import { formatBpsFa, toPersianDigits } from '../engine/persian.ts';
@@ -898,7 +899,7 @@ export function QuickActionModal({
   const { authContext } = useWorkspaceContext();
   // Goods and services are picked from one list; with both kinds present they are grouped.
   const showsStock = modalType === 'sale' || modalType === 'purchase_return';
-  const fromWarehouseId = warehouses.length > 1 ? warehouseId || (warehouses.find((w) => w.isDefault) ?? warehouses[0]).id : '';
+  const fromWarehouseId = warehouses.length > 1 ? warehouseId || defaultWarehouse(warehouses)!.id : '';
   /** What there is to take from: of the chosen warehouse, where there is more than one. */
   const stockOf = useMemo(() => {
     if (!fromWarehouseId || !warehouseStock) return (p: Product) => p.stockQty;
