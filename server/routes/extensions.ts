@@ -23,12 +23,10 @@ import type {
   AppLanguage,
   AutomationRule,
   EmployeeRecord,
-  FixedAssetRecord,
   InstitutionalContract,
   InvoiceRecord,
   JournalEntry,
   JournalLine,
-  LoanObligation,
   PaymentPromise,
   Product,
   ProductBatch,
@@ -70,6 +68,13 @@ import {
   postInventoryLedgerCorrectionTx,
   postStockValueJournalTx,
 } from '../services/inventoryAdjustmentService.ts';
+import {
+  createFixedAssetTx,
+  createLoanTx,
+  payLoanInstalmentTx,
+  postAssetOpeningTx,
+  postLoanOpeningTx,
+} from '../services/assetLoanService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
@@ -1842,157 +1847,37 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
-  // 13. Fixed Assets & Loan Obligations
-  app.post(
-    '/api/assets',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
+  // 13. Fixed Assets & Loan Obligations: each is saved together with its journal entry
+  const assetAndLoanRoutes: Array<[path: string, failFa: string, run: (actor: Actor, id: string, body: Record<string, unknown>) => unknown]> = [
+    ['/api/assets', 'خطا در ثبت دارایی ثابت.', (actor, _id, body) => createFixedAssetTx(db, actor, body)],
+    ['/api/assets/:id/opening-entry', 'خطا در ثبت دارایی در دفتر.', (actor, id) => postAssetOpeningTx(db, actor, id)],
+    ['/api/loans', 'خطا در ثبت وام.', (actor, _id, body) => createLoanTx(db, actor, body)],
+    ['/api/loans/:id/opening-entry', 'خطا در ثبت وام در دفتر.', (actor, id, body) => postLoanOpeningTx(db, actor, id, body.balanceRial)],
+    ['/api/loans/:id/payments', 'خطا در ثبت قسط.', (actor, id, body) => payLoanInstalmentTx(db, actor, id, body)],
+  ];
+  for (const [path, failFa, run] of assetAndLoanRoutes) {
+    app.post(path, requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
       const s = req.session!;
-      const {
-        assetCode,
-        name,
-        category = 'تجهیزات',
-        purchaseDateIso = todayIsoDate(),
-        purchaseCostRial,
-        usefulLifeMonths = 60,
-        salvageValueRial = 0,
-      } = req.body ?? {};
-      if (!name || String(name).trim().length < 2) {
-        res.status(400).json({ error: 'نام دارایی ثابت الزامی است.' });
-        return;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            body: run({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id ?? ''), req.body ?? {}),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        if (err instanceof HttpServiceError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : failFa });
       }
-      const cost = Number(purchaseCostRial);
-      const life = Number(usefulLifeMonths);
-      const salvage = Number(salvageValueRial) || 0;
-      if (!Number.isSafeInteger(cost) || cost <= 0 || !Number.isSafeInteger(life) || life <= 0 || salvage < 0 || salvage > cost) {
-        res.status(400).json({ error: 'بهای تمام‌شده، عمر مفید (ماه) و ارزش اسقاط معتبر وارد کنید.' });
-        return;
-      }
-
-      const countRow = db
-        .prepare('SELECT COUNT(*) as c FROM fixed_assets WHERE business_id = ?')
-        .get(s.businessId) as { c: number };
-
-      const asset: FixedAssetRecord = {
-        id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        assetCode: String(assetCode || `AST-${101 + countRow.c}`).trim(),
-        name: String(name).trim(),
-        category: String(category).trim(),
-        purchaseDateIso: String(purchaseDateIso),
-        purchaseCostRial: cost,
-        usefulLifeMonths: life,
-        salvageValueRial: salvage,
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO fixed_assets (id, business_id, asset_code, name, category, purchase_date_iso, purchase_cost_rial, useful_life_months, salvage_value_rial, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
-      ).run(
-        asset.id,
-        asset.businessId,
-        asset.assetCode,
-        asset.name,
-        asset.category,
-        asset.purchaseDateIso,
-        asset.purchaseCostRial,
-        asset.usefulLifeMonths,
-        asset.salvageValueRial,
-        asset.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت دارایی ثابت',
-        targetType: 'fixed_asset',
-        targetId: asset.id,
-        summary: `ثبت دارایی «${asset.name}» (${asset.assetCode}) به مبلغ ${formatToman(asset.purchaseCostRial)}`,
-      });
-
-      res.json({ asset });
-    }
-  );
-
-  app.post(
-    '/api/loans',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const {
-        lenderName,
-        principalRial,
-        monthlyInstallmentRial,
-        remainingInstallments,
-        nextDueDateIso = todayIsoDate(),
-        notes = '',
-      } = req.body ?? {};
-      if (!lenderName || String(lenderName).trim().length < 2) {
-        res.status(400).json({ error: 'نام بانک یا وام‌دهنده الزامی است.' });
-        return;
-      }
-      const principal = Number(principalRial);
-      const installment = Number(monthlyInstallmentRial);
-      const rem = Number(remainingInstallments);
-      if (
-        !Number.isSafeInteger(principal) ||
-        principal <= 0 ||
-        !Number.isSafeInteger(installment) ||
-        installment <= 0 ||
-        !Number.isSafeInteger(rem) ||
-        rem <= 0
-      ) {
-        res.status(400).json({ error: 'اصل وام، مبلغ قسط و تعداد اقساط باقی‌مانده باید عدد صحیح مثبت باشند.' });
-        return;
-      }
-
-      const loan: LoanObligation = {
-        id: `lon_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        lenderName: String(lenderName).trim(),
-        principalRial: principal,
-        monthlyInstallmentRial: installment,
-        remainingInstallments: rem,
-        nextDueDateIso: String(nextDueDateIso),
-        notes: String(notes).trim(),
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO loans_obligations (id, business_id, lender_name, principal_rial, monthly_installment_rial, remaining_installments, next_due_date_iso, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        loan.id,
-        loan.businessId,
-        loan.lenderName,
-        loan.principalRial,
-        loan.monthlyInstallmentRial,
-        loan.remainingInstallments,
-        loan.nextDueDateIso,
-        loan.notes ?? '',
-        loan.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت تسهیلات و قسط',
-        targetType: 'loan',
-        targetId: loan.id,
-        summary: `ثبت تسهیلات «${loan.lenderName}» (${loan.remainingInstallments} قسط ${formatToman(loan.monthlyInstallmentRial)})`,
-      });
-
-      res.json({ loan });
-    }
-  );
+    });
+  }
 
   // 14. Reads a text aloud on the local speech model
   app.post('/api/ai/tts', requireAuth, aiAgentLimiter, async (req: AuthenticatedRequest, res) => {

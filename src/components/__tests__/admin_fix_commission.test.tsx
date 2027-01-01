@@ -66,7 +66,8 @@ describe('HrAndAssetsView employee form', () => {
     render(
       <HrAndAssetsView workspace={workspace} token="t" onRefreshWorkspace={async () => {}} onToast={() => {}} />
     );
-    fireEvent.change(screen.getByPlaceholderText('نام و نام خانوادگی'), { target: { value: 'x' } });
+    fireEvent.change(screen.getByLabelText('نام و نام خانوادگی'), { target: { value: 'مریم' } });
+    fireEvent.change(screen.getByLabelText(/حقوق پایه/), { target: { value: '15000000' } });
     const btn = screen.getByText('ثبت همکار', { selector: 'button' });
     fireEvent.click(btn);
     fireEvent.click(btn);

@@ -310,6 +310,12 @@ export function AnalyticsCenterView({
                       <span>{formatMoney(overview.bs.assets.staffReceivableRial ?? 0)}</span>
                     </div>
                   ) : null}
+                  {overview.bs.assets.fixedAssetsRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('دارایی‌های ثابت (بهای خرید)', 'Fixed assets (at cost)')}</span>
+                      <span>{formatMoney(overview.bs.assets.fixedAssetsRial ?? 0)}</span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between pt-2 border-t border-[var(--border-hairline)] font-bold">
                     <span>{t('جمع دارایی‌ها', 'Total Assets')}</span>
                     <span>{formatMoney(overview.bs.assets.totalAssetsRial)}</span>
@@ -330,6 +336,12 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('مالیات ارزش افزوده', 'VAT Payable')}</span>
                     <span>{formatMoney(overview.bs.liabilities.vatPayableRial)}</span>
                   </div>
+                  {overview.bs.liabilities.loansPayableRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('ماندهٔ اصل وام‌ها', 'Loans payable')}</span>
+                      <span>{formatMoney(overview.bs.liabilities.loansPayableRial ?? 0)}</span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between">
                     <span className="text-[var(--text-secondary)]">{t('سود انباشته عملیاتی', 'Operating Retained Earnings')}</span>
                     <span>{formatMoney(overview.bs.equity.retainedOperatingEarningsRial)}</span>
@@ -375,6 +387,18 @@ export function AnalyticsCenterView({
                   <span className="font-semibold text-[var(--brand-primary)]">{t('خالص جریان نقد عملیاتی', 'Net Operating Cash Flow')}</span>
                   <span className="font-bold text-[var(--brand-primary)]">{formatMoney(overview.cfStmt.netOperatingCashFlowRial)}</span>
                 </div>
+                {overview.cfStmt.loanFinancingRial ? (
+                  <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)]">{t('دریافت وام پس از بازپرداخت اصل', 'Loans received less principal repaid')}</span>
+                    <span className="font-bold">{formatMoney(overview.cfStmt.loanFinancingRial ?? 0)}</span>
+                  </div>
+                ) : null}
+                {overview.cfStmt.fixedAssetsCashRial ? (
+                  <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)]">{t('خرید دارایی ثابت', 'Fixed asset purchases')}</span>
+                    <span className="font-bold">{formatMoney(overview.cfStmt.fixedAssetsCashRial ?? 0)}</span>
+                  </div>
+                ) : null}
                 <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
                   <span className="text-[var(--text-secondary)]">{t('مانده نقد و بانک', 'Cash & Bank Balance')}</span>
                   <span className="font-bold">{formatMoney(overview.cfStmt.endingCashAndBankRial)}</span>

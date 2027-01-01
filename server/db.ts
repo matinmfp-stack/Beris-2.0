@@ -7,6 +7,7 @@ import {
   generateJournalForCheckReceipt,
   generateJournalForExpense,
   generateJournalForInvoice,
+  ledgerBalancesByDocument,
 } from '../src/engine/accounting.ts';
 import { jalaliDateLabel, addDaysIso, todayIsoDate } from '../src/engine/jalali.ts';
 import { tomanToRial } from '../src/engine/money.ts';
@@ -1881,6 +1882,7 @@ export function getWorkspaceSnapshot(
     createdAt: r.created_at,
   }));
 
+  const assetCostOnBooks = ledgerBalancesByDocument(journalEntries, 'asset');
   const fixedAssets = (
     prepareCached(db, 'SELECT * FROM fixed_assets WHERE business_id = ? ORDER BY purchase_date_iso DESC, created_at DESC')
       .all(businessId) as Array<{
@@ -1908,8 +1910,10 @@ export function getWorkspaceSnapshot(
     salvageValueRial: r.salvage_value_rial,
     status: r.status,
     createdAt: r.created_at,
+    inLedger: assetCostOnBooks.has(r.id),
   }));
 
+  const loanDebtOnBooks = ledgerBalancesByDocument(journalEntries, 'loan');
   const loans = (
     prepareCached(db, 'SELECT * FROM loans_obligations WHERE business_id = ? ORDER BY next_due_date_iso ASC')
       .all(businessId) as Array<{
@@ -1933,6 +1937,8 @@ export function getWorkspaceSnapshot(
     nextDueDateIso: r.next_due_date_iso,
     notes: r.notes ?? undefined,
     createdAt: r.created_at,
+    inLedger: loanDebtOnBooks.has(r.id),
+    balanceRial: loanDebtOnBooks.get(r.id),
   }));
 
   const stockValuationLayers: StockValuationLayer[] = (

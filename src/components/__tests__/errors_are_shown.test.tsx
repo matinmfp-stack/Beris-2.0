@@ -149,6 +149,7 @@ describe('payroll', () => {
     render(hr({ onToast, onRefreshWorkspace: refuse() }));
     const name = screen.getAllByRole('textbox')[0];
     fireEvent.change(name, { target: { value: 'رضا' } });
+    fireEvent.change(screen.getByLabelText(/حقوق پایه/), { target: { value: '15000000' } });
     fireEvent.submit(name.closest('form')!);
     await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringMatching(/پرونده همکار ثبت شد.*تازه نشد/)));
   });

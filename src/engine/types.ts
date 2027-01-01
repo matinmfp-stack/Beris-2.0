@@ -469,9 +469,11 @@ export type AccountCode =
   | '1150' // مساعده و وام پرسنل
   | '1200' // موجودی کالا
   | '1310' // مالیات ارزش افزوده خرید (قابل تهاتر)
+  | '1500' // دارایی‌های ثابت
   | '2100' // حساب‌های پرداختنی
   | '2120' // اسناد پرداختنی (چک‌های صادرشده)
   | '2200' // مالیات بر ارزش افزوده فروش
+  | '2300' // وام‌ها و تسهیلات دریافتی
   | '3100' // سرمایه و مانده افتتاحیه
   | '4100' // درآمد فروش
   | '4110' // تخفیفات و برگشت از فروش
@@ -493,7 +495,7 @@ export interface JournalEntry {
   id: string;
   businessId: string;
   dateIso: string;
-  referenceType: 'invoice' | 'check' | 'expense' | 'reversal' | 'opening' | 'inventory' | 'manual';
+  referenceType: 'invoice' | 'check' | 'expense' | 'reversal' | 'opening' | 'inventory' | 'manual' | 'asset' | 'loan';
   referenceId: string;
   description: string;
   lines: JournalLine[];
@@ -698,12 +700,16 @@ export interface BalanceSheetSummary {
     inputVatCreditRial?: number;
     /** Advances and loans the staff still owe (1150). */
     staffReceivableRial?: number;
+    /** What fixed assets cost (1500); absent when none is on the books. */
+    fixedAssetsRial?: number;
     totalAssetsRial: number;
   };
   liabilities: {
     accountsPayableRial: number;
     notesPayableRial: number;
     vatPayableRial: number;
+    /** Loan principal still owed (2300); absent when there is none. */
+    loansPayableRial?: number;
     totalLiabilitiesRial: number;
   };
   equity: {
@@ -724,6 +730,10 @@ export interface CashFlowStatementSummary {
   operatingCashInRial: number;
   operatingCashOutRial: number;
   netOperatingCashFlowRial: number;
+  /** Cash and bank money paid for fixed assets (negative), less what came back for them; absent when there is none. */
+  fixedAssetsCashRial?: number;
+  /** Loans received in cash or bank, less the principal paid back; absent when there is none. */
+  loanFinancingRial?: number;
   endingCashAndBankRial: number;
   trace: SourceTrace;
 }
@@ -801,6 +811,8 @@ export interface FixedAssetRecord {
   salvageValueRial: number;
   status: 'active' | 'disposed';
   createdAt: string;
+  /** True when a journal entry holds its cost. Read from the books, never stored. */
+  inLedger?: boolean;
 }
 
 export interface LoanObligation {
@@ -813,6 +825,10 @@ export interface LoanObligation {
   nextDueDateIso: string;
   notes?: string;
   createdAt: string;
+  /** True when a journal entry holds the debt. Read from the books, never stored. */
+  inLedger?: boolean;
+  /** Principal still owed by the books; absent while the loan is not on the books. */
+  balanceRial?: number;
 }
 
 export interface DuplicatePartyMatch {

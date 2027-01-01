@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, Calculator, CheckCircle2, Download, Landmark, Plus, Users } from 'lucide-react';
-import { JALALI_MONTH_NAMES, jalaliDateLabel, toJalali, todayIsoDate } from '../engine/jalali.ts';
-import { applyBasisPoints, formatToman, tomanToRial } from '../engine/money.ts';
+import { Building2, Calculator, CheckCircle2, Download, Plus, Users } from 'lucide-react';
+import { JALALI_MONTH_NAMES, toJalali, todayIsoDate } from '../engine/jalali.ts';
+import { applyBasisPoints, formatToman, parseTomanToRial, tomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
@@ -9,6 +9,8 @@ import type { PayrollRun } from '../engine/osContracts.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
+import { AssetsAndLoansPanel } from './AssetsAndLoansPanel.tsx';
+import { amountProblem, fieldClass, Labeled, LabeledForm, optionalRial } from './LabeledForm.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 
@@ -92,8 +94,8 @@ export function HrAndAssetsView({
   const [empName, setEmpName] = useState('');
   const [empRole, setEmpRole] = useState('فروشنده / همکار');
   const [empPhone, setEmpPhone] = useState('');
-  const [empSalaryToman, setEmpSalaryToman] = useState('15000000');
-  const [empAdvancesToman, setEmpAdvancesToman] = useState('0');
+  const [empSalaryToman, setEmpSalaryToman] = useState('');
+  const [empAdvancesToman, setEmpAdvancesToman] = useState('');
   const [payslipEmpId, setPayslipEmpId] = useState(workspace.employees[0]?.id ?? '');
   const [overtimeToman, setOvertimeToman] = useState('0');
   const [bonusToman, setBonusToman] = useState('0');
@@ -149,25 +151,11 @@ export function HrAndAssetsView({
     onToast('خروجی CSV لیست حقوق آماده شد (نیازمند تأیید مشاور و منابع رسمی)');
   };
 
-  // Asset Form
-  const [assetName, setAssetName] = useState('');
-  const [assetCategory, setAssetCategory] = useState('تجهیزات فروشگاهی');
-  const [assetCostToman, setAssetCostToman] = useState('45000000');
-  const [assetLifeMonths, setAssetLifeMonths] = useState('60');
-  const [assetSalvageToman, setAssetSalvageToman] = useState('5000000');
-
-  // Loan Form
-  const [lenderName, setLenderName] = useState('');
-  const [loanPrincipalToman, setLoanPrincipalToman] = useState('100000000');
-  const [loanInstallmentToman, setLoanInstallmentToman] = useState('6500000');
-  const [loanRemaining, setLoanRemaining] = useState('18');
-  const [loanNextDue, setLoanNextDue] = useState(todayIsoDate());
-
   // One idempotency key per form attempt: a double click or a retry after a timeout reuses it;
   // it is dropped only after the server accepted the request.
   const idemKeys = useRef<Record<string, string>>({});
   const abortRef = useRef<AbortController | null>(null);
-  const [formBusy, setFormBusy] = useState<'employee' | 'asset' | 'loan' | 'preview' | null>(null);
+  const [formBusy, setFormBusy] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
@@ -175,7 +163,7 @@ export function HrAndAssetsView({
   }, []);
 
   const submitForm = async <T,>(
-    name: 'employee' | 'asset' | 'loan' | 'preview',
+    name: string,
     url: string,
     body: unknown,
     failMessage: string,
@@ -220,9 +208,16 @@ export function HrAndAssetsView({
   const sayFailure = (err: unknown, failMessage: string) =>
     onToast(err instanceof Error && err.message ? `${failMessage}: ${err.message}` : failMessage);
 
-  const handleAddEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!empName.trim()) return;
+  const handleAddEmployee = () => {
+    const baseSalaryRial = parseTomanToRial(empSalaryToman);
+    const advancesRial = optionalRial(empAdvancesToman);
+    if (empName.trim().length < 2) return t('نام و نام خانوادگی را وارد کنید.', 'Enter the full name.');
+    if (baseSalaryRial === null) return amountProblem(t('حقوق پایه', 'Base salary'));
+    if (advancesRial === null) return amountProblem(t('مساعده', 'Advances'));
+    return saveEmployee(baseSalaryRial, advancesRial);
+  };
+
+  const saveEmployee = async (baseSalaryRial: number, advancesRial: number) => {
     const data = await submitForm<{ employee?: { id?: string } }>(
       'employee',
       '/api/hr/employees',
@@ -230,8 +225,8 @@ export function HrAndAssetsView({
         fullName: empName.trim(),
         roleTitle: empRole.trim(),
         phone: empPhone.trim(),
-        baseSalaryRial: tomanToRial(Math.max(0, parseInt(empSalaryToman, 10) || 0)),
-        advancesRial: tomanToRial(Math.max(0, parseInt(empAdvancesToman, 10) || 0)),
+        baseSalaryRial,
+        advancesRial,
         hireDateIso: todayIsoDate(),
       },
       'خطا در ثبت همکار'
@@ -239,6 +234,8 @@ export function HrAndAssetsView({
     if (!data) return;
     setEmpName('');
     setEmpPhone('');
+    setEmpSalaryToman('');
+    setEmpAdvancesToman('');
     if (data.employee?.id) setPayslipEmpId(data.employee.id);
     await refreshAndSay(t('پرونده همکار ثبت شد ✓', 'Employee added ✓'));
   };
@@ -261,45 +258,10 @@ export function HrAndAssetsView({
     if (data) setPayslipPreview(data.preview);
   };
 
-  const handleAddAsset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!assetName.trim()) return;
-    const data = await submitForm(
-      'asset',
-      '/api/assets',
-      {
-        name: assetName.trim(),
-        category: assetCategory.trim(),
-        purchaseDateIso: todayIsoDate(),
-        purchaseCostRial: tomanToRial(Math.max(1, parseInt(assetCostToman, 10) || 0)),
-        usefulLifeMonths: Math.max(1, parseInt(assetLifeMonths, 10) || 60),
-        salvageValueRial: tomanToRial(Math.max(0, parseInt(assetSalvageToman, 10) || 0)),
-      },
-      'خطا در ثبت دارایی'
-    );
-    if (!data) return;
-    setAssetName('');
-    await refreshAndSay(t('دارایی ثابت ثبت شد ✓', 'Fixed asset recorded ✓'));
-  };
-
-  const handleAddLoan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!lenderName.trim()) return;
-    const data = await submitForm(
-      'loan',
-      '/api/loans',
-      {
-        lenderName: lenderName.trim(),
-        principalRial: tomanToRial(Math.max(1, parseInt(loanPrincipalToman, 10) || 0)),
-        monthlyInstallmentRial: tomanToRial(Math.max(1, parseInt(loanInstallmentToman, 10) || 0)),
-        remainingInstallments: Math.max(1, parseInt(loanRemaining, 10) || 1),
-        nextDueDateIso: loanNextDue,
-      },
-      'خطا در ثبت تسهیلات'
-    );
-    if (!data) return;
-    setLenderName('');
-    await refreshAndSay(t('تعهد وام و اقساط ثبت شد ✓', 'Loan obligation saved ✓'));
+  const saveAssetOrLoan = async (action: string, url: string, body: unknown, failMessage: string, doneMessage: string) => {
+    if (!(await submitForm(action, url, body, failMessage))) return false;
+    await refreshAndSay(doneMessage);
+    return true;
   };
 
   const totalMonthlyInstallmentsRial = workspace.loans
@@ -471,56 +433,35 @@ export function HrAndAssetsView({
       {showHr && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Add employee + list */}
-          <form onSubmit={handleAddEmployee} className="lg:col-span-6 soft-card p-5 space-y-3">
+          <LabeledForm
+            name={t('ثبت همکار جدید', 'Add Team Member')}
+            submitLabel={t('ثبت همکار', 'Save Employee')}
+            busy={formBusy !== null}
+            onSubmit={handleAddEmployee}
+            className="lg:col-span-6 soft-card p-5 space-y-3"
+          >
             <h2 className="text-sm font-bold flex items-center gap-2">
               <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
               <span>{t('ثبت همکار جدید', 'Add Team Member')}</span>
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-              <input
-                type="text"
-                value={empName}
-                onChange={(e) => setEmpName(e.target.value)}
-                placeholder={t('نام و نام خانوادگی', 'Full name')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <input
-                type="text"
-                value={empRole}
-                onChange={(e) => setEmpRole(e.target.value)}
-                placeholder={t('سمت شغلی', 'Role title')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <input
-                type="text"
-                value={empPhone}
-                onChange={(e) => setEmpPhone(e.target.value)}
-                placeholder={t('شماره موبایل', 'Phone')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-              />
-              <input
-                type="number"
-                value={empSalaryToman}
-                onChange={(e) => setEmpSalaryToman(e.target.value)}
-                placeholder={t('حقوق پایه (تومان)', 'Base salary (Toman)')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-              />
-              <input
-                type="number"
-                value={empAdvancesToman}
-                onChange={(e) => setEmpAdvancesToman(e.target.value)}
-                placeholder={t('مساعده فعلی (تومان)', 'Advances (Toman)')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-              />
-              <button
-                type="submit"
-                disabled={formBusy !== null}
-                className="px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {t('ثبت همکار', 'Save Employee')}
-              </button>
+              <Labeled label={t('نام و نام خانوادگی', 'Full name')}>
+                <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} className={fieldClass} />
+              </Labeled>
+              <Labeled label={t('سمت شغلی', 'Role title')}>
+                <input type="text" value={empRole} onChange={(e) => setEmpRole(e.target.value)} className={fieldClass} />
+              </Labeled>
+              <Labeled label={t('شماره موبایل (اختیاری)', 'Phone (optional)')}>
+                <input type="tel" value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} className={`${fieldClass} tabular-nums`} />
+              </Labeled>
+              <Labeled label={t('حقوق پایه در ماه (تومان)', 'Base salary a month (Toman)')}>
+                <input type="text" inputMode="numeric" value={empSalaryToman} onChange={(e) => setEmpSalaryToman(e.target.value)} className={`${fieldClass} tabular-nums`} />
+              </Labeled>
+              <Labeled label={t('مساعده‌ای که هنوز بدهکار است (تومان، اختیاری)', 'Advance still owed (Toman, optional)')}>
+                <input type="text" inputMode="numeric" value={empAdvancesToman} onChange={(e) => setEmpAdvancesToman(e.target.value)} className={`${fieldClass} tabular-nums`} />
+              </Labeled>
             </div>
-          </form>
+          </LabeledForm>
 
           <div className="lg:col-span-6 soft-card divide-y divide-[var(--border-hairline)]">
             {workspace.employees.length === 0 ? (
@@ -758,175 +699,7 @@ export function HrAndAssetsView({
       )}
 
       {showAssets && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-          {/* Fixed Assets & Depreciation */}
-          <div className="space-y-4">
-            <form onSubmit={handleAddAsset} className="soft-card p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold flex items-center gap-2">
-                  <Building2 className="w-4 h-4 text-[var(--brand-primary)]" />
-                  <span>ثبت دارایی ثابت و محاسبه استهلاک</span>
-                </h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  value={assetName}
-                  onChange={(e) => setAssetName(e.target.value)}
-                  placeholder="نام دارایی (مثلاً یخچال صنعتی)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <input
-                  type="text"
-                  value={assetCategory}
-                  onChange={(e) => setAssetCategory(e.target.value)}
-                  placeholder="دسته‌بندی"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <input
-                  type="number"
-                  value={assetCostToman}
-                  onChange={(e) => setAssetCostToman(e.target.value)}
-                  placeholder="بهای خرید (تومان)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={assetLifeMonths}
-                  onChange={(e) => setAssetLifeMonths(e.target.value)}
-                  placeholder="عمر مفید (ماه)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={assetSalvageToman}
-                  onChange={(e) => setAssetSalvageToman(e.target.value)}
-                  placeholder="ارزش اسقاط (تومان)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={formBusy !== null}
-                  className="px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  ثبت دارایی ثابت
-                </button>
-              </div>
-            </form>
-
-            <div className="soft-card divide-y divide-[var(--border-hairline)]">
-              {workspace.fixedAssets.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                  دارایی ثابتی ثبت نشده است.
-                </div>
-              ) : (
-                <PagedItems items={workspace.fixedAssets} pagerClassName="px-4 pb-3">{(a) => {
-                  const monthlyDep = Math.round(
-                    (a.purchaseCostRial - a.salvageValueRial) / Math.max(1, a.usefulLifeMonths)
-                  );
-                  return (
-                    <div key={a.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="font-semibold text-sm">{a.name} ({a.assetCode})</div>
-                        <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
-                          {a.category} · خرید {jalaliDateLabel(a.purchaseDateIso)} · عمر {toPersianDigits(a.usefulLifeMonths)} ماه
-                        </div>
-                      </div>
-                      <div className="text-left tabular-nums">
-                        <div className="font-bold text-sm">{formatToman(a.purchaseCostRial)}</div>
-                        <div className="text-[12px] text-[var(--text-secondary)]">
-                          استهلاک ماهانه: {formatToman(monthlyDep)}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }}</PagedItems>
-              )}
-            </div>
-          </div>
-
-          {/* Loans & Installments */}
-          <div className="space-y-4">
-            <form onSubmit={handleAddLoan} className="soft-card p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold flex items-center gap-2">
-                  <Landmark className="w-4 h-4 text-[var(--brand-gold)]" />
-                  <span>تعهدات وام و اقساط بانکی</span>
-                </h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  value={lenderName}
-                  onChange={(e) => setLenderName(e.target.value)}
-                  placeholder="نام بانک یا صندوق"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <input
-                  type="number"
-                  value={loanPrincipalToman}
-                  onChange={(e) => setLoanPrincipalToman(e.target.value)}
-                  placeholder="اصل وام (تومان)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={loanInstallmentToman}
-                  onChange={(e) => setLoanInstallmentToman(e.target.value)}
-                  placeholder="مبلغ هر قسط (تومان)"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={loanRemaining}
-                  onChange={(e) => setLoanRemaining(e.target.value)}
-                  placeholder="تعداد اقساط باقی‌مانده"
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <input
-                  type="date"
-                  value={loanNextDue}
-                  onChange={(e) => setLoanNextDue(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <button
-                  type="submit"
-                  disabled={formBusy !== null}
-                  className="px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  ثبت وام و اقساط
-                </button>
-              </div>
-            </form>
-
-            <div className="soft-card divide-y divide-[var(--border-hairline)]">
-              {workspace.loans.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                  تسهیلات یا قسطی ثبت نشده است.
-                </div>
-              ) : (
-                <PagedItems items={workspace.loans} pagerClassName="px-4 pb-3">{(l) => (
-                  <div key={l.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="font-semibold text-sm">{l.lenderName}</div>
-                      <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
-                        {toPersianDigits(l.remainingInstallments)} قسط باقی‌مانده · سررسید بعدی {jalaliDateLabel(l.nextDueDateIso)}
-                      </div>
-                    </div>
-                    <div className="text-left tabular-nums">
-                      <div className="font-bold text-sm text-[var(--status-danger)]">
-                        {formatToman(l.monthlyInstallmentRial)} / ماه
-                      </div>
-                      <div className="text-[12px] text-[var(--text-secondary)]">
-                        مانده کل: {formatToman(l.monthlyInstallmentRial * l.remainingInstallments)}
-                      </div>
-                    </div>
-                  </div>
-                )}</PagedItems>
-              )}
-            </div>
-          </div>
-        </div>
+        <AssetsAndLoansPanel workspace={workspace} busy={formBusy !== null} onSave={saveAssetOrLoan} />
       )}
     </div>
   );
