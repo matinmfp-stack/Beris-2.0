@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { todayIsoDate } from '../engine/jalali.ts';
 import { isService } from '../engine/inventory.ts';
 import type { Product } from '../engine/types.ts';
@@ -8,6 +8,7 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { DateInput } from './forms/DateInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
+import { productOption, SearchSelect } from './forms/SearchSelect.tsx';
 import { fieldClass, Labeled, LabeledForm } from './LabeledForm.tsx';
 
 interface StockFormProps {
@@ -17,14 +18,12 @@ interface StockFormProps {
   onSaved: (message: string) => Promise<void>;
 }
 
-function ProductSelect({ products, value, onChange, name }: { products: Product[]; value: string; onChange: (id: string) => void; name: (p: Product) => string }) {
+function ProductSelect({ products, value, onChange }: { products: Product[]; value: string; onChange: (id: string) => void }) {
   const { t } = useI18n();
+  const options = useMemo(() => products.map(productOption), [products]);
   return (
     <Labeled label={t('کالا', 'Product')}>
-      <select value={value} onChange={(e) => onChange(e.target.value)} className={fieldClass}>
-        <option value="">{t('انتخاب کنید', 'Choose')}</option>
-        {products.map((p) => <option key={p.id} value={p.id}>{name(p)}</option>)}
-      </select>
+      <SearchSelect ariaLabel={t('کالا', 'Product')} options={options} value={value} onChange={onChange} placeholder={t('انتخاب کنید', 'Choose')} className={fieldClass} />
     </Labeled>
   );
 }
@@ -52,7 +51,7 @@ export function LotForm({ workspace, token, onSaved }: StockFormProps) {
   const [form, setForm] = useState(empty);
   const [qty, setQty] = useState<number | null>(null);
   const edit = (patch: Partial<typeof empty>) => setForm((was) => ({ ...was, ...patch }));
-  const goods = workspace.products.filter((p) => !isService(p));
+  const goods = useMemo(() => workspace.products.filter((p) => !isService(p)), [workspace.products]);
 
   return (
     <LabeledForm
@@ -88,7 +87,7 @@ export function LotForm({ workspace, token, onSaved }: StockFormProps) {
     >
       <h2 className="text-sm font-bold">{t('ثبت بچ / لات جدید و تاریخ انقضا', 'Receive New Batch / Lot')}</h2>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-start">
-        <ProductSelect products={goods} value={form.productId} onChange={(productId) => edit({ productId })} name={(p) => p.name} />
+        <ProductSelect products={goods} value={form.productId} onChange={(productId) => edit({ productId })} />
         <WarehouseSelect label={t('انبار', 'Warehouse')} warehouses={workspace.warehouses} value={form.warehouseId} onChange={(warehouseId) => edit({ warehouseId })} />
         <Labeled label={t('شماره لات', 'Lot number')}>
           <input type="text" value={form.lot} onChange={(e) => edit({ lot: e.target.value })} placeholder={t('مثلاً LOT-2605', 'e.g. LOT-2605')} className={fieldClass} />
@@ -115,7 +114,7 @@ export function TransferForm({ workspace, token, onSaved }: StockFormProps) {
   const [form, setForm] = useState(empty);
   const [qty, setQty] = useState<number | null>(null);
   const edit = (patch: Partial<typeof empty>) => setForm((was) => ({ ...was, ...patch }));
-  const goods = workspace.products.filter((p) => !isService(p));
+  const goods = useMemo(() => workspace.products.filter((p) => !isService(p)), [workspace.products]);
   const product = goods.find((p) => p.id === form.productId);
   // A keeper may send goods to a warehouse that is not theirs; only the source has to be (STK-26).
   const targets = workspace.transferTargets ?? workspace.warehouses;
@@ -150,7 +149,7 @@ export function TransferForm({ workspace, token, onSaved }: StockFormProps) {
       }}
     >
       <h2 className="text-sm font-bold">{t('انتقال موجودی بین انبارها', 'Transfer Between Warehouses')}</h2>
-      <ProductSelect products={goods} value={form.productId} onChange={(productId) => edit({ productId })} name={(p) => p.name} />
+      <ProductSelect products={goods} value={form.productId} onChange={(productId) => edit({ productId })} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
         <WarehouseSelect label={t('از انبار', 'From')} warehouses={workspace.warehouses} value={form.from} onChange={(from) => edit({ from })} />
         <WarehouseSelect label={t('به انبار', 'To')} warehouses={targets} value={form.to} onChange={(to) => edit({ to })} />

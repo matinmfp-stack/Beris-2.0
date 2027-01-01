@@ -6,6 +6,7 @@ import { useI18n } from '../../i18n/index.tsx';
 import { mutateApiJson } from '../../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { partyOption, productOption, SearchSelect } from '../forms/SearchSelect.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
@@ -183,19 +184,11 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
               placeholder={t('موضوع شکایت یا درخواست', 'Ticket subject')}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs sm:col-span-2"
             />
-            <select
-              aria-label={t('طرف‌حساب تیکت', 'Ticket party')}
-              value={ticketPartyId}
-              onChange={(e) => setTicketPartyId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              <option value="">{t('بدون طرف‌حساب', 'No party')}</option>
-              {workspace.parties.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              ariaLabel={t('طرف‌حساب تیکت', 'Ticket party')} value={ticketPartyId} onChange={setTicketPartyId} placeholder={t('بدون طرف‌حساب', 'No party')}
+              options={[{ id: '', name: t('بدون طرف‌حساب', 'No party') }, ...workspace.parties.map(partyOption)]}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as 'critical' | 'high' | 'medium' | 'low')}
@@ -223,19 +216,11 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
             <span>{t('ثبت مرجوعی مشتری (ورود به قرنطینه QC)', 'Customer Return (Quarantine QC)')}</span>
           </h3>
           <div ref={returnFormRef} className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
-            <select
-              aria-label={t('مشتری مرجوعی', 'Returning customer')}
-              value={retPartyId}
-              onChange={(e) => setRetPartyId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              {!retPartyId && <option value="">{t('مشتری را انتخاب کنید…', 'Choose the customer…')}</option>}
-              {customers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              ariaLabel={t('مشتری مرجوعی', 'Returning customer')} value={retPartyId} onChange={setRetPartyId} options={customers.map(partyOption)}
+              placeholder={t('مشتری را انتخاب کنید…', 'Choose the customer…')}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
             <select
               aria-label={t('انبار مرجوعی', 'Return warehouse')}
               value={warehouseId}
@@ -249,19 +234,11 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
                 </option>
               ))}
             </select>
-            <select
-              aria-label={t('کالای مرجوعی', 'Returned goods')}
-              value={retProdId}
-              onChange={(e) => setRetProdId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              {!retProdId && <option value="">{t('کالا را انتخاب کنید…', 'Choose the goods…')}</option>}
-              {workspace.products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              ariaLabel={t('کالای مرجوعی', 'Returned goods')} value={retProdId} onChange={setRetProdId} options={workspace.products.map(productOption)}
+              placeholder={t('کالا را انتخاب کنید…', 'Choose the goods…')}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
             <QuantityInput
               label={t('تعداد مرجوعی', 'Qty')}
               min={1}

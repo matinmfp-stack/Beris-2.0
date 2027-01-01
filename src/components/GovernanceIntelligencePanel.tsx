@@ -23,6 +23,7 @@ import { useI18n } from '../i18n/index.tsx';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { GlassCard } from './os/GlassPrimitives.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { partyOption, SearchSelect } from './forms/SearchSelect.tsx';
 
 interface GovernanceIntelligencePanelProps {
   mode: 'intelligence' | 'ai_workforce';
@@ -91,6 +92,7 @@ export function GovernanceIntelligencePanel({
   );
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const partyOptions = useMemo(() => workspace.parties.map(partyOption), [workspace.parties]);
   const activeParty =
     workspace.parties.find((p) => p.id === selectedPartyId) ?? workspace.parties[0] ?? null;
   const handshake = useMemo(
@@ -206,21 +208,17 @@ export function GovernanceIntelligencePanel({
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label={t('انتخاب طرف‌حساب برای تطبیق', 'Select party for handshake')}
-                  value={activeParty?.id ?? ''}
-                  onChange={(e) => {
-                    setSelectedPartyId(e.target.value);
-                    setCopiedCode(false);
-                  }}
-                  className="flex-1 min-w-[200px] min-h-[42px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
-                >
-                  {workspace.parties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex-1 min-w-[200px]">
+                  <SearchSelect
+                    ariaLabel={t('انتخاب طرف‌حساب برای تطبیق', 'Select party for handshake')}
+                    options={partyOptions} value={activeParty?.id ?? ''} placeholder={t('طرف‌حساب را انتخاب کنید…', 'Choose the party…')}
+                    onChange={(id) => {
+                      setSelectedPartyId(id);
+                      setCopiedCode(false);
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium"
+                  />
+                </div>
 
                 <button
                   type="button"

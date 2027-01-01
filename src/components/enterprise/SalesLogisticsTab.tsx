@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { PackageCheck, Plus, Truck } from 'lucide-react';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
@@ -7,6 +7,7 @@ import { mutateApiJson } from '../../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { partyOption, productOption, SearchSelect } from '../forms/SearchSelect.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard, GlassSheet } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
@@ -98,6 +99,8 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
   const toInvoiceOrders = (data?.orders ?? []).filter((so) => so.invoiceReady);
   const shownOrders = onlyToInvoice && toInvoiceOrders.length > 0 ? toInvoiceOrders : data?.orders ?? [];
   const [partyId, setPartyId] = useState('');
+  const partyOptions = useMemo(() => workspace.parties.map(partyOption), [workspace.parties]);
+  const productOptions = useMemo(() => workspace.products.map(productOption), [workspace.products]);
   const [warehouseId, setWarehouseId] = useState('');
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
   const [orderSubmitting, setOrderSubmitting] = useState(false);
@@ -677,17 +680,11 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold">{t('مشتری', 'Customer')}</span>
-            <select
-              value={partyId}
-              onChange={(event) => setPartyId(event.target.value)}
-              disabled={orderSubmitting}
+            <SearchSelect
+              ariaLabel={t('مشتری', 'Customer')} options={partyOptions} value={partyId} onChange={setPartyId} disabled={orderSubmitting}
+              placeholder={t('انتخاب مشتری…', 'Choose customer…')}
               className="w-full min-h-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              <option value="">{t('انتخاب مشتری…', 'Choose customer…')}</option>
-              {workspace.parties.map((party) => (
-                <option key={party.id} value={party.id}>{party.name}</option>
-              ))}
-            </select>
+            />
           </label>
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold">{t('انبار ارسال', 'Dispatch warehouse')}</span>
@@ -754,17 +751,15 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
                   <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.7fr)_minmax(90px,0.7fr)_minmax(130px,1fr)] gap-2">
                     <label className="block space-y-1">
                       <span className="text-[12px] text-[var(--text-secondary)]">{t('کالا', 'Product')}</span>
-                      <select
+                      <SearchSelect
+                        ariaLabel={t(`کالای ردیف ${fmtNum(index + 1)}`, `Product of row ${index + 1}`)}
+                        options={productOptions.filter((product) => product.id === line.productId || !usedElsewhere.has(product.id))}
                         value={line.productId}
                         disabled={orderSubmitting}
-                        onChange={(event) => change({ productId: event.target.value, unitPriceRial: null })}
+                        onChange={(productId) => change({ productId, unitPriceRial: null })}
+                        placeholder={t('انتخاب کالا…', 'Choose product…')}
                         className="w-full min-h-[40px] min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs"
-                      >
-                        <option value="">{t('انتخاب کالا…', 'Choose product…')}</option>
-                        {workspace.products.filter((product) => product.id === line.productId || !usedElsewhere.has(product.id)).map((product) => (
-                          <option key={product.id} value={product.id}>{product.name}</option>
-                        ))}
-                      </select>
+                      />
                     </label>
                     <QuantityInput
                       label={t('تعداد', 'Quantity')}

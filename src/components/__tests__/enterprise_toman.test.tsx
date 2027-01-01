@@ -64,6 +64,11 @@ describe('STK-28: money in the operations centre is typed in toman and sent in r
     await screen.findByText('PR-1001');
     type('تعداد', '۵');
     type('قیمت واحد برآوردی (تومان)', '۱۰۰۰');
+    // The first of the list is not what somebody asked for (FIN-14).
+    press('ثبت درخواست خرید');
+    expect(await screen.findByText('کالای درخواست را انتخاب کنید.')).toBeTruthy();
+    expect(sent.filter((s) => s.url.includes('requisitions'))).toEqual([]);
+    fireEvent.change(screen.getByLabelText('کالای درخواست خرید'), { target: { value: 'prd' } });
     press('ثبت درخواست خرید');
     expect((await body(sent)).lines).toEqual([{ productId: 'prd', qty: 5, unitPriceRial: 10_000 }]);
   });

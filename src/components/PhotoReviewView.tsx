@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { partyOption, SearchSelect, type SelectOption } from './forms/SearchSelect.tsx';
 import { AlertTriangle, ArrowLeft, Camera, Check, CheckCircle2, Lock, Trash2, Upload } from 'lucide-react';
 import { computeInvoiceTotals } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
@@ -125,23 +126,24 @@ export function PhotoReviewView({
   // Option lists are built once per catalog / party change, not per line and keystroke.
   const eligiblePartyOptions = useMemo(
     () =>
-      eligibleParties.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-        </option>
-      )),
+      eligibleParties.map(partyOption),
     [eligibleParties]
   );
   const productOptions = useMemo(
     () =>
-      products.map((product) => (
-        <option key={product.id} value={product.id}>
-          {product.name}{product.sku ? ` · ${product.sku}` : ''}
-        </option>
-      )),
+      products.map((p) => ({ id: p.id, name: p.name, hint: p.sku || undefined, keywords: p.barcode })),
     [products]
   );
-  const productOptionById = useMemo(() => new Map(products.map((p, i) => [p.id, i] as const)), [products]);
+  /** What the photo suggests for a row comes first; the rest of the catalogue follows. */
+  const lineOptions = (line: OcrReviewItem['lines'][number]): SelectOption[] => {
+    const candidates = line.productMatchCandidates ?? [];
+    if (candidates.length === 0) return productOptions;
+    const suggested = new Set(candidates.map((c) => c.productId));
+    return [
+      ...candidates.map((c) => ({ id: c.productId, name: c.productName, hint: `${toPersianDigits(Math.round(c.score * 100))}٪`, group: 'پیشنهادهای تطبیق' })),
+      ...productOptions.filter((o) => !suggested.has(o.id)).map((o) => ({ ...o, group: 'همه کالاها' })),
+    ];
+  };
   const currentLines = editedLines.length > 0 ? editedLines : activeItem?.lines ?? [];
   const shownLine = Math.min(lineIndex, Math.max(0, currentLines.length - 1));
   const linesToReview = currentLines.filter(lineNeedsReview).length;
@@ -440,16 +442,16 @@ export function PhotoReviewView({
                   </span>
                 )}
               </div>
-              <select
+              <SearchSelect
+                ariaLabel="طرف‌حساب فاکتور"
+                options={eligiblePartyOptions}
                 value={currentPartyId}
                 onFocus={() => setFocusedFieldKey('partyName')}
-                onChange={(e) => setEditedPartyId(e.target.value)}
+                onChange={setEditedPartyId}
                 disabled={activeItem.status !== 'pending'}
+                placeholder="طرف‌حساب را انتخاب کنید…"
                 className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-              >
-                {!currentPartyId && <option value="">طرف‌حساب را انتخاب کنید…</option>}
-                {eligiblePartyOptions}
-              </select>
+              />
               {!currentPartyId && activeItem.status === 'pending' && (
                 <p role="status" className="text-[12px] text-[var(--status-warning)]">
                   «{activeItem.partyName}» در طرف‌حساب‌های شما پیدا نشد؛ برای ثبت باید خودتان طرف‌حساب را انتخاب کنید.
@@ -613,38 +615,19 @@ export function PhotoReviewView({
                       />
                       <div className="sm:col-span-3 space-y-1">
                         <label className="text-[12px] text-[var(--text-secondary)]">تطبیق با کالای ثبت‌شده در بریس</label>
-                        <select
+                        <SearchSelect
+                          ariaLabel={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
+                          options={lineOptions(line)}
                           value={line.productId ?? ''}
                           disabled={activeItem.status !== 'pending'}
-                          onChange={(e) => {
+                          onChange={(productId) => {
                             const next = [...currentLines];
-                            next[idx] = { ...line, productId: e.target.value || undefined };
+                            next[idx] = { ...line, productId: productId || undefined };
                             setEditedLines(next);
                           }}
+                          placeholder="انتخاب کالا از کاتالوگ…"
                           className="w-full min-h-[40px] px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-                          aria-label={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
-                        >
-                          <option value="">انتخاب کالا از کاتالوگ…</option>
-                          {(line.productMatchCandidates?.length ?? 0) > 0 && (
-                            <optgroup label="پیشنهادهای تطبیق">
-                              {line.productMatchCandidates?.map((candidate) => (
-                                <option key={candidate.productId} value={candidate.productId}>
-                                  {candidate.productName} · {toPersianDigits(Math.round(candidate.score * 100))}٪
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <optgroup label="همه کالاها">
-                            {line.productMatchCandidates?.length
-                              ? (() => {
-                                  const suggested = new Set(
-                                    line.productMatchCandidates.map((candidate) => productOptionById.get(candidate.productId))
-                                  );
-                                  return productOptions.filter((_, optionIndex) => !suggested.has(optionIndex));
-                                })()
-                              : productOptions}
-                          </optgroup>
-                        </select>
+                        />
                         {line.productId ? (
                           <span className="text-[12px] text-[var(--status-success)]">کالا انتخاب شد</span>
                         ) : (

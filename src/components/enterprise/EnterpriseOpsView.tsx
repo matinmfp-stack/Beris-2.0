@@ -22,6 +22,7 @@ import { ConflictHttpError, fetchApiJson, mutateApiJson } from '../../lib/apiCli
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { partyOption, productOption, SearchSelect } from '../forms/SearchSelect.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard, GlassSheet } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
@@ -158,6 +159,7 @@ interface OrgOverview {
   isOwner: boolean;
 }
 
+const PICK_CLASS = 'w-full min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]';
 const FIELD_CLASS =
   'w-full mt-1 min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]';
 const GRN_FIELD_CLASS =
@@ -376,11 +378,18 @@ export function EnterpriseOpsView({
   const viewRef = useRef<HTMLDivElement>(null);
   const grnFormRef = useRef<HTMLDivElement>(null);
 
+  const productOptions = useMemo(() => workspace.products.map(productOption), [workspace.products]);
+  const partyOptions = useMemo(() => workspace.parties.map(partyOption), [workspace.parties]);
+
   const handleCreatePr = async () => {
     if (goToUnreadNumber(viewRef.current)) return;
-    const product = workspace.products.find((p) => p.id === prProductId) ?? workspace.products[0];
+    const product = workspace.products.find((p) => p.id === prProductId);
     if (!product) {
-      setErrorMsg(t('ابتدا حداقل یک کالا تعریف کنید.', 'Create at least one product first.'));
+      setErrorMsg(
+        workspace.products.length === 0
+          ? t('ابتدا حداقل یک کالا تعریف کنید.', 'Create at least one product first.')
+          : t('کالای درخواست را انتخاب کنید.', 'Choose the product to request.')
+      );
       return;
     }
     if (prQty === null) {
@@ -397,6 +406,7 @@ export function EnterpriseOpsView({
           idempotencyKey,
           body: { lines: [{ productId: product.id, qty: prQty, unitPriceRial }] },
         });
+        setPrProductId('');
         setPrQty(1);
         setPrPriceRial(null);
         await notifyOk(t('درخواست خرید (PR) ثبت شد ✓', 'Purchase requisition created ✓'), 'procurement');
@@ -766,17 +776,10 @@ export function EnterpriseOpsView({
               {t('ثبت درخواست خرید جدید (PR)', 'New Purchase Requisition (PR)')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2.5">
-              <select
-                value={prProductId}
-                onChange={(e) => setPrProductId(e.target.value)}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-              >
-                {workspace.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                ariaLabel={t('کالای درخواست خرید', 'Product to request')} options={productOptions} value={prProductId} onChange={setPrProductId}
+                placeholder={t('کالا را انتخاب کنید…', 'Choose the product…')} className={PICK_CLASS}
+              />
               <QuantityInput label={t('تعداد', 'Qty')} min={1} value={prQty} onChange={setPrQty} className={FIELD_CLASS} />
               <MoneyInput
                 label={t('قیمت واحد برآوردی', 'Est. unit price')}
@@ -1144,22 +1147,14 @@ export function EnterpriseOpsView({
                 <option value="receive">{t('دریافت از مشتری', 'Customer Receipt')}</option>
                 <option value="pay">{t('پرداخت به تأمین‌کننده', 'Supplier Payment')}</option>
               </select>
-              <select
-                aria-label={t('طرف‌حساب تسویه', 'Settlement party')}
-                value={stPartyId}
-                onChange={(e) => {
-                  setStPartyId(e.target.value);
+              <SearchSelect
+                ariaLabel={t('طرف‌حساب تسویه', 'Settlement party')} options={partyOptions} value={stPartyId}
+                onChange={(id) => {
+                  setStPartyId(id);
                   setStInvoiceId('');
                 }}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-              >
-                {!stPartyId && <option value="">{t('طرف‌حساب را انتخاب کنید…', 'Choose the party…')}</option>}
-                {workspace.parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                placeholder={t('طرف‌حساب را انتخاب کنید…', 'Choose the party…')} className={PICK_CLASS}
+              />
               <MoneyInput label={t('نقد', 'Cash')} valueRial={stCashRial} onChange={setStCashRial} className={FIELD_CLASS} />
               <MoneyInput label={t('بانکی', 'Bank')} valueRial={stBankRial} onChange={setStBankRial} className={FIELD_CLASS} />
               <select
