@@ -91,7 +91,10 @@ import { ExperienceDataProvider } from './components/simple/ExperienceData.tsx';
 import { SimpleExperience } from './components/simple/SimpleExperience.tsx';
 import type { SimpleRun, SimpleTabId } from './components/simple/simpleHubModel.ts';
 import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
-import type { CapsuleEvent } from './components/os/capsuleTypes.ts';
+import { messageTone } from './components/island/islandModel.ts';
+import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
+import type { IslandMessage } from './components/island/islandSignals.ts';
+import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
 import { TodayPulseView } from './components/TodayPulseView.tsx';
 import { loadDarkMode, saveDarkMode } from './lib/darkMode.ts';
@@ -242,6 +245,10 @@ function useMountAfterFirstOpen(open: boolean): boolean {
 
 const EMPTY_ENABLED_MODULES: EnabledModule[] = [];
 const EMPTY_PERMISSIONS: string[] = [];
+/** Approves an access rule on the server. */
+const ACCESS_PERMISSION = 'system.permissions.manage';
+/** How the event about a scanned document names the review it speaks of. */
+const SCANNED = 'ocr_';
 
 function scheduleIdle(callback: () => void): void {
   const w = typeof window !== 'undefined' ? (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }) : undefined;
@@ -277,6 +284,7 @@ import {
   canRecordAudio,
   describeVoiceUnavailable,
 } from './lib/voiceInput.ts';
+import { createVoiceMeter, type VoiceMeter } from './lib/voiceLevel.ts';
 import type {
   AnalyticsSubTab,
   BusinessSubTab,
@@ -387,6 +395,8 @@ export default function App() {
     reason?: string;
   }>({ mode: 'local', model: '', fallbackUsed: false });
   const [assistantBusy, setAssistantBusy] = useState(false);
+  /** What was asked last; empty while it is still being read from a recording. */
+  const [commandHeard, setCommandHeard] = useState('');
   const [draftSheetOpen, setDraftSheetOpen] = useState(false);
   const [draftPreview, setDraftPreview] = useState<AssistantDraftPreview | null>(null);
   const [clarifyingQ, setClarifyingQ] = useState<string | null>(null);
@@ -414,17 +424,18 @@ export default function App() {
     return new URLSearchParams(window.location.search).get('share');
   });
 
-  // Undo Toast & Structured Live Capsule Event
-  const [toast, setToast] = useState<{
-    message: string;
-    undoInvoiceId?: string;
-  } | null>(null);
+  // The last thing the app said. The island shows it, and forgets it when its time is up.
+  const [toast, setToast] = useState<IslandMessage | null>(null);
   const [capsuleEvent, setCapsuleEvent] = useState<CapsuleEvent | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const docUploadInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [voiceMeter, setVoiceMeter] = useState<VoiceMeter | null>(null);
+  const sendRecordingRef = useRef(true);
+  const commandAbortRef = useRef<AbortController | null>(null);
+  const assistantPanelRef = useRef<AssistantPanelHandle | null>(null);
   const recentRiskyApprovalsRef = useRef<number[]>([]);
   // Mirror of the ref for rendering: children (ApprovalInboxView) must see updates.
   const [recentRiskyApprovals, setRecentRiskyApprovals] = useState<number[]>([]);
@@ -455,27 +466,36 @@ export default function App() {
     };
   }, []);
 
-  const toastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
-  useEffect(() => {
-    const timers = toastTimersRef.current;
-    return () => {
-      timers.forEach((timer) => clearTimeout(timer));
-      timers.clear();
-    };
-  }, []);
-
   // Set while a save ended in something other than «recorded and on screen»; see sayInstead.
   const toastHeldRef = useRef(false);
-  const showToast = useCallback((message: string, undoInvoiceId?: string) => {
+  const toastCountRef = useRef(0);
+  const showToast = useCallback((text: string, more: Pick<Partial<IslandMessage>, 'tone' | 'undoInvoiceId' | 'posted'> = {}) => {
     if (toastHeldRef.current) return;
-    setToast({ message, undoInvoiceId });
-    const timer = setTimeout(() => {
-      toastTimersRef.current.delete(timer);
-      setToast((prev) => (prev?.message === message ? null : prev));
-      // A long refusal takes longer to read than «saved».
-    }, message.length > 60 ? 12000 : 6000);
-    toastTimersRef.current.add(timer);
+    setToast({
+      tone: messageTone(text),
+      ...more,
+      id: `said_${++toastCountRef.current}`,
+      text,
+      atMs: Date.now(),
+      // Whoever signs in next on this device does not read it.
+      forUserId: sessionRef.current?.user.id,
+    });
   }, []);
+  /** What could not be done. It is red whatever words were chosen for it. */
+  const showRefusal = useCallback((text: string) => showToast(text, { tone: 'error' }), [showToast]);
+  const showFailure = useCallback(
+    (err: unknown, fallback: string) => showRefusal(err instanceof Error ? err.message : fallback),
+    [showRefusal]
+  );
+  /** A document that has just gone into the books: the island names it, and it can be reversed. */
+  const showPosted = (text: string, invoice: { id?: string; number?: unknown; grandTotalRial?: unknown } | undefined) =>
+    showToast(text, {
+      undoInvoiceId: invoice?.id,
+      posted: {
+        number: typeof invoice?.number === 'string' ? invoice.number : undefined,
+        amountRial: typeof invoice?.grandTotalRial === 'number' ? invoice.grandTotalRial : undefined,
+      },
+    });
 
   /**
    * What really happened to a save, in place of the success message its caller is about to show. Callers show
@@ -487,6 +507,11 @@ export default function App() {
     setTimeout(() => {
       toastHeldRef.current = false;
     }, 0);
+  };
+  /** The server decides whether a document was posted or still waits for somebody's approval. */
+  const showSavedInvoice = (postedText: string, invoice: Parameters<typeof showPosted>[1] & { status?: unknown }) => {
+    if (invoice.status === 'draft') showToast(i18n.t('پیش‌نویس ذخیره شد و منتظر تأیید است ✓', 'Draft saved, waiting for approval ✓'));
+    else showPosted(postedText, invoice);
   };
   const retryKeysRef = useRef(createRetryKeys());
 
@@ -629,9 +654,9 @@ export default function App() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'خطا در به‌روزرسانی اعلان';
       setNotificationError(message);
-      showToast(message);
+      showRefusal(message);
     }
-  }, [token, refreshUserNotifications, showToast]);
+  }, [token, refreshUserNotifications, showRefusal]);
 
   useEffect(() => {
     if (!token) {
@@ -707,7 +732,7 @@ export default function App() {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'خطا در اتصال';
         // With a business already open, a failed switch leaves it as it is.
-        if (inSession) showToast(message);
+        if (inSession) showRefusal(message);
         else setLoginError(message);
       } finally {
         if (!inSession) setLoading(false);
@@ -745,7 +770,7 @@ export default function App() {
             });
           });
           setLoginError(message);
-          showToast(message);
+          showRefusal(message);
         } else {
           setLoginError(message);
         }
@@ -796,7 +821,7 @@ export default function App() {
           showToast(i18n.t('تغییرات آفلاین همگام‌سازی شد ✓', 'Offline changes synced ✓'));
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : i18n.t('خطا در همگام‌سازی تغییرات آفلاین', 'Failed to sync offline changes'));
+        showFailure(err, i18n.t('خطا در همگام‌سازی تغییرات آفلاین', 'Failed to sync offline changes'));
       }
     })();
   }, [isOffline, token, offlineScope, fetchWorkspace, showToast, i18n]);
@@ -976,7 +1001,7 @@ export default function App() {
       await apiMutate(`/api/os/policies/${userId}`, 'PUT', patch, 'اعمال سیاست دسترسی');
       showToast(`${summaryFa} ✓`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'خطا در به‌روزرسانی سیاست دسترسی');
+      showFailure(err, 'خطا در به‌روزرسانی سیاست دسترسی');
     }
   };
 
@@ -995,11 +1020,11 @@ export default function App() {
     const isHighRisk = Boolean(targetInv && isHighValueDocument(targetInv.grandTotalRial));
     await runWithFatigueGuard(isHighRisk, async () => {
       try {
-        await apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', {}, 'تأیید پیش‌نویس فاکتور');
+        const res = await apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', {}, 'تأیید پیش‌نویس فاکتور');
         setDetailItem(null);
-        showToast(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), invoiceId);
+        showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'خطا در تأیید');
+        showFailure(err, 'خطا در تأیید');
       }
     });
   };
@@ -1007,9 +1032,9 @@ export default function App() {
   const handleConvertToInvoice = async (invoiceId: string) => {
     try {
       const res = await apiMutate(`/api/invoices/${invoiceId}/convert`, 'POST', {}, 'تبدیل به فاکتور قطعی');
-      showToast(i18n.t('پیش‌فاکتور به فاکتور قطعی تبدیل شد ✓', 'Converted to confirmed invoice ✓'), res?.invoice?.id);
+      showPosted(i18n.t('پیش‌فاکتور به فاکتور قطعی تبدیل شد ✓', 'Converted to confirmed invoice ✓'), res?.invoice);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'خطا در تبدیل');
+      showFailure(err, 'خطا در تبدیل');
     }
   };
 
@@ -1018,7 +1043,7 @@ export default function App() {
       await apiMutate(`/api/invoices/${invoiceId}`, 'DELETE', undefined, 'لغو پیش‌نویس');
       showToast(i18n.t('پیش‌نویس لغو شد.', 'Draft discarded.'));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'خطا');
+      showFailure(err, 'خطا');
     }
   };
 
@@ -1028,7 +1053,7 @@ export default function App() {
       setDetailItem(null);
       showToast(i18n.t('سند معکوس در دفتر روزنامه ثبت و فاکتور برگردان شد.', 'Invoice reversed with compensating journal entry.'));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'خطا در برگردان');
+      showFailure(err, 'خطا در برگردان');
     }
   };
 
@@ -1116,7 +1141,8 @@ export default function App() {
   const handleRunCommand = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed || !token || !workspace) return;
-    setAssistantBusy(true);
+    setCommandHeard(trimmed);
+    const { signal, end } = beginCommand();
     setDraftPreview(null);
     setClarifyingQ(null);
     setQueryMsg(null);
@@ -1124,6 +1150,7 @@ export default function App() {
     try {
       const res = await fetch('/api/ai/command', {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -1131,16 +1158,23 @@ export default function App() {
         body: JSON.stringify({ text: trimmed, providerMode: aiProviderMode }),
       });
       const data = await safeReadJson<Parameters<typeof applyCommandPayload>[1]>(res, 'خطا در تحلیل دستور');
+      if (signal.aborted) return;
       await applyCommandPayload(trimmed, data);
       setCommandInput('');
     } catch (err) {
+      if (signal.aborted) return;
       if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
         setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
       }
-      showToast(err instanceof Error ? err.message : 'خطا در اجرای دستور');
+      showFailure(err, 'خطا در اجرای دستور');
     } finally {
-      setAssistantBusy(false);
+      end();
     }
+  };
+
+  const ownAudience = () => {
+    const user = sessionRef.current?.user;
+    return user && { businessIds: [user.businessId], userIds: [user.id] };
   };
 
   const handlePhotoUploadDirect = async (imageDataUrl: string, title: string) => {
@@ -1174,16 +1208,22 @@ export default function App() {
         },
         body: JSON.stringify({ imageDataUrl, title, providerMode: aiProviderMode }),
       });
-      const data = await safeReadJson<{ aiStatus?: typeof aiStatus }>(res, 'خطا در استخراج تصویر');
+      const data = await safeReadJson<{ aiStatus?: typeof aiStatus; reviewItem?: { id: string } }>(res, 'خطا در استخراج تصویر');
       if (data.aiStatus) {
         setAiStatus(data.aiStatus);
       }
       await fetchWorkspace(token);
       navigateTo('business', 'review');
       setCapsuleEvent({
-        id: `ocr_${Date.now()}`,
+        id: data.reviewItem ? `${SCANNED}${data.reviewItem.id}` : `scan_${Date.now()}`,
         kind: 'document',
         priority: 'normal',
+        // The server queues only what the one who sent it may see there, so it is told to that person.
+        permission: SELF,
+        own: true,
+        tier: 1,
+        privacy: 'summary',
+        audience: ownAudience(),
         title: i18n.t('سند اسکن‌شده آماده بررسی است', 'Scanned document ready for review'),
         items: [
           { label: i18n.t('عنوان', 'Document'), value: title || i18n.t('فاکتور اسکن‌شده', 'Scanned invoice') },
@@ -1191,7 +1231,6 @@ export default function App() {
         ],
         actions: [{ id: 'open_review', label: i18n.t('بازبینی و تأیید', 'Open review'), intent: 'primary' }],
       });
-      showToast(i18n.t('تصویر فاکتور به صف بررسی اضافه شد.', 'Invoice photo added to review queue.'));
     } catch (err) {
       if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
         setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
@@ -1203,7 +1242,7 @@ export default function App() {
   const handleScanCheckPhoto = async (imageDataUrl: string) => {
     if (!token) return;
     if (isOffline) {
-      showToast(
+      showRefusal(
         i18n.t(
           'آفلاین هستید؛ اسکن خودکار چک نیازمند اینترنت است. می‌توانید مشخصات چک را دستی ثبت کنید.',
           'Offline — check scanning requires internet; you can enter check details manually.'
@@ -1235,7 +1274,7 @@ export default function App() {
       if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
         setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
       }
-      showToast(err instanceof Error ? err.message : 'خطا در خواندن تصویر چک');
+      showFailure(err, 'خطا در خواندن تصویر چک');
     }
   };
 
@@ -1267,27 +1306,52 @@ export default function App() {
       );
       return;
     }
-    showToast(
-      confirmNow && draft.docKind === 'invoice'
-        ? i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Invoice confirmed ✓')
-        : i18n.t('پیش‌نویس ذخیره شد ✓', 'Draft saved ✓'),
-      confirmNow && draft.docKind === 'invoice' ? res?.invoice?.id : undefined
-    );
+    if (confirmNow && draft.docKind === 'invoice') {
+      showSavedInvoice(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Invoice confirmed ✓'), res?.invoice ?? {});
+    } else {
+      showToast(i18n.t('پیش‌نویس ذخیره شد ✓', 'Draft saved ✓'));
+    }
+  };
+
+  const beginCommand = () => {
+    const asking = new AbortController();
+    commandAbortRef.current = asking;
+    setAssistantBusy(true);
+    return {
+      signal: asking.signal,
+      end: () => {
+        if (commandAbortRef.current !== asking) return;
+        commandAbortRef.current = null;
+        setAssistantBusy(false);
+      },
+    };
+  };
+  /** Nothing more is expected from the server; whatever still arrives is thrown away. */
+  const cancelCommand = () => {
+    commandAbortRef.current?.abort();
+    commandAbortRef.current = null;
+    setAssistantBusy(false);
+    assistantPanelRef.current?.stop();
+  };
+
+  const endRecording = (send: boolean) => {
+    sendRecordingRef.current = send;
+    mediaRecorderRef.current?.stop();
+    setIsRecordingVoice(false);
   };
 
   const handleVoiceMic = async () => {
     if (isRecordingVoice) {
-      mediaRecorderRef.current?.stop();
-      setIsRecordingVoice(false);
+      endRecording(true);
       return;
     }
 
     if (isOffline || !token) {
-      showToast(i18n.t('فرمان صوتی به سرور بریس نیاز دارد؛ دستور را تایپ کنید.', 'Voice needs the Beris server; please type.'));
+      showRefusal(i18n.t('فرمان صوتی به سرور بریس نیاز دارد؛ دستور را تایپ کنید.', 'Voice needs the Beris server; please type.'));
       return;
     }
     if (aiProviderMode === 'local' || !canRecordAudio()) {
-      showToast(describeVoiceUnavailable(aiProviderMode === 'local', i18n.lang));
+      showRefusal(describeVoiceUnavailable(aiProviderMode === 'local', i18n.lang));
       return;
     }
     try {
@@ -1304,13 +1368,19 @@ export default function App() {
         mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
         mediaStreamRef.current = null;
         mediaRecorderRef.current = null;
+        meter?.close();
+        setVoiceMeter(null);
+        // Also when it ended by itself, for instance because the microphone was unplugged.
+        setIsRecordingVoice(false);
+        if (!sendRecordingRef.current) return;
         const blob = new Blob(chunks, { type: resolvedMime });
         if (blob.size < 200) {
-          showToast(i18n.t('صدایی ضبط نشد؛ لطفاً هنگام صحبت کمی بیشتر صبر کنید.', 'No audio captured; please speak slightly longer.'));
+          showRefusal(i18n.t('صدایی ضبط نشد؛ لطفاً هنگام صحبت کمی بیشتر صبر کنید.', 'No audio captured; please speak slightly longer.'));
           return;
         }
 
-        setAssistantBusy(true);
+        setCommandHeard('');
+        const { signal, end } = beginCommand();
         setDraftPreview(null);
         setClarifyingQ(null);
         setQueryMsg(null);
@@ -1323,6 +1393,7 @@ export default function App() {
           });
           const res = await fetch('/api/ai/transcribe-command', {
             method: 'POST',
+            signal,
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
@@ -1333,6 +1404,7 @@ export default function App() {
             transcript?: string;
             aiStatus?: typeof aiStatus;
           }>(res, 'تبدیل صدا انجام نشد');
+          if (signal.aborted) return;
           if (data.aiStatus) {
             setAiStatus(data.aiStatus);
           }
@@ -1342,22 +1414,25 @@ export default function App() {
           setCommandInput('');
           handleDynamicCommandSubmit(data.transcript);
         } catch (err) {
+          if (signal.aborted) return;
           if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
             setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
           }
-          showToast(err instanceof Error ? err.message : 'خطا در تبدیل صوت');
+          showFailure(err, 'خطا در تبدیل صوت');
         } finally {
-          setAssistantBusy(false);
+          end();
         }
       };
       mediaRecorderRef.current = recorder;
+      sendRecordingRef.current = true;
       recorder.start();
+      const meter = createVoiceMeter(stream);
+      setVoiceMeter(meter);
       setIsRecordingVoice(true);
-      showToast(i18n.t('در حال ضبط صدا… برای ارسال دوباره دکمه میکروفون را بزنید.', 'Recording… tap mic again to send.'));
     } catch (err) {
       mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       mediaStreamRef.current = null;
-      showToast(describeVoiceError(err, i18n.lang));
+      showRefusal(describeVoiceError(err, i18n.lang));
     }
   };
 
@@ -1370,6 +1445,8 @@ export default function App() {
   const wsInvoices = workspace?.invoices;
   const wsChecks = workspace?.checks;
   const wsReviewQueue = workspace?.reviewQueue;
+  const scannedId = capsuleEvent?.id.startsWith(SCANNED) ? capsuleEvent.id.slice(SCANNED.length) : null;
+  const scanReviewed = scannedId !== null && !wsReviewQueue?.some((item) => item.id === scannedId && item.status === 'pending');
   const wsWorkPods = workspace?.workPods;
 
   const ledgerAggregate = useMemo(
@@ -1549,7 +1626,7 @@ export default function App() {
               });
               if (!cached) throw err;
               setWorkspace(cached);
-              showToast(err instanceof Error ? err.message : 'خطا در اتصال');
+              showFailure(err, 'خطا در اتصال');
             }
             setAuthGate(null);
             if (info?.notice) showToast(info.notice);
@@ -1745,7 +1822,7 @@ export default function App() {
   const handleSwitchWorkspaceRole = async (nextRole: RoleId) => {
     // Security guard: client-side role switching is strictly limited to demo-unlocked sandboxes
     if (!workspace.business.demoUnlocked) {
-      showToast('تغییر نقش فقط در محیط دمو مجاز است و از سطح دسترسی سرور کنترل می‌شود.');
+      showRefusal('تغییر نقش فقط در محیط دمو مجاز است و از سطح دسترسی سرور کنترل می‌شود.');
       return;
     }
     if (toKnownRoleId(nextRole) !== nextRole) return;
@@ -1776,13 +1853,18 @@ export default function App() {
       workspace.userPolicies ?? [],
       workspace.warehouses
     );
-    if (policyMatch) {
+    // Only who may approve an access rule can have one prepared; for anyone else it is a question like any other.
+    if (policyMatch && grantedPermissions.has(ACCESS_PERMISSION)) {
       setPendingPolicyPrompt(trimmed);
       setCommandInput('');
       setCapsuleEvent({
         id: `policy_${Date.now()}`,
         kind: 'system',
         priority: 'normal',
+        permission: ACCESS_PERMISSION,
+        own: true,
+        privacy: 'summary',
+        audience: ownAudience(),
         title: i18n.t('پیش‌نویس سیاست دسترسی آماده است', 'Access policy draft ready'),
         draft: {
           ref: 'policy-draft',
@@ -1949,6 +2031,7 @@ export default function App() {
             inlineAiMounted ? (
               <Suspense fallback={null}>
                 <AiInlineConversationPanel
+                  ref={assistantPanelRef}
                   embedded
                   open={inlineAiOpen}
                   queuedQuestion={pendingInlineQuestion}
@@ -1962,7 +2045,10 @@ export default function App() {
                   activeWorkspace={activePillar}
                   activeSubTab={activeSubTarget}
                   onAiStatusChange={setAiStatus}
-                  onAssistantBusyChange={setAssistantBusy}
+                  onAssistantBusyChange={(busy, question) => {
+                    if (busy) setCommandHeard(question ?? '');
+                    setAssistantBusy(busy);
+                  }}
                   onSaveDraftFromAgent={handleSaveDraftFromAgent}
                   onNavigate={navigateTo}
                   onNavigateHub={handleSelectPillar}
@@ -2007,7 +2093,7 @@ export default function App() {
           onToggleLanguage={() => {
             if (currentUser.role === 'owner' || currentUser.role === 'accountant') {
               void apiMutate('/api/settings', 'POST', { language: i18n.lang === 'fa' ? 'en' : 'fa' }, 'تغییر زبان').catch(
-                (err) => showToast(err instanceof Error ? err.message : 'خطا در تغییر زبان')
+                (err) => showFailure(err, 'خطا در تغییر زبان')
               );
             }
           }}
@@ -2017,8 +2103,12 @@ export default function App() {
           onSearchQueryChange={setSearchQuery}
           onSubmitCommand={handleDynamicCommandSubmit}
           commandBusy={assistantBusy}
+          commandHeard={commandHeard}
+          onCancelCommand={cancelCommand}
           isRecordingVoice={isRecordingVoice}
+          voiceLevels={voiceMeter?.read}
           onToggleVoice={handleVoiceMic}
+          onCancelVoice={() => endRecording(false)}
           onTriggerScanCamera={() => fileInputRef.current?.click()}
           onTriggerUploadFile={() => docUploadInputRef.current?.click()}
           canGoBack={navHistory.length > 0 || activePillar !== 'home'}
@@ -2029,7 +2119,7 @@ export default function App() {
             handleSelectPillar(item.pillar, item.subTarget);
           }}
           liveActivity={toast}
-          capsuleEvent={capsuleEvent}
+          capsuleEvent={scanReviewed ? null : capsuleEvent}
           grantedPermissions={grantedPermissions}
           onCapsuleAction={(event, actionId) => {
             setCapsuleEvent(null);
@@ -2048,8 +2138,7 @@ export default function App() {
           }}
           onDismissCapsuleEvent={() => setCapsuleEvent(null)}
           inlineConversationOpen={inlineAiOpen}
-          onUndoInvoice={(invoiceId) => void handleReverseInvoice(invoiceId)}
-          onDismissLiveActivity={() => setToast(null)}
+          onUndoInvoice={grantedPermissions.has('finance.journal.reverse') ? (invoiceId) => void handleReverseInvoice(invoiceId) : undefined}
           isLtr={isLtr}
         >
           {/* Shared Hidden Camera File Input for instant OCR capture from any screen */}
@@ -2066,7 +2155,7 @@ export default function App() {
                 const dataUrl = await prepareUploadDocumentDataUrl(file, { maxDimension: 1600, quality: 0.85 });
                 await handlePhotoUploadDirect(dataUrl, file.name.replace(/\.[^.]+$/, ''));
               } catch (err) {
-                showToast(err instanceof Error ? err.message : 'خطا در خواندن تصویر');
+                showFailure(err, 'خطا در خواندن تصویر');
               } finally {
                 e.target.value = '';
               }
@@ -2086,7 +2175,7 @@ export default function App() {
                 const dataUrl = await prepareUploadDocumentDataUrl(file, { maxDimension: 1600, quality: 0.85 });
                 await handlePhotoUploadDirect(dataUrl, file.name.replace(/\.[^.]+$/, ''));
               } catch (err) {
-                showToast(err instanceof Error ? err.message : 'خطا در خواندن فایل سند');
+                showFailure(err, 'خطا در خواندن فایل سند');
               } finally {
                 e.target.value = '';
               }
@@ -2550,7 +2639,7 @@ export default function App() {
                           const supplier =
                             workspace.parties.find((p) => p.type === 'supplier') ?? workspace.parties[0];
                           if (!supplier || lowItems.length === 0) {
-                            showToast('تأمین‌کننده یا کالای کم‌موجودی یافت نشد.');
+                            showRefusal('تأمین‌کننده یا کالای کم‌موجودی یافت نشد.');
                             return;
                           }
                           await apiMutate(
@@ -2709,7 +2798,7 @@ export default function App() {
                         (currentUser.role === 'owner'
                           ? downloadBackup(token)
                           : downloadFile('/api/backup/export', token, 'beris-data.json')
-                        ).catch((err) => showToast(err instanceof Error ? err.message : 'فایل ساخته نشد.'));
+                        ).catch((err) => showFailure(err, 'فایل ساخته نشد.'));
                       }}
                     />
                   </div>
@@ -2884,7 +2973,7 @@ export default function App() {
                             navigateTo('home');
                             showToast('کسب‌وکار جدید آماده است ✓');
                           } catch (err) {
-                            showToast(err instanceof Error ? err.message : 'خطا در ایجاد کسب‌وکار');
+                            showFailure(err, 'خطا در ایجاد کسب‌وکار');
                           }
                         }}
                         onRestored={async (business) => {
@@ -3023,7 +3112,7 @@ export default function App() {
                               setSyncConflicts(next);
                               showToast(i18n.t('تغییر با نسخه جدید ادغام شد ✓', 'Merged with latest server state ✓'));
                             } catch (err) {
-                              showToast(err instanceof Error ? err.message : 'خطا');
+                              showFailure(err, 'خطا');
                             }
                           }}
                           className="px-3 py-1.5 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer"
@@ -3086,12 +3175,10 @@ export default function App() {
                     'ثبت پیش‌نویس دستیار'
                   );
                   setDraftSheetOpen(false);
-                  showToast(
-                    asDraftOnly ? 'به‌عنوان پیش‌نویس ذخیره شد ✓' : 'فاکتور با موفقیت ثبت قطعی شد ✓',
-                    !asDraftOnly ? res?.invoice?.id : undefined
-                  );
+                  if (asDraftOnly) showToast('به‌عنوان پیش‌نویس ذخیره شد ✓');
+                  else showSavedInvoice('فاکتور با موفقیت ثبت قطعی شد ✓', res?.invoice ?? {});
                 } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'سند ثبت نشد. دوباره تلاش کنید.');
+                  showFailure(err, 'سند ثبت نشد. دوباره تلاش کنید.');
                 } finally {
                   draftSavingRef.current = false;
                 }
@@ -3149,13 +3236,7 @@ export default function App() {
                     const res = await apiMutate('/api/invoices', 'POST', payload, 'ثبت فاکتور');
                     // Queued offline: the queue has already said so. Otherwise say what really happened.
                     if (res) {
-                      const saved = res.invoice as { id?: string; status?: string } | undefined;
-                      showToast(
-                        saved?.status === 'draft'
-                          ? i18n.t('پیش‌نویس ذخیره شد و منتظر تأیید است ✓', 'Draft saved, waiting for approval ✓')
-                          : i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'),
-                        saved?.id
-                      );
+                      showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
                     }
                     resolve();
                   } catch (err) {
@@ -3376,7 +3457,7 @@ export default function App() {
                   await fetchWorkspace(token ?? '');
                 }
               }}
-              onError={(message) => showToast(message)}
+              onError={showRefusal}
               onQueueInvoiceReview={handlePhotoUploadDirect}
             />
             )}

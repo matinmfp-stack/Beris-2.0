@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import {
   ArrowUpLeft,
   CheckCircle2,
@@ -80,7 +80,13 @@ interface PersistedConversation {
   }>;
 }
 
+export interface AssistantPanelHandle {
+  /** Gives up the question that is being answered. */
+  stop: () => void;
+}
+
 interface AiInlineConversationPanelProps {
+  ref?: Ref<AssistantPanelHandle>;
   open: boolean;
   queuedQuestion: { id: string; text: string } | null;
   onQuestionConsumed: (id: string) => void;
@@ -91,7 +97,8 @@ interface AiInlineConversationPanelProps {
   activeWorkspace: string;
   activeSubTab?: string;
   onAiStatusChange: (status: AssistantStatus) => void;
-  onAssistantBusyChange: (busy: boolean) => void;
+  /** `question` is what was asked, when it begins. */
+  onAssistantBusyChange: (busy: boolean, question?: string) => void;
   onSaveDraftFromAgent: (draft: AgentDraftPreview, confirmNow: boolean) => Promise<void>;
   onNavigate: (section: NavSection, subTab?: string) => void;
   onNavigateHub: (pillar: OsPillarId, subTarget?: string) => void;
@@ -140,6 +147,7 @@ function mapConversationMessages(conversation: PersistedConversation): InlineMes
 }
 
 export function AiInlineConversationPanel({
+  ref,
   open,
   queuedQuestion,
   onQuestionConsumed,
@@ -199,6 +207,8 @@ export function AiInlineConversationPanel({
   // One controller per business/user scope: aborted on unmount and when the scope changes,
   // so a late response can never be appended to another thread.
   const scopeControllerRef = useRef<AbortController | null>(null);
+  /** The question that is being answered; the person may stop it without touching the rest of the thread. */
+  const askingRef = useRef<AbortController | null>(null);
   const historyOpenRef = useRef(false);
   const onAssistantBusyChangeRef = useRef(onAssistantBusyChange);
   useEffect(() => {
@@ -257,10 +267,14 @@ export function AiInlineConversationPanel({
     const question = rawQuestion.trim();
     if (!question || !token || busyRef.current) return;
 
-    const signal = getScopeSignal();
+    const scope = getScopeSignal();
+    const asking = new AbortController();
+    askingRef.current = asking;
+    scope.addEventListener('abort', () => asking.abort(), { once: true });
+    const signal = asking.signal;
     busyRef.current = true;
     setBusy(true);
-    onAssistantBusyChange(true);
+    onAssistantBusyChange(true, question);
     setError(null);
     setHistoryOpen(false);
     setExpanded(false);
@@ -335,7 +349,7 @@ export function AiInlineConversationPanel({
         text: message,
       }]));
     } finally {
-      // An aborted request belongs to a scope that was already torn down (busy was reset there).
+      // An aborted request was stopped by the person or belongs to a scope that is gone; busy was reset there.
       if (!signal.aborted) {
         busyRef.current = false;
         setBusy(false);
@@ -356,6 +370,20 @@ export function AiInlineConversationPanel({
     getScopeSignal,
     t,
   ]);
+
+  const stop = useCallback(() => {
+    if (!busyRef.current) return;
+    askingRef.current?.abort();
+    busyRef.current = false;
+    setBusy(false);
+    onAssistantBusyChangeRef.current(false);
+    setMessages((current) => current.concat([{
+      id: 'assistant_stopped_' + Date.now(),
+      role: 'assistant',
+      text: t('درخواست لغو شد.', 'Request cancelled.'),
+    }]));
+  }, [t]);
+  useImperativeHandle(ref, () => ({ stop }), [stop]);
 
   const openConversation = useCallback(async (id: string) => {
     if (!token || busyRef.current) return;
