@@ -15,7 +15,7 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
-import { analyzeSupplierPriceHistory, computeCustomerLtv, findDuplicateParties, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
+import { analyzeSupplierPriceHistory, BALANCE_NOT_SHOWN_FA, computeCustomerLtv, findDuplicateParties, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
 import { computeCustomerDossierMetrics, computeSupplierDossierMetrics } from '../engine/catalog.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, tomanToRial } from '../engine/money.ts';
@@ -92,7 +92,6 @@ const GROUP_LABELS: Record<string, string> = {
   retail: 'فروشگاه / خرد',
 };
 
-const BALANCE_NOT_SHOWN_FA = 'مانده برای نقش شما نمایش داده نمی‌شود';
 
 const TIER_LABELS: Record<string, string> = {
   standard: 'استاندارد',

@@ -1177,6 +1177,8 @@ export function knownPartyBalances(
   return source.partyBalances ?? computePartyBalances(source.parties, source.invoices, source.checks, source.journalEntries, asOfIso, ledger);
 }
 
+export const BALANCE_NOT_SHOWN_FA = 'مانده برای نقش شما نمایش داده نمی‌شود';
+
 /** The part of a balance that is past its due date. */
 export function overdueRial(balance: Pick<PartyBalanceSummary, 'aging'>): number {
   const { days1To30Rial, days31To60Rial, days61To90Rial, over90DaysRial } = balance.aging;
@@ -2156,8 +2158,10 @@ export function simulateInvoiceImpact(params: {
     const unitPrice = Math.max(0, Math.trunc(l.unitPriceRial));
     subtotalRial += qty * unitPrice;
     const prod = l.productId ? prodMap.get(l.productId) : undefined;
-    if (!prod) estimatedCostRial = null;
-    else if (estimatedCostRial !== null) estimatedCostRial += qty * (prod.kind === 'service' ? 0 : Math.max(0, prod.costPriceRial));
+    if (prod?.kind === 'service') continue;
+    // A cost of zero is one nobody recorded, or one this person is not shown. Neither makes the sale all profit.
+    if (!prod || prod.costPriceRial <= 0) estimatedCostRial = null;
+    else if (estimatedCostRial !== null) estimatedCostRial += qty * prod.costPriceRial;
   }
 
   const safeDiscount = Math.min(subtotalRial, Math.max(0, Math.trunc(discountRial)));
