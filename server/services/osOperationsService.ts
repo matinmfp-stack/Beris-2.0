@@ -1034,8 +1034,13 @@ export function createPayrollRunTx(
     if (samePeriod.some((r) => r.status === 'accountant_review')) {
       throw new HttpServiceError(409, `لیست حقوق ${periodLabel} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
     }
+    // A file without a salary is a person whose pay is not known yet, not someone who is paid nothing.
+    const salaried = employees.filter((e) => e.status === 'active' && e.baseSalaryRial > 0);
+    if (salaried.length === 0) {
+      throw new HttpServiceError(400, 'برای هیچ همکار فعالی حقوق پایه ثبت نشده است؛ اول حقوق پایه را در پرونده‌اش وارد کنید.');
+    }
     const paid = paidInPeriod(runs, periodJalali);
-    const unpaid = employees.filter((e) => e.status === 'active' && !paid.has(e.id));
+    const unpaid = salaried.filter((e) => !paid.has(e.id));
     if (unpaid.length === 0) {
       throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای ${periodLabel} قبلاً تأیید یا ثبت شده است.`);
     }

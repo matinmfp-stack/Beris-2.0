@@ -126,7 +126,7 @@ describe('a refused save says so', () => {
 });
 
 describe('payroll', () => {
-  const employee = { id: 'e1', fullName: 'سارا', roleTitle: 'فروشنده', baseSalaryRial: 10_000_000, advancesRial: 0 };
+  const employee = { id: 'e1', fullName: 'سارا', roleTitle: 'فروشنده', baseSalaryRial: 10_000_000, advancesRial: 0, status: 'active' };
   const hr = (over: Partial<Parameters<typeof HrAndAssetsView>[0]>) => (
     <HrAndAssetsView
       workspace={workspaceWith({ enabledModules: ['hr_payroll'], employees: [employee] })}

@@ -1886,6 +1886,7 @@ export function getWorkspaceSnapshot(
       advances_rial: number;
       hire_date_iso: string;
       status: 'active' | 'inactive';
+      end_date_iso: string | null;
       created_at: string;
     }>
   ).map((r) => ({
@@ -1898,6 +1899,7 @@ export function getWorkspaceSnapshot(
     advancesRial: r.advances_rial,
     hireDateIso: r.hire_date_iso,
     status: r.status,
+    endDateIso: r.end_date_iso ?? undefined,
     createdAt: r.created_at,
   }));
 

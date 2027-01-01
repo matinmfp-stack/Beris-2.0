@@ -837,6 +837,8 @@ export interface EmployeeRecord {
   advancesRial: number;
   hireDateIso: string;
   status: 'active' | 'inactive';
+  /** The last day of work, once it has ended. */
+  endDateIso?: string;
   createdAt: string;
 }
 

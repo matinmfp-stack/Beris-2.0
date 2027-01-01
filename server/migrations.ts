@@ -1929,6 +1929,13 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    id: 51,
+    name: '051_employee_end_date',
+    run: (db) => {
+      db.exec('ALTER TABLE employees ADD COLUMN end_date_iso TEXT');
+    },
+  },
+  {
     // An order was invoiced once, after everything had arrived. Now each delivery says which invoice it is on,
     // so what has arrived can be invoiced and the rest later. Existing invoices covered every delivery of their order.
     id: 57,

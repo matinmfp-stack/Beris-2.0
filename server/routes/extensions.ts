@@ -22,7 +22,6 @@ import type {
   AiMemoryItem,
   AppLanguage,
   AutomationRule,
-  EmployeeRecord,
   InstitutionalContract,
   InvoiceRecord,
   JournalEntry,
@@ -75,6 +74,7 @@ import {
   postAssetOpeningTx,
   postLoanOpeningTx,
 } from '../services/assetLoanService.ts';
+import { createEmployeeTx, setEmployeeStatusTx, updateEmployeeTx } from '../services/employeeService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { reverseEntryTx } from '../services/journalReversalService.ts';
@@ -84,6 +84,29 @@ import { recordAutomationMissionTx } from '../services/workCenterService.ts';
 import { getUserScopedWorkspaceSnapshot } from '../services/workspaceScopeService.ts';
 
 type Actor = { userId: string; businessId: string; name: string; role: UserRole };
+
+type MutationRoute = [path: string, failFa: string, run: (actor: Actor, id: string, body: Record<string, unknown>) => unknown];
+
+/** A route that hands the request to one service: the same request sent again gets the first answer. */
+function serviceMutation(failFa: string, run: MutationRoute[2]) {
+  return (req: AuthenticatedRequest, res: Response) => {
+    const s = req.session!;
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: run({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id ?? ''), req.body ?? {}),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : failFa });
+    }
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Transactional helpers (exported so they can be tested against an in-memory database)
@@ -1445,27 +1468,11 @@ export function registerExtensionRoutes(app: Express): void {
   );
 
   // Takes back a manual entry or an expense with a mirror entry
-  for (const [path, target] of [
-    ['/api/journal/:id/reverse', (id: string) => ({ entryId: id })],
-    ['/api/expenses/:id/reverse', (id: string) => ({ expenseId: id })],
-  ] as const) {
-    app.post(path, requireAuth, requirePermission('finance.journal.reverse'), (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      try {
-        const result = executeIdempotentMutation(db, {
-          businessId: s.businessId,
-          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
-          method: req.method,
-          path: req.path,
-          execute: () => ({
-            body: reverseEntryTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, target(String(req.params.id)), req.body?.reason),
-          }),
-        });
-        res.status(result.statusCode).json(result.body);
-      } catch (err) {
-        res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : 'برگرداندن سند انجام نشد.' });
-      }
-    });
+  for (const [path, failFa, run] of [
+    ['/api/journal/:id/reverse', 'برگرداندن سند انجام نشد.', (actor, id, body) => reverseEntryTx(db, actor, { entryId: id }, body.reason)],
+    ['/api/expenses/:id/reverse', 'برگرداندن هزینه انجام نشد.', (actor, id, body) => reverseEntryTx(db, actor, { expenseId: id }, body.reason)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requirePermission('finance.journal.reverse'), serviceMutation(failFa, run));
   }
 
   // Cheque payments posted by older versions without a cheque record, and recording their cheque
@@ -1756,67 +1763,13 @@ export function registerExtensionRoutes(app: Express): void {
   );
 
   // 12. HR & Payroll (Optional Module)
-  app.post(
-    '/api/hr/employees',
-    requireAuth,
-    requirePermission('hr.employee.manage'),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { fullName, roleTitle = 'کارمند', phone = '', baseSalaryRial, advancesRial = 0, hireDateIso = todayIsoDate() } =
-        req.body ?? {};
-      if (!fullName || String(fullName).trim().length < 2) {
-        res.status(400).json({ error: 'نام و نام خانوادگی همکار الزامی است.' });
-        return;
-      }
-      const salary = Number(baseSalaryRial);
-      const advances = Number(advancesRial) || 0;
-      if (!Number.isSafeInteger(salary) || salary < 0 || !Number.isSafeInteger(advances) || advances < 0) {
-        res.status(400).json({ error: 'مبلغ حقوق و مساعده باید عدد صحیح نامنفی (ریال) باشد.' });
-        return;
-      }
-
-      const emp: EmployeeRecord = {
-        id: `emp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        fullName: String(fullName).trim(),
-        roleTitle: String(roleTitle).trim(),
-        phone: String(phone).trim(),
-        baseSalaryRial: salary,
-        advancesRial: advances,
-        hireDateIso: String(hireDateIso),
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO employees (id, business_id, full_name, role_title, phone, base_salary_rial, advances_rial, hire_date_iso, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
-      ).run(
-        emp.id,
-        emp.businessId,
-        emp.fullName,
-        emp.roleTitle,
-        emp.phone,
-        emp.baseSalaryRial,
-        emp.advancesRial,
-        emp.hireDateIso,
-        emp.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت پرونده همکار',
-        targetType: 'employee',
-        targetId: emp.id,
-        summary: `افزودن ${emp.fullName} (${emp.roleTitle})`,
-      });
-
-      res.json({ employee: emp });
-    }
-  );
+  for (const [path, failFa, run] of [
+    ['/api/hr/employees', 'خطا در ثبت همکار.', (actor, _id, body) => createEmployeeTx(db, actor, body)],
+    ['/api/hr/employees/:id', 'خطا در ویرایش پرونده همکار.', (actor, id, body) => updateEmployeeTx(db, actor, id, body)],
+    ['/api/hr/employees/:id/status', 'خطا در تغییر وضعیت همکار.', (actor, id, body) => setEmployeeStatusTx(db, actor, id, body)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requirePermission('hr.employee.manage'), serviceMutation(failFa, run));
+  }
 
   app.post(
     '/api/hr/payslip-preview',
@@ -1872,35 +1825,14 @@ export function registerExtensionRoutes(app: Express): void {
   );
 
   // 13. Fixed Assets & Loan Obligations: each is saved together with its journal entry
-  const assetAndLoanRoutes: Array<[path: string, failFa: string, run: (actor: Actor, id: string, body: Record<string, unknown>) => unknown]> = [
+  for (const [path, failFa, run] of [
     ['/api/assets', 'خطا در ثبت دارایی ثابت.', (actor, _id, body) => createFixedAssetTx(db, actor, body)],
     ['/api/assets/:id/opening-entry', 'خطا در ثبت دارایی در دفتر.', (actor, id) => postAssetOpeningTx(db, actor, id)],
     ['/api/loans', 'خطا در ثبت وام.', (actor, _id, body) => createLoanTx(db, actor, body)],
     ['/api/loans/:id/opening-entry', 'خطا در ثبت وام در دفتر.', (actor, id, body) => postLoanOpeningTx(db, actor, id, body.balanceRial)],
     ['/api/loans/:id/payments', 'خطا در ثبت قسط.', (actor, id, body) => payLoanInstalmentTx(db, actor, id, body)],
-  ];
-  for (const [path, failFa, run] of assetAndLoanRoutes) {
-    app.post(path, requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      try {
-        const result = executeIdempotentMutation(db, {
-          businessId: s.businessId,
-          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
-          method: req.method,
-          path: req.path,
-          execute: () => ({
-            body: run({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id ?? ''), req.body ?? {}),
-          }),
-        });
-        res.status(result.statusCode).json(result.body);
-      } catch (err) {
-        if (err instanceof HttpServiceError) {
-          res.status(err.statusCode).json({ error: err.message });
-          return;
-        }
-        res.status(400).json({ error: err instanceof Error ? err.message : failFa });
-      }
-    });
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requireRole(['owner', 'accountant']), serviceMutation(failFa, run));
   }
 
   // 14. Reads a text aloud on the local speech model

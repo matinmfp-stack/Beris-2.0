@@ -84,7 +84,7 @@ describe('HrAndAssetsView payroll run', () => {
     const onCreatePayrollRun = vi.fn().mockResolvedValue(undefined);
     const workspace = {
       business: { settings: { enabledModules: ['hr_payroll'] } },
-      employees: [{ id: 'e1', fullName: 'علی رضایی', roleTitle: 'فروشنده', phone: '', baseSalaryRial: 1, advancesRial: 0 }],
+      employees: [{ id: 'e1', fullName: 'علی رضایی', roleTitle: 'فروشنده', phone: '', baseSalaryRial: 1, advancesRial: 0, status: 'active' }],
       invoices: [inv({ createdBy: 'u1' })],
       userPolicies: [{ userId: 'u1', fullName: 'علی رضایی', role: 'sales', commissionRatePct: 10 }],
       payrollRuns: [],

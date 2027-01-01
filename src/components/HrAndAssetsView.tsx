@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, Calculator, CheckCircle2, Download, Plus, Users } from 'lucide-react';
+import { Building2, Calculator, CheckCircle2, Download, Users } from 'lucide-react';
 import { JALALI_MONTH_NAMES, toJalali, todayIsoDate } from '../engine/jalali.ts';
-import { applyBasisPoints, formatToman, parseTomanToRial } from '../engine/money.ts';
+import { applyBasisPoints, formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
@@ -10,7 +10,8 @@ import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { AssetsAndLoansPanel } from './AssetsAndLoansPanel.tsx';
-import { amountProblem, fieldClass, Labeled, LabeledForm, optionalRial } from './LabeledForm.tsx';
+import { EmployeesPanel, isOnPayroll } from './EmployeesPanel.tsx';
+import { amountProblem, optionalRial } from './LabeledForm.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 
@@ -90,13 +91,10 @@ export function HrAndAssetsView({
 
   const [tab, setTab] = useState<'hr' | 'assets'>(hrEnabled ? 'hr' : 'assets');
 
-  // HR Form
-  const [empName, setEmpName] = useState('');
-  const [empRole, setEmpRole] = useState('فروشنده / همکار');
-  const [empPhone, setEmpPhone] = useState('');
-  const [empSalaryToman, setEmpSalaryToman] = useState('');
-  const [empAdvancesToman, setEmpAdvancesToman] = useState('');
-  const [payslipEmpId, setPayslipEmpId] = useState(workspace.employees[0]?.id ?? '');
+  const activeEmployees = workspace.employees.filter((e) => e.status === 'active');
+  const onPayroll = activeEmployees.filter(isOnPayroll);
+  const withoutSalary = activeEmployees.filter((e) => !isOnPayroll(e));
+  const [payslipEmpId, setPayslipEmpId] = useState('');
   const [overtimeToman, setOvertimeToman] = useState('');
   const [bonusToman, setBonusToman] = useState('');
   const [applyInsurance, setApplyInsurance] = useState(true);
@@ -215,40 +213,8 @@ export function HrAndAssetsView({
     return rial;
   };
 
-  const handleAddEmployee = () => {
-    const baseSalaryRial = parseTomanToRial(empSalaryToman);
-    const advancesRial = optionalRial(empAdvancesToman);
-    if (empName.trim().length < 2) return t('نام و نام خانوادگی را وارد کنید.', 'Enter the full name.');
-    if (baseSalaryRial === null) return amountProblem(t('حقوق پایه', 'Base salary'));
-    if (advancesRial === null) return amountProblem(t('مساعده', 'Advances'));
-    return saveEmployee(baseSalaryRial, advancesRial);
-  };
-
-  const saveEmployee = async (baseSalaryRial: number, advancesRial: number) => {
-    const data = await submitForm<{ employee?: { id?: string } }>(
-      'employee',
-      '/api/hr/employees',
-      {
-        fullName: empName.trim(),
-        roleTitle: empRole.trim(),
-        phone: empPhone.trim(),
-        baseSalaryRial,
-        advancesRial,
-        hireDateIso: todayIsoDate(),
-      },
-      'خطا در ثبت همکار'
-    );
-    if (!data) return;
-    setEmpName('');
-    setEmpPhone('');
-    setEmpSalaryToman('');
-    setEmpAdvancesToman('');
-    if (data.employee?.id) setPayslipEmpId(data.employee.id);
-    await refreshAndSay(t('پرونده همکار ثبت شد ✓', 'Employee added ✓'));
-  };
-
   const handlePreviewPayslip = async () => {
-    const targetId = payslipEmpId || workspace.employees[0]?.id;
+    const targetId = payslipEmpId || activeEmployees[0]?.id;
     if (!targetId) return;
     const overtimeRial = typedAmount(overtimeToman, t('اضافه‌کار', 'Overtime'));
     const bonusRial = typedAmount(bonusToman, t('پاداش / پورسانت', 'Bonus'));
@@ -268,7 +234,7 @@ export function HrAndAssetsView({
     if (data) setPayslipPreview(data.preview);
   };
 
-  const saveAssetOrLoan = async (action: string, url: string, body: unknown, failMessage: string, doneMessage: string) => {
+  const saveAndRefresh = async (action: string, url: string, body: unknown, failMessage: string, doneMessage: string) => {
     if (!(await submitForm(action, url, body, failMessage))) return false;
     await refreshAndSay(doneMessage);
     return true;
@@ -311,7 +277,7 @@ export function HrAndAssetsView({
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>{t(`پرسنل و حقوق (${formatNum(workspace.employees.length)})`, `HR & Payroll (${workspace.employees.length})`)}</span>
+                <span>{t(`پرسنل و حقوق (${formatNum(activeEmployees.length)})`, `HR & Payroll (${activeEmployees.length})`)}</span>
               </button>
             )}
             {assetsEnabled && (
@@ -339,11 +305,12 @@ export function HrAndAssetsView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <select
-                value={payslipEmpId || workspace.employees[0]?.id || ''}
+                aria-label={t('همکار', 'Employee')}
+                value={payslipEmpId || activeEmployees[0]?.id || ''}
                 onChange={(e) => setPayslipEmpId(e.target.value)}
                 className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
               >
-                {workspace.employees.map((emp) => (
+                {activeEmployees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
                     {emp.fullName} ({formatToman(emp.baseSalaryRial)})
                   </option>
@@ -379,7 +346,7 @@ export function HrAndAssetsView({
 
             <button
               type="button"
-              disabled={workspace.employees.length === 0 || formBusy !== null}
+              disabled={activeEmployees.length === 0 || formBusy !== null}
               onClick={handlePreviewPayslip}
               className="w-full min-h-[42px] rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
             >
@@ -446,61 +413,7 @@ export function HrAndAssetsView({
 
       {showHr && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Add employee + list */}
-          <LabeledForm
-            name={t('ثبت همکار جدید', 'Add Team Member')}
-            submitLabel={t('ثبت همکار', 'Save Employee')}
-            busy={formBusy !== null}
-            onSubmit={handleAddEmployee}
-            className="lg:col-span-6 soft-card p-5 space-y-3"
-          >
-            <h2 className="text-sm font-bold flex items-center gap-2">
-              <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
-              <span>{t('ثبت همکار جدید', 'Add Team Member')}</span>
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-              <Labeled label={t('نام و نام خانوادگی', 'Full name')}>
-                <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} className={fieldClass} />
-              </Labeled>
-              <Labeled label={t('سمت شغلی', 'Role title')}>
-                <input type="text" value={empRole} onChange={(e) => setEmpRole(e.target.value)} className={fieldClass} />
-              </Labeled>
-              <Labeled label={t('شماره موبایل (اختیاری)', 'Phone (optional)')}>
-                <input type="tel" value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} className={`${fieldClass} tabular-nums`} />
-              </Labeled>
-              <Labeled label={t('حقوق پایه در ماه (تومان)', 'Base salary a month (Toman)')}>
-                <input type="text" inputMode="numeric" value={empSalaryToman} onChange={(e) => setEmpSalaryToman(e.target.value)} className={`${fieldClass} tabular-nums`} />
-              </Labeled>
-              <Labeled label={t('مساعده‌ای که هنوز بدهکار است (تومان، اختیاری)', 'Advance still owed (Toman, optional)')}>
-                <input type="text" inputMode="numeric" value={empAdvancesToman} onChange={(e) => setEmpAdvancesToman(e.target.value)} className={`${fieldClass} tabular-nums`} />
-              </Labeled>
-            </div>
-          </LabeledForm>
-
-          <div className="lg:col-span-6 soft-card divide-y divide-[var(--border-hairline)]">
-            {workspace.employees.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
-                {t('هنوز همکاری ثبت نشده است.', 'No employees added yet.')}
-              </div>
-            ) : (
-              <PagedItems items={workspace.employees} pagerClassName="px-4 pb-3">{(emp) => (
-                <div key={emp.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-sm">{emp.fullName}</div>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
-                      {emp.roleTitle} · {toPersianDigits(emp.phone || '—')}
-                    </div>
-                  </div>
-                  <div className="text-left tabular-nums">
-                    <div className="font-bold text-sm">{formatToman(emp.baseSalaryRial)}</div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">
-                      مساعده: {formatToman(emp.advancesRial)}
-                    </div>
-                  </div>
-                </div>
-              )}</PagedItems>
-            )}
-          </div>
+          <EmployeesPanel employees={workspace.employees} busy={formBusy !== null} onSave={saveAndRefresh} />
 
           {/* PayrollRun Group Lifecycle */}
           <div className="lg:col-span-12 soft-card p-5 space-y-4">
@@ -532,7 +445,7 @@ export function HrAndAssetsView({
                   </select>
                   <button
                     type="button"
-                    disabled={payrollBusy || workspace.employees.length === 0}
+                    disabled={payrollBusy || onPayroll.length === 0}
                     onClick={async () => {
                       const otRial = typedAmount(runOvertimeToman, t('اضافه‌کار', 'Overtime'));
                       const commRial = typedAmount(runCommissionToman, t('پورسانت دستی', 'Commission'));
@@ -541,7 +454,7 @@ export function HrAndAssetsView({
                       setPayrollBusy(true);
                       try {
                         const adjustments: PayrollAdjustmentsMap = {};
-                        for (const emp of workspace.employees) {
+                        for (const emp of onPayroll) {
                           // Only a real employee-to-user link may drive the automatic commission.
                           const linkedUserId = (emp as { userId?: string }).userId;
                           const policy = linkedUserId
@@ -613,6 +526,15 @@ export function HrAndAssetsView({
                   />
                 </label>
               </div>
+            )}
+
+            {withoutSalary.length > 0 && (
+              <p className="text-xs text-[var(--status-warning)]">
+                {t(
+                  `این همکاران حقوق پایه ندارند و در لیست نمی‌آیند: ${withoutSalary.map((e) => e.fullName).join('، ')}`,
+                  `No base salary, so not on the list: ${withoutSalary.map((e) => e.fullName).join(', ')}`
+                )}
+              </p>
             )}
 
             {(workspace.payrollRuns ?? []).length === 0 ? (
@@ -717,7 +639,7 @@ export function HrAndAssetsView({
       )}
 
       {showAssets && (
-        <AssetsAndLoansPanel workspace={workspace} busy={formBusy !== null} onSave={saveAssetOrLoan} />
+        <AssetsAndLoansPanel workspace={workspace} busy={formBusy !== null} onSave={saveAndRefresh} />
       )}
     </div>
   );
