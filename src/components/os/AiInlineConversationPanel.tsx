@@ -123,6 +123,21 @@ function lineTotalRial(qty: number, unitPriceRial: number): number {
   return roundHalfUp(numerator, 1000);
 }
 
+/** Every row of the draft: this stands next to «Confirm», so none may be left unsaid (SAL-05). */
+function DraftRows({ draft, embedded }: { draft: AgentDraftPreview; embedded: boolean }) {
+  const { t, formatMoney, formatNum } = useI18n();
+  return (
+    <div className="space-y-1 max-h-48 overflow-y-auto" tabIndex={draft.lines.length > 8 ? 0 : undefined} role="list" aria-label={t('ردیف‌های پیش‌نویس', 'Draft rows')}>
+      {draft.lines.map((line, index) => (
+        <div role="listitem" key={`${draft.draftId}_${index}`} className={'flex justify-between gap-2 text-[12px] ' + (embedded ? 'text-slate-600' : 'text-white/75')}>
+          <span className="min-w-0 break-words">{line.description} × {formatNum(line.qty)} {line.unit}</span>
+          <span className="shrink-0 tabular-nums">{formatMoney(lineTotalRial(line.qty, line.unitPriceRial))}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function mapConversationMessages(conversation: PersistedConversation): InlineMessage[] {
   return conversation.messages.map((message) => {
     const metadata = message.responseMetadata ?? {};
@@ -804,6 +819,7 @@ export function AiInlineConversationPanel({
                         <span className="truncate">{lastAssistantMessage.preparedDraft.partyName}</span>
                         <span className="font-bold tabular-nums">{formatMoney(lastAssistantMessage.preparedDraft.grandTotalRial)}</span>
                       </div>
+                      <DraftRows draft={lastAssistantMessage.preparedDraft} embedded={embedded} />
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         <button
                           type="button"
@@ -927,14 +943,7 @@ export function AiInlineConversationPanel({
                       <span className="truncate">{message.preparedDraft.partyName}</span>
                       <span className="font-bold tabular-nums">{formatMoney(message.preparedDraft.grandTotalRial)}</span>
                     </div>
-                    <div className="space-y-1">
-                      {message.preparedDraft.lines.slice(0, 4).map((line, index) => (
-                        <div key={message.id + '_line_' + index} className={'flex justify-between gap-2 text-[12px] ' + (embedded ? 'text-slate-500' : 'text-white/55')}>
-                          <span className="truncate">{line.description} × {formatNum(line.qty)}</span>
-                          <span className="shrink-0 tabular-nums">{formatMoney(lineTotalRial(line.qty, line.unitPriceRial))}</span>
-                        </div>
-                      ))}
-                    </div>
+                    <DraftRows draft={message.preparedDraft} embedded={embedded} />
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <button
                         type="button"

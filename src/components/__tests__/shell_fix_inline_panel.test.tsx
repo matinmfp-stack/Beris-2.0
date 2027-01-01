@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiInlineConversationPanel } from '../os/AiInlineConversationPanel.tsx';
 
@@ -75,6 +75,29 @@ describe('AiInlineConversationPanel fixes', () => {
     await screen.findByText('پیش‌نویس آماده است');
     fireEvent.click(screen.getByRole('button', { name: 'نمایش گفتگوی کامل' }));
     expect(await screen.findAllByTestId('ai-prepared-draft')).toBeTruthy();
+  });
+
+  it('SAL-05: shows every row of a draft, with its unit, next to the button that posts it', async () => {
+    const names = ['روغن', 'رب', 'ماکارونی', 'برنج', 'چای', 'قند'];
+    const draft = {
+      docKind: 'invoice', invoiceType: 'sale', partyId: 'p1', partyName: 'سوپرمارکت امید', issueDateIso: '2026-12-28', dueDateIso: '2026-12-28',
+      lines: names.map((description, i) => ({ description, qty: i + 2, unit: 'بسته', unitPriceRial: 10_000 })), grandTotalRial: 270_000,
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      conversation: { id: 'c1', title: 't', messages: [{ id: 'm1', role: 'user', content: 'سؤال' }, { id: 'm2', role: 'assistant', content: 'پیش‌نویس آماده است', responseMetadata: { preparedDraft: draft } }] },
+    })));
+    render(<AiInlineConversationPanel {...makeProps()} />);
+    await screen.findByText('پیش‌نویس آماده است');
+    const allShown = () => {
+      const rows = within(screen.getByRole('list', { name: 'ردیف‌های پیش‌نویس' })).getAllByRole('listitem');
+      expect(rows.map((row) => names.find((name) => row.textContent?.includes(name)))).toEqual(names);
+      expect(rows[5].textContent).toContain('۷ بسته');
+    };
+    // The short view comes first and has the same button as the full conversation.
+    expect(screen.getByRole('button', { name: /تأیید و ثبت فاکتور/ })).toBeTruthy();
+    allShown();
+    fireEvent.click(screen.getByRole('button', { name: 'نمایش گفتگوی کامل' }));
+    allShown();
   });
 
   it('does not reload history after an answer while the history panel is closed', async () => {

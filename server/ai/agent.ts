@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { type AiMode, type AiRuntimeStatus, rulesStatus } from './config.ts';
 import { containsPromptInjection, missingPriceQuestion } from './provider.ts';
+import { findByName, itemsInSentence, partyInSentence } from './spokenItems.ts';
 import { describeAiFailure, type LocalAi, modelStatus, noteAiFailure } from './sources.ts';
 import type { AgentToolDef, AgentToolResult } from './transport.ts';
 import {
@@ -30,7 +31,6 @@ import { formatToman } from '../../src/engine/money.ts';
 import {
   createPersianMatcher,
   normalizePersianText,
-  parsePersianSpokenQuantity,
   persianMatch,
   sanitizeUntrustedDocumentText,
   toAsciiDigits,
@@ -480,7 +480,7 @@ export function generateMorningBriefing(
   };
 }
 
-function executeDeterministicTool(
+export function executeDeterministicTool(
   toolName: string,
   args: Record<string, unknown>,
   snapshot: WorkspaceSnapshot,
@@ -712,7 +712,8 @@ function executeDeterministicTool(
       if (requestedType === 'sale' && !hasPermission('sales.invoice.create', 'sales.quote.create')) return denied();
       if (requestedType === 'purchase' && !hasPermission('procurement.purchase_order.create', 'procurement.purchase_order.approve')) return denied();
       const partyQuery = String(args.partyName ?? '').trim();
-      const matchedParty = snapshot.parties.find((p) => persianMatch(p.name, partyQuery));
+      const { found: matchedParty, several: partiesLikeIt } = findByName(snapshot.parties, partyQuery);
+      if (partiesLikeIt) return { error: `«${partyQuery}» نام چند طرف‌حساب است: ${partiesLikeIt.slice(0, 4).map((p) => p.name).join('، ')}. نام کامل لازم است.` };
       if (!matchedParty) {
         return { error: `طرف‌حساب «${partyQuery}» پیدا نشد. از search_parties برای نام دقیق استفاده کنید.` };
       }
@@ -727,11 +728,14 @@ function executeDeterministicTool(
       const resolvedLines: AgentDraftPreview['lines'] = [];
       for (const raw of rawItems) {
         const item = raw as { productName?: string; qty?: number };
-        const prod = snapshot.products.find((p) => persianMatch(p.name, String(item.productName ?? '')));
+        const { found: prod, several } = findByName(snapshot.products, String(item.productName ?? ''));
+        if (several) return { error: `«${String(item.productName)}» نام چند کالاست: ${several.slice(0, 4).map((p) => p.name).join('، ')}. نام کامل لازم است.` };
         if (!prod) {
           return { error: `کالای «${String(item.productName ?? '')}» در فهرست کالاها یافت نشد.` };
         }
-        const qty = Number.isSafeInteger(Number(item.qty)) && Number(item.qty) > 0 ? Number(item.qty) : 1;
+        // A quantity that was not said is asked for; «1» would be a number of ours on a document of theirs.
+        const qty = Number(item.qty);
+        if (!Number.isSafeInteger(qty) || qty <= 0) return { error: `تعداد «${prod.name}» مشخص نیست. چند ${prod.unit}؟` };
         const unitPriceRial = invoiceType === 'purchase' ? prod.costPriceRial : prod.unitPriceRial;
         // A price is never guessed, and a draft at zero would lose the price without anybody noticing.
         if (!(unitPriceRial > 0)) return { error: missingPriceQuestion(prod.name, invoiceType === 'purchase') };
@@ -1376,7 +1380,7 @@ export async function runBusinessAgent(params: {
     }
     if (state.preparedDraft) {
       suggestedActions.push({
-        label: lang === 'en' ? 'Open Draft Preview' : 'بررسی و تأیید پیش‌نویس',
+        label: state.preparedDraft.invoiceType === 'purchase' ? (lang === 'en' ? 'Purchases' : 'فهرست خرید') : lang === 'en' ? 'Sales' : 'فهرست فروش',
         targetSection: 'business',
         targetSubTab: state.preparedDraft.invoiceType === 'purchase' ? 'purchases' : 'sales',
       });
@@ -1870,11 +1874,8 @@ function answerByRules(
 
   // Repeat last invoice ("فاکتور ماه قبل رو دوباره بزن")
   if (clean.includes('دوباره بزن') || clean.includes('تکرار فاکتور') || clean.includes('فاکتور قبلی') || clean.includes('ماه قبل')) {
-    const matchedParty = snapshot.parties.find((p) => {
-      const cleanName = normalizePersianText(p.name.replace(/\([^)]*\)/g, ''));
-      const core = cleanName.replace(/^(اقای|آقای|خانم|شرکت|فروشگاه|بیمارستان|کلینیک)\s+/, '').trim();
-      return persianMatch(clean, p.name) || (core.length >= 2 && persianMatch(clean, core));
-    });
+    const { party: matchedParty, problemFa: whichParty } = partyInSentence(question, snapshot.parties);
+    if (whichParty) return noDraft({ error: whichParty }, false);
     const lastInv = snapshot.invoices.find(
       (i) => i.status === 'confirmed' && i.type === 'sale' && (!matchedParty || i.partyId === matchedParty.id)
     );
@@ -1902,7 +1903,7 @@ function answerByRules(
           toolsUsed,
           preparedDraft: state.preparedDraft,
           suggestedActions: [
-            { label: 'تأیید و ثبت', targetSection: 'business', targetSubTab: 'sales' },
+            { label: lang === 'en' ? 'Sales' : 'فهرست فروش', targetSection: 'business', targetSubTab: 'sales' },
           ],
         };
       }
@@ -1916,18 +1917,14 @@ function answerByRules(
   const isSale = clean.includes('فروش') || clean.includes('بفروش') || lower.includes('sell') || lower.includes('invoice');
 
   if (isQuote || isPurchase || isSale) {
-    const matchedParty = snapshot.parties.find((p) => {
-      const cleanName = normalizePersianText(p.name.replace(/\([^)]*\)/g, ''));
-      const core = cleanName.replace(/^(اقای|آقای|خانم|شرکت|فروشگاه|بیمارستان|کلینیک)\s+/, '').trim();
-      return persianMatch(clean, p.name) || (core.length >= 2 && persianMatch(clean, core));
-    });
-    const matchedProd = snapshot.products.find((pr) => {
-      if (persianMatch(clean, pr.name)) return true;
-      const firstWord = normalizePersianText(pr.name).split(' ')[0] ?? '';
-      return firstWord.length >= 3 && persianMatch(clean, firstWord);
-    });
-    if (matchedParty && matchedProd) {
-      const qty = parsePersianSpokenQuantity(clean) ?? 1;
+    const { party: matchedParty, problemFa: whichParty } = partyInSentence(question, snapshot.parties);
+    const spoken = itemsInSentence(question, snapshot.products, matchedParty?.name);
+    const unsure = whichParty ?? (matchedParty ? spoken.problemFa : undefined);
+    const mayDraft = isPurchase
+      ? may('procurement.purchase_order.create', 'procurement.purchase_order.approve')
+      : may('sales.invoice.create', 'sales.quote.create');
+    if (unsure && (ASKS_FOR_A_DOCUMENT.test(clean + ' ' + lower) || spoken.items.length > 0)) return mayDraft ? noDraft({ error: unsure }, isPurchase) : noAccess();
+    if (matchedParty && spoken.items.length > 0) {
       const relDate = resolveRelativePersianDate(clean, todayIsoDate());
       const dueDays = relDate ? relDate.daysDelta : 30;
       toolsUsed.push('prepare_document_draft');
@@ -1938,7 +1935,7 @@ function answerByRules(
           invoiceType: isPurchase ? 'purchase' : 'sale',
           partyName: matchedParty.name,
           dueDays,
-          items: [{ productName: matchedProd.name, qty }],
+          items: spoken.items.map(({ product, qty }) => ({ productName: product.name, qty })),
         },
         snapshot,
         session,
@@ -1950,21 +1947,22 @@ function answerByRules(
           reply:
             lang === 'en'
               ? `Prepared a ${state.preparedDraft.docKind} draft for ${state.preparedDraft.partyName} totaling ${Math.round(state.preparedDraft.grandTotalRial / 10).toLocaleString()} Toman. Please review and confirm.`
-              : `پیش‌نویس برای «${state.preparedDraft.partyName}» با جمع کل ${formatToman(state.preparedDraft.grandTotalRial)} آماده شد. تا تأیید شما چیزی ثبت نمی‌شود.`,
+              : `پیش‌نویس برای «${state.preparedDraft.partyName}» با جمع کل ${formatToman(state.preparedDraft.grandTotalRial)} آماده شد. تا تأیید شما چیزی ثبت نمی‌شود.${
+                  spoken.leftOut.length > 0 ? ` «${spoken.leftOut.join('، ')}» در فهرست کالا نبود و در پیش‌نویس نیامده است.` : ''
+                }`,
           toolsUsed,
           preparedDraft: state.preparedDraft,
           suggestedActions: [
-            { label: lang === 'en' ? 'Confirm Draft' : 'تأیید پیش‌نویس', targetSection: 'business', targetSubTab: isPurchase ? 'purchases' : 'sales' },
+            // Opens the list; the draft itself is confirmed on its own card.
+            { label: isPurchase ? (lang === 'en' ? 'Purchases' : 'فهرست خرید') : lang === 'en' ? 'Sales' : 'فهرست فروش', targetSection: 'business', targetSubTab: isPurchase ? 'purchases' : 'sales' },
           ],
         };
       }
       return noDraft(made, isPurchase);
     }
     if (ASKS_FOR_A_DOCUMENT.test(clean + ' ' + lower)) {
-      const allowed = isPurchase
-        ? may('procurement.purchase_order.create', 'procurement.purchase_order.approve')
-        : may('sales.invoice.create', 'sales.quote.create');
-      if (!allowed) return noAccess();
+      if (!mayDraft) return noAccess();
+      const matchedProd = spoken.items.length > 0;
       const missing = [!matchedParty && 'طرف‌حساب', !matchedProd && 'کالا'].filter(Boolean).join(' و ');
       const missingEn = [!matchedParty && 'party', !matchedProd && 'product'].filter(Boolean).join(' and ');
       return {
@@ -1983,11 +1981,7 @@ function answerByRules(
   }
 
   // Party lookup
-  const matchedParty = snapshot.parties.find((p) => {
-    const cleanName = normalizePersianText(p.name.replace(/\([^)]*\)/g, ''));
-    const core = cleanName.replace(/^(اقای|آقای|خانم|شرکت|فروشگاه|بیمارستان|کلینیک)\s+/, '').trim();
-    return persianMatch(clean, p.name) || (core.length >= 2 && persianMatch(clean, core));
-  });
+  const { party: matchedParty } = partyInSentence(question, snapshot.parties, { wholeName: true });
   if (matchedParty) {
     toolsUsed.push('search_parties');
     const rawRes = executeDeterministicTool('search_parties', { query: matchedParty.name }, snapshot, session, state);
@@ -2004,7 +1998,7 @@ function answerByRules(
         suggestedActions: [{ label: lang === 'en' ? 'View Customers' : 'پروفایل طرف‌حساب‌ها', targetSection: 'business', targetSubTab: 'parties' }],
       };
     }
-    const p = res.parties.find((x) => x.id === matchedParty.id) ?? res.parties[0];
+    const p = res.parties.find((x) => x.id === matchedParty.id);
     if (p) {
       const amount = formatToman(Math.abs(p.netReceivableToman) * 10);
       const balance =
