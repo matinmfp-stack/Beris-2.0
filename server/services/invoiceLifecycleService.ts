@@ -53,9 +53,11 @@ import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './rec
 import { afterQualityControl, assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced, type ReceiptLine } from './receiptLinkService.ts';
 import {
   assertNoReturnConflict,
+  assertReturnsAtPurchasePrice,
   assertReturnSource,
   assertCreditWithinSale,
   creditOfWarehouseReturn,
+  findPurchaseOfReturn,
   hasConfirmedReturns,
   resolveReturnSource,
 } from './returnLinkService.ts';
@@ -1268,6 +1270,9 @@ function recordInvoiceChequeTx(db: DatabaseSync, actor: LifecycleActor, inv: Inv
   });
 }
 
+/** Each kind of invoice has its own number series. */
+const INVOICE_PREFIX: Record<InvoiceType, string> = { sale: 'F', purchase: 'P', sale_return: 'SR', purchase_return: 'BR' };
+
 export interface CreateInvoiceTxParams {
   actor: LifecycleActor;
   type?: InvoiceType;
@@ -1291,9 +1296,9 @@ export interface CreateInvoiceTxParams {
   goodsReceiptId?: string;
   /** A person confirmed that these goods are not the ones on an uninvoiced receipt. */
   separateFromReceipts?: boolean;
-  /** Sale return: the sale the goods come back from. */
+  /** Return: the sale the goods come back from, or the purchase they came with. */
   originalInvoiceId?: string;
-  /** Sale return: a person confirmed that no invoice of these goods exists here. */
+  /** Return: a person confirmed that no invoice of these goods exists here. */
   withoutOriginalInvoice?: boolean;
   /** Sale return: the credit of an existing warehouse return; stock stays with that return. */
   customerReturnId?: string;
@@ -1317,8 +1322,8 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     const issueDateIso = String(params.issueDateIso || todayIsoDate());
     const dueDateIso = String(params.dueDateIso || issueDateIso);
 
-    const originalInvoiceId = type === 'sale_return' && params.originalInvoiceId ? String(params.originalInvoiceId) : undefined;
-    if (originalInvoiceId) assertReturnSource(db, actor.businessId, String(params.partyId), originalInvoiceId);
+    let originalInvoiceId = type.endsWith('_return') && params.originalInvoiceId ? String(params.originalInvoiceId) : undefined;
+    if (originalInvoiceId && type === 'sale_return') assertReturnSource(db, actor.businessId, String(params.partyId), originalInvoiceId);
 
     let linkedSalesOrder: SalesOrderInvoiceSource | undefined;
     if (params.salesOrderId) {
@@ -1378,8 +1383,13 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       );
     }
     const id = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const isPurchaseReturn = type === 'purchase_return' && cleanDocKind === 'invoice';
+    const returnedPurchase = isPurchaseReturn
+      ? findPurchaseOfReturn(db, actor.businessId, { partyId: party.id, lines, originalInvoiceId }, params.withoutOriginalInvoice)
+      : null;
+    if (isPurchaseReturn) originalInvoiceId = returnedPurchase?.id;
     const effectiveTaxBps =
-      typeof params.taxRateBps === 'number' ? params.taxRateBps : biz.settings.defaultTaxRateBps;
+      typeof params.taxRateBps === 'number' ? params.taxRateBps : returnedPurchase?.taxRateBps ?? biz.settings.defaultTaxRateBps;
 
     const computed = computeInvoiceTotals(
       {
@@ -1399,6 +1409,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       },
       id
     );
+    if (isPurchaseReturn) assertReturnsAtPurchasePrice(db, actor.businessId, returnedPurchase, computed);
 
     const defaultWh = getDefaultWarehouseId(db, actor.businessId);
     const targetWhId = params.warehouseId ? String(params.warehouseId) : defaultWh;
@@ -1425,11 +1436,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
           ? 'PF'
           : cleanDocKind === 'order'
             ? 'ORD'
-            : type === 'purchase'
-              ? 'P'
-              : type === 'sale_return'
-                ? 'SR'
-                : 'F';
+            : INVOICE_PREFIX[type];
     const number =
       finalConfirmNow || cleanDocKind !== 'invoice'
         ? allocateInvoiceNumber(db, actor.businessId, prefix, 1001)
@@ -1457,6 +1464,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       updatedAt: nowIso,
       salesOrderId: params.salesOrderId,
       ...(originalInvoiceId ? { originalInvoiceId } : {}),
+      ...(isPurchaseReturn && !originalInvoiceId ? { withoutOriginalInvoice: true as const } : {}),
       ...(params.goodsReceiptId ? { goodsReceiptId: params.goodsReceiptId, inventoryReceiptManaged: true } : {}),
       ...(type === 'sale_return' && params.customerReturnId
         ? { customerReturnId: params.customerReturnId, inventoryReturnManaged: true }
@@ -1639,6 +1647,16 @@ export function confirmDraftInvoiceTx(
     // The items may have been turned into services since the draft was made; then no receipt will ever come.
     if (inv.lines.every((line) => line.productKind === 'service')) delete inv.inventoryReceiptManaged;
     assertNoReceiptConflict(db, actor.businessId, inv, params.separateFromReceipts);
+    if (inv.type === 'purchase_return') {
+      const purchase = findPurchaseOfReturn(
+        db,
+        actor.businessId,
+        { ...inv, originalInvoiceId: params.originalInvoiceId ?? inv.originalInvoiceId },
+        params.withoutOriginalInvoice ?? inv.withoutOriginalInvoice
+      );
+      assertReturnsAtPurchasePrice(db, actor.businessId, purchase, inv);
+      if (purchase) inv.originalInvoiceId = purchase.id;
+    }
 
     if (inv.type === 'purchase' && inv.inventoryReceiptManaged && !assertMatchesOwnReceipt(db, actor.businessId, inv)) {
       const match = db
@@ -1714,7 +1732,7 @@ export function confirmDraftInvoiceTx(
     const nowIso = new Date().toISOString();
     // A draft gets a fresh number from the confirmed-document sequence: reusing the draft's numeric
     // suffix (DRAFT-105 -> F-105) could collide with directly confirmed numbers.
-    const prefix = inv.type === 'purchase' ? 'P' : inv.type === 'sale_return' ? 'SR' : 'F';
+    const prefix = INVOICE_PREFIX[inv.type];
     const confirmedNumber = inv.number.startsWith('DRAFT-')
       ? allocateInvoiceNumber(db, actor.businessId, prefix, 1001)
       : inv.number;
@@ -1821,7 +1839,7 @@ export function convertDocumentToInvoiceTx(
     assertPeriodNotLocked(today, biz.settings.lockedUntilIso);
 
     const invId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-    const prefix = sourceDoc.type === 'purchase' ? 'P' : sourceDoc.type === 'sale_return' ? 'SR' : 'F';
+    const prefix = INVOICE_PREFIX[sourceDoc.type];
     const number = allocateInvoiceNumber(db, actor.businessId, prefix, 1001);
 
     const computed = computeInvoiceTotals(
@@ -1981,8 +1999,8 @@ export function reverseConfirmedInvoiceTx(
       );
     }
 
-    if (inv.type === 'sale' && hasConfirmedReturns(db, actor.businessId, inv.id)) {
-      throw new HttpServiceError(409, 'برای این فروش برگشت ثبت شده است؛ ابتدا فاکتور برگشت آن را برگردانید.');
+    if ((inv.type === 'sale' || inv.type === 'purchase') && hasConfirmedReturns(db, actor.businessId, inv.id)) {
+      throw new HttpServiceError(409, 'برای این فاکتور برگشت ثبت شده است؛ ابتدا فاکتور برگشت آن را برگردانید.');
     }
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
     assertPeriodNotLocked(todayIsoDate(), biz.settings.lockedUntilIso);
@@ -2550,6 +2568,10 @@ export function resolveReviewItemTx(
       },
       invId
     );
+    const returnedPurchase = item.invoiceType === 'purchase_return'
+      ? findPurchaseOfReturn(db, actor.businessId, { partyId: party.id, lines: resolvedLines })
+      : null;
+    if (item.invoiceType === 'purchase_return') assertReturnsAtPurchasePrice(db, actor.businessId, returnedPurchase, computed);
     const targetWhId = getDefaultWarehouseId(db, actor.businessId);
     const customerGroupId = item.invoiceType === 'sale' ? loadCustomerGroup(db, actor.businessId, party.id) : undefined;
     assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, customerGroupId, action: 'create_draft' });
@@ -2577,6 +2599,7 @@ export function resolveReviewItemTx(
       updatedAt: nowIso,
       version: 1,
       ...(waitsForReceipt ? { inventoryReceiptManaged: true } : {}),
+      ...(returnedPurchase ? { originalInvoiceId: returnedPurchase.id } : {}),
       ...computed,
     };
 

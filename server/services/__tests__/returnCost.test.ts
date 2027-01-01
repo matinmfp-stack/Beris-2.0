@@ -76,9 +76,9 @@ describe.each(['fifo', 'weighted_avg'] as const)('returns keep the cost the good
   it('a purchase return takes the cost of the goods out of 1200 and the price difference to 5300', () => {
     const db = makeDb(method);
     post(db, 'purchase', 10, 100);
-    post(db, 'purchase', 10, 200);
+    const second = post(db, 'purchase', 10, 200);
     const before = [balance(db, '1200'), layerValue(db), cost(db)];
-    const ret = post(db, 'purchase_return', 10, 200);
+    const ret = post(db, 'purchase_return', 10, 200, { originalInvoiceId: second.id });
     const left = method === 'fifo' ? 2000 : 1500;
     expect([layerValue(db), balance(db, '1200'), cost(db)]).toEqual([left, left, left / 10]);
     expect(balance(db, '5300')).toBe(3000 - left - 2000);

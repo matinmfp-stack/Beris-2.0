@@ -136,3 +136,54 @@ describe('a return invoice for goods a warehouse return already took back', () =
     expect(onSubmitInvoice.mock.calls[3][0].separateFromReturns).toBeUndefined();
   });
 });
+
+describe('STK-17: a purchase return takes its price from the purchase', () => {
+  const supplier = { id: 's1', businessId: 'b', name: 'پخش', type: 'supplier', phone: '', creditLimitRial: 0, createdAt: '2026-01-01' } as Party;
+  const oil = { id: 'oil', businessId: 'b', sku: 'S', name: 'روغن', unit: 'عدد', unitPriceRial: 900_000, costPriceRial: 100_000, stockQty: 5, minStockThreshold: 0 } as Product;
+  const open = (onSubmitInvoice: ReturnType<typeof vi.fn>, onClose = vi.fn()) =>
+    render(
+      <QuickActionModal modalType="purchase_return" parties={[supplier]} products={[oil]} onClose={onClose} onSubmitInvoice={onSubmitInvoice as never}
+        onSubmitCheck={vi.fn()} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()} />
+    );
+  const post = () => act(async () => { fireEvent.click(screen.getByText('تأیید و ثبت قطعی')); });
+  const price = () => screen.getByLabelText('فی واحد (تومان)') as HTMLInputElement;
+
+  it('no price is guessed; the one on the purchase is shown before anything is posted', async () => {
+    const onClose = vi.fn();
+    const onSubmitInvoice = vi.fn()
+      .mockRejectedValueOnce(new ConflictHttpError('فی یکی نیست', {
+        returnOrigin: { id: 'p-1', number: 'P-1001' },
+        returnLines: [{ productId: 'oil', description: 'روغن', qty: 2, unit: 'عدد', unitPriceRial: 700_000, discountRial: 50_000 }],
+      }))
+      .mockResolvedValue(undefined);
+    open(onSubmitInvoice, onClose);
+    fireEvent.change(screen.getByDisplayValue('انتخاب کالا…'), { target: { value: 'oil' } });
+    fireEvent.change(screen.getByLabelText('تعداد (عدد)'), { target: { value: '2' } });
+    expect(price().value).toBe('');
+    await post();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(price().value).toBe('۷۰٬۰۰۰');
+    expect((await screen.findByRole('status')).textContent).toContain('P-1001');
+    await post();
+    expect(onSubmitInvoice.mock.calls[1][0]).toMatchObject({
+      originalInvoiceId: 'p-1', invoiceDiscountRial: 50_000, lines: [{ productId: 'oil', qty: 2, unitPriceRial: 700_000 }],
+    });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('without a purchase on record a person says so, and types the price', async () => {
+    const onSubmitInvoice = vi.fn()
+      .mockRejectedValueOnce(new ConflictHttpError('فاکتور خریدی پیدا نشد', { originalInvoiceCandidates: [] }))
+      .mockResolvedValue(undefined);
+    open(onSubmitInvoice);
+    fireEvent.change(screen.getByDisplayValue('انتخاب کالا…'), { target: { value: 'oil' } });
+    await post();
+    const none = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /فاکتور خرید ندارد/ })); });
+    await none();
+    expect(onSubmitInvoice).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toContain('فی واحد');
+    fireEvent.change(price(), { target: { value: '65000' } });
+    await none();
+    expect(onSubmitInvoice.mock.calls[1][0]).toMatchObject({ withoutOriginalInvoice: true, lines: [{ unitPriceRial: 650_000 }] });
+  });
+});

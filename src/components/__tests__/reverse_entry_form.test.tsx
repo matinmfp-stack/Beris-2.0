@@ -62,7 +62,7 @@ it('FIN-16: an expense is taken back from the list of expenses', async () => {
   const reverse = vi.fn(async () => {});
   const noop = () => {};
   render(
-    <InvoicesListView mode="purchases" workspace={workspace({ expenses: [expense, { ...expense, id: 'exp_2', title: 'قبض برق', status: 'reversed' }] })} searchQuery="" onCreateInvoice={noop} onCreateReturn={noop} onConfirmDraft={noop} onReverseInvoice={noop} onSelectInvoice={noop} onInspectTrace={noop} onReverseExpense={reverse} />
+    <InvoicesListView mode="purchases" workspace={workspace({ expenses: [expense, { ...expense, id: 'exp_2', title: 'قبض برق', status: 'reversed' }] })} searchQuery="" onCreateInvoice={noop} onCreateReturn={noop} onConfirmDraft={noop} onSelectInvoice={noop} onInspectTrace={noop} onReverseExpense={reverse} />
   );
   fireEvent.click(screen.getByRole('button', { name: /هزینه‌های عملیاتی/ }));
   expect(screen.getByText('برگردانده شد')).toBeTruthy();

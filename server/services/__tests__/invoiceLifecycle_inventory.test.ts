@@ -74,6 +74,8 @@ function invoice(db: DatabaseSync, type: 'sale' | 'purchase' | 'sale_return' | '
   return createInvoiceTx(db, {
     actor, type, partyId: type.startsWith('purchase') ? 'pty_sup' : 'pty_cust', issueDateIso: DAY, warehouseId,
     confirmNow: true,
+    // The stock of these tests was put in directly; no purchase invoice stands behind it.
+    withoutOriginalInvoice: true,
     lines: [{ productId, description: 'کالا', qty, unit: 'عدد', unitPriceRial }],
   }).invoice;
 }

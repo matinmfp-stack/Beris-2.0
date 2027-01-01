@@ -15,6 +15,7 @@ import type {
   CheckRecord,
   CheckStatus,
   ComputedInvoice,
+  InvoiceLineInput,
   InvoiceRecord,
   InvoiceType,
   Party,
@@ -730,7 +731,10 @@ export function QuickActionModal({
   /** The goods a person said are free; another free row asks again. */
   const [confirmedFree, setConfirmedFree] = useState('');
   const panelRef = useRef<HTMLDivElement>(null);
-  const [returnCandidates, setReturnCandidates] = useState<Array<{ id: string; number: string; issueDateIso: string }>>([]);
+  /** The invoices a return may belong to, when the server asks. An empty list: none is recorded. Null: it did not ask. */
+  const [returnCandidates, setReturnCandidates] = useState<Array<{ id: string; number: string; issueDateIso: string }> | null>(null);
+  /** The purchase whose prices stand in a purchase return. */
+  const [returnOrigin, setReturnOrigin] = useState<{ id: string; number: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const partiesRef = useRef(parties);
@@ -750,7 +754,8 @@ export function QuickActionModal({
     setZeroPriceQuestion(false);
     setConfirmedFree('');
     setReturnsSeparate(false);
-    setReturnCandidates([]);
+    setReturnCandidates(null);
+    setReturnOrigin(null);
     setBusy(false);
     setDueDays(30);
     setPaymentMode('credit');
@@ -929,9 +934,10 @@ export function QuickActionModal({
     setReceiptConflict(false);
     setReturnConflict(false);
     setZeroPriceQuestion(false);
-    setReturnCandidates([]);
     if (goToUnreadNumber(panelRef.current)) return;
-    const unfinished = lines.find((l) => l.qty === null || l.unitPriceRial === null);
+    // The price of a purchase return is on its purchase: left empty, the server answers with it.
+    const priceFromPurchase = modalType === 'purchase_return' && !answer.withoutOriginalInvoice;
+    const unfinished = lines.find((l) => l.qty === null || (l.unitPriceRial === null && !priceFromPurchase));
     if (unfinished) {
       setError(`${unfinished.qty === null ? 'تعداد' : 'فی واحد'} «${unfinished.description}» را بنویسید.`);
       return;
@@ -940,11 +946,11 @@ export function QuickActionModal({
       setError('مهلت تسویه را به روز بنویسید.');
       return;
     }
-    if (!invPreview) {
+    if (!invPreview && !(priceFromPurchase && lines.some((l) => l.unitPriceRial === null))) {
       setError('جمع این فاکتور حساب نشد؛ تعداد، فی و تخفیف را بازبینی کنید.');
       return;
     }
-    const free = lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.description}»`).join('، ');
+    const free = modalType === 'purchase_return' ? '' : lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.description}»`).join('، ');
     const zeroPriceConfirmed = Boolean(free) && (answer.zeroPriceConfirmed === true || confirmedFree === free);
     setConfirmedFree(zeroPriceConfirmed ? free : '');
     if (free && !zeroPriceConfirmed) {
@@ -962,6 +968,7 @@ export function QuickActionModal({
       setError(`شماره لات و تاریخ انقضای «${withoutLot.description}» را وارد کنید.`);
       return;
     }
+    setReturnCandidates(null);
     setBusy(true);
     try {
       const rialLines = lines.map((l) => ({
@@ -969,10 +976,10 @@ export function QuickActionModal({
         description: l.description,
         qty: l.qty,
         unit: l.unit,
-        unitPriceRial: l.unitPriceRial,
+        unitPriceRial: l.unitPriceRial ?? 0,
         ...(needsLot(l) ? { lotNumber: l.lotNumber?.trim(), expiryDateIso: l.expiryDateIso } : {}),
       }));
-      const totalRial = invPreview.grandTotalRial;
+      const totalRial = invPreview?.grandTotalRial ?? 0;
       const saved = await onSubmitInvoice({
         type: modalType,
         partyId,
@@ -980,7 +987,7 @@ export function QuickActionModal({
         dueDateIso: addDaysIso(today, paymentMode === 'credit' || paymentMode === 'check' ? dueDays ?? 0 : 0),
         lines: rialLines,
         ...(warehouseId ? { warehouseId } : {}),
-        invoiceDiscountRial: invPreview.invoiceDiscountRial,
+        invoiceDiscountRial: invPreview?.invoiceDiscountRial ?? discountRial ?? 0,
         paidCashRial: paymentMode === 'cash' ? totalRial : 0,
         paidBankRial: paymentMode === 'bank' ? totalRial : 0,
         paidCheckRial: paymentMode === 'check' ? totalRial : 0,
@@ -995,6 +1002,7 @@ export function QuickActionModal({
             }
           : {}),
         confirmNow: canPostInvoice,
+        ...(returnOrigin && !answer.withoutOriginalInvoice ? { originalInvoiceId: returnOrigin.id } : {}),
         ...answer,
         ...(zeroPriceConfirmed ? { zeroPriceConfirmed: true } : {}),
         ...(keepReturnsSeparate ? { separateFromReturns: true } : {}),
@@ -1007,7 +1015,15 @@ export function QuickActionModal({
       setZeroPriceQuestion(err instanceof ConflictHttpError && Array.isArray(err.payload?.zeroPriceLines));
       setReturnConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.uncreditedCustomerReturns));
       const candidates = err instanceof ConflictHttpError ? err.payload?.originalInvoiceCandidates : undefined;
-      setReturnCandidates(Array.isArray(candidates) ? candidates : []);
+      setReturnCandidates(Array.isArray(candidates) ? candidates : null);
+      const priced = err instanceof ConflictHttpError ? (err.payload?.returnLines as InvoiceLineInput[] | undefined) : undefined;
+      if (Array.isArray(priced)) {
+        // The prices of the purchase are put in the form for the person to see; nothing is posted until they press again.
+        setLines(priced.map((l) => ({ ...emptyQuickInvoiceLine(), productId: l.productId, description: l.description, qty: l.qty, unit: products.find((p) => p.id === l.productId)?.unit ?? l.unit, unitPriceRial: l.unitPriceRial })));
+        setDiscountRial(priced.reduce((sum, l) => sum + (l.discountRial ?? 0), 0) || null);
+        setReturnOrigin(err instanceof ConflictHttpError ? (err.payload?.returnOrigin as { id: string; number: string }) : null);
+        setError(null);
+      }
     } finally {
       setBusy(false);
     }
@@ -1068,7 +1084,10 @@ export function QuickActionModal({
                     <label className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
                     <select
                       value={partyId}
-                      onChange={(e) => setPartyId(e.target.value)}
+                      onChange={(e) => {
+                        setPartyId(e.target.value);
+                        setReturnOrigin(null);
+                      }}
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                     >
                       {parties.map((p) => (
@@ -1170,9 +1189,11 @@ export function QuickActionModal({
                                 description: pr.name,
                                 unit: pr.unit,
                                 // A product without a price leaves the field empty: a zero is only ever typed.
-                                unitPriceRial: (modalType === 'purchase' ? pr.costPriceRial : pr.unitPriceRial) || null,
+                                unitPriceRial:
+                                  modalType === 'purchase_return' ? null : (modalType === 'purchase' ? pr.costPriceRial : pr.unitPriceRial) || null,
                               };
                               setLines(next);
+                              setReturnOrigin(null);
                             }}
                             className="flex-1 px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
                           >
@@ -1229,6 +1250,7 @@ export function QuickActionModal({
                         />
                         <MoneyInput
                           label="فی واحد"
+                          placeholder={modalType === 'purchase_return' ? 'خالی: از فاکتور خرید' : undefined}
                           valueRial={l.unitPriceRial}
                           onChange={(unitPriceRial) => setLines(lines.map((x, i) => (i === idx ? { ...x, unitPriceRial } : x)))}
                           labelClassName="block text-[12px] text-[var(--text-secondary)]"
@@ -1327,6 +1349,11 @@ export function QuickActionModal({
 
                 {/* Beside the buttons that answer it, where a long invoice on a phone still shows it. */}
                 {errorBox}
+                {returnOrigin && !error && (
+                  <p role="status" className="p-3 rounded-xl bg-[var(--brand-primary-soft)] text-xs leading-relaxed">
+                    فی و تخفیف از فاکتور خرید {returnOrigin.number} گذاشته شد. جمع را ببینید؛ اگر درست است، دکمهٔ ثبت را دوباره بزنید.
+                  </p>
+                )}
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
@@ -1367,9 +1394,11 @@ export function QuickActionModal({
                     </button>
                   )}
                 </div>
-                {returnCandidates.length > 0 && (
+                {returnCandidates && (
                   <div className="space-y-2 text-xs">
-                    <span className="font-semibold">این کالا با کدام فاکتور فروخته شده بود؟</span>
+                    {returnCandidates.length > 0 && (
+                      <span className="font-semibold">این کالا با کدام فاکتور {modalType === 'purchase_return' ? 'خریده' : 'فروخته'} شده بود؟</span>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       <PagedItems items={returnCandidates} pageSize={6} pagerClassName="basis-full">{(c) => (
                         <button
@@ -1388,7 +1417,7 @@ export function QuickActionModal({
                         onClick={() => void submitInvoice({ withoutOriginalInvoice: true })}
                         className="min-h-[36px] px-3 rounded-full border border-[var(--border-hairline)] cursor-pointer disabled:opacity-60"
                       >
-                        هیچ‌کدام؛ با بهای فعلی ثبت شود
+                        {modalType === 'purchase_return' ? 'در بریس فاکتور خرید ندارد؛ با فی نوشته‌شده ثبت شود' : 'هیچ‌کدام؛ با بهای فعلی ثبت شود'}
                       </button>
                     </div>
                   </div>

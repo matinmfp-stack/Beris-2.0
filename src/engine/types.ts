@@ -403,10 +403,12 @@ export interface InvoiceRecord extends ComputedInvoice {
   cheque?: ChequeDetails;
   /** OCR purchase bill: GRN owns stock quantity and valuation layers. */
   inventoryReceiptManaged?: boolean;
-  /** The sale a sale return takes goods back from. */
+  /** The sale a sale return takes goods back from, or the purchase a purchase return sends back. */
   originalInvoiceId?: string;
   /** The part of the cost that already left stock with the deliveries of the order and waits in 1210. */
   deliveredCostRial?: number;
+  /** Purchase return: a person said that the purchase of these goods is not recorded here. */
+  withoutOriginalInvoice?: true;
   /** Cost of the goods a purchase return took out of stock; its price may differ. */
   stockCostRial?: number;
   /** The goods receipt this purchase invoice was made from. */
