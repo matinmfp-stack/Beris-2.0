@@ -69,6 +69,14 @@ describe('a refused save says so', () => {
     expect(box.value).toContain('۵ میلیون');
   });
 
+  it('SHL-02: a rule that is understood only in part, with nothing to apply', () => {
+    const save = vi.fn();
+    render(<PolicyManagerView policies={[policy]} onSavePolicy={save} />);
+    fireEvent.change(screen.getByPlaceholderText(/آقای رضایی/), { target: { value: 'سقف تایید علی احمدی را ۵ میلیون تومان کن' } });
+    expect(screen.getByRole('status').textContent).toContain('پیدا نشد');
+    expect(screen.queryByRole('button', { name: 'تأیید و اعمال سیاست' })).toBeNull();
+  });
+
   it('a supplier link', async () => {
     render(
       <ProductCatalogView
