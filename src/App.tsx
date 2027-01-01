@@ -3513,10 +3513,10 @@ export default function App() {
                     'ویرایش اطلاعات کالا',
                     existing.version
                   );
-                  showToast(i18n.t('اطلاعات کالا در کاتالوگ به‌روز شد ✓', 'Product catalog updated ✓'));
+                  showToast(i18n.t('تغییرات کالا ذخیره شد ✓', 'Product saved ✓'));
                 } else {
                   await apiMutate('/api/products', 'POST', payload, 'تعریف کالای جدید');
-                  showToast(i18n.t('کالای جدید به کاتالوگ و انبار اضافه شد ✓', 'New product added ✓'));
+                  showToast(i18n.t('کالا ثبت شد ✓', 'Product added ✓'));
                 }
               }}
             />

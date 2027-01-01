@@ -45,19 +45,21 @@ describe('DSN-10, DSN-11: numbers of the quick forms', () => {
 });
 
 describe('numbers of the product form', () => {
-  it('keeps a refused number on its tab instead of losing it', async () => {
+  it('keeps a refused number on the sheet instead of losing it', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<ProductFormModal open allProducts={[]} onClose={() => {}} onSave={onSave} />);
-    fireEvent.change(screen.getByLabelText(/نام کامل کالا/), { target: { value: 'پنیر' } });
-    fireEvent.click(screen.getByRole('button', { name: /قیمت و نقطه/ }));
+    fireEvent.change(screen.getByLabelText(/نام کالا/), { target: { value: 'پنیر' } });
+    const more = screen.getByRole('button', { name: /^بیشتر/ });
+    fireEvent.click(more);
     const minimum = screen.getByLabelText('حداقل هشدار') as HTMLInputElement;
     type(minimum, '2.5');
-    fireEvent.click(screen.getByRole('button', { name: /اطلاعات پایه/ }));
+    // Folding the rest away would take the unread number with it.
+    fireEvent.click(more);
     expect((screen.getByLabelText('حداقل هشدار') as HTMLInputElement).value).toBe('2.5');
     fireEvent.submit(minimum.form!);
     expect(onSave).not.toHaveBeenCalled();
     type(minimum, '۳');
-    type(screen.getByLabelText('قیمت فروش استاندارد (تومان)') as HTMLInputElement, '۱۲٬۰۰۰');
+    type(screen.getByLabelText('قیمت فروش (تومان)') as HTMLInputElement, '۱۲٬۰۰۰');
     fireEvent.submit(minimum.form!);
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(onSave.mock.calls[0][0]).toMatchObject({ minStockThreshold: 3, unitPriceRial: 120_000 });

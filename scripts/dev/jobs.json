@@ -3,7 +3,9 @@
   "jobs": [
     { "id": "sale-invoice", "role": "seller", "what": "An invoice of eight goods for one of their own customers", "before": { "at": "8452b49", "clicks": 36, "keys": 61, "fields": 17, "seconds": 87 }, "after": { "at": "stage 2, the invoice screen", "clicks": 11, "keys": 58, "fields": 10, "seconds": 44 } },
     { "id": "purchase-invoice", "role": "buyer", "what": "A supplier's invoice of twelve goods, two of them new", "before": null, "after": null },
-    { "id": "new-product", "role": "owner", "what": "One new product that can be sold at once", "before": null, "after": null },
+    { "id": "new-product", "role": "owner", "what": "One new product that can be sold at once",
+      "before": { "at": "93370c9", "clicks": 4, "fields": 5, "note": "Counted on the form, not timed: open, the units tab, the prices tab, save; the unit is typed. Ten goods in a row: 40 clicks, the category typed ten times." },
+      "after": { "at": "stage 3, the short sheet", "clicks": 3, "fields": 4, "note": "Open, one click on the unit, save; nothing is on a tab. Ten goods in a row with Ctrl+Enter: the sheet is opened once, the unit and the category are kept." } },
     { "id": "products-in-bulk", "role": "owner", "what": "Five hundred goods from a price list", "before": null, "after": null },
     { "id": "new-customer", "role": "seller", "what": "A new customer, from inside an invoice", "before": null, "after": null },
     { "id": "find-stock", "role": "keeper", "what": "How many of one product are free, and where", "before": null, "after": null },
