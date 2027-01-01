@@ -742,6 +742,20 @@ export function menuOffersItem(
   return Boolean(item && canAccessNavItem(item, role, permissions, enabledModules));
 }
 
+const BUSINESS_PAGES = ['sales', 'purchases', 'inventory', 'parties', 'checks', 'receivables', 'accountant', 'hr_assets'] as const;
+export type BusinessPage = (typeof BUSINESS_PAGES)[number];
+
+/** The business pages the menu offers this person, and the one that opens when none is named (SHL-08). */
+export function businessPagesFor(
+  role: RoleId,
+  authContext: EffectivePermissionContext | null | undefined,
+  enabledModules: readonly ShellFeature[] = []
+): { offered: BusinessPage[]; start: BusinessPage } {
+  const offered = BUSINESS_PAGES.filter((page) => menuOffersItem(`biz_${page}`, role, authContext, enabledModules));
+  const start = role === 'warehouse' && offered.includes('inventory') ? 'inventory' : (offered[0] ?? 'sales');
+  return { offered, start };
+}
+
 export function getVisibleNavigationItems(
   role: RoleId,
   enabledModules: readonly ShellFeature[] = []

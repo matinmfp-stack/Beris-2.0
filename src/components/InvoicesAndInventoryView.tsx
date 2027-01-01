@@ -35,8 +35,9 @@ interface InvoicesViewProps {
   mode: 'sales' | 'purchases';
   workspace: WorkspaceSnapshot;
   searchQuery: string;
-  onCreateInvoice: () => void;
-  onCreateReturn: () => void;
+  /** Each is left out for a person who may not record it. */
+  onCreateInvoice?: () => void;
+  onCreateReturn?: () => void;
   onCreateExpense?: () => void;
   onConfirmDraft: (id: string) => void;
   /** Sends a returned or rejected draft for approval again. */
@@ -128,6 +129,7 @@ export function InvoicesListView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onCreateReturn && (
           <button
             type="button"
             onClick={onCreateReturn}
@@ -136,6 +138,7 @@ export function InvoicesListView({
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{mode === 'sales' ? 'ثبت برگشت از فروش' : 'ثبت برگشت از خرید'}</span>
           </button>
+          )}
 
           {mode === 'purchases' && onCreateExpense && (
             <button
@@ -148,6 +151,7 @@ export function InvoicesListView({
             </button>
           )}
 
+          {onCreateInvoice && (
           <button
             type="button"
             onClick={onCreateInvoice}
@@ -156,6 +160,7 @@ export function InvoicesListView({
             <Plus className="w-4 h-4" />
             <span>{mode === 'sales' ? 'فاکتور فروش جدید' : 'فاکتور خرید جدید'}</span>
           </button>
+          )}
         </div>
       </div>
 

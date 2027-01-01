@@ -63,8 +63,10 @@ import {
   type RoleId,
   type UserPolicy,
 } from './engine/policies.ts';
+import { invoicePreparePermissions, type GranularPermission } from './engine/authorization.ts';
 import type {
   EnabledModule,
+  InvoiceType,
   Party,
   PartyMergePreview,
   Product,
@@ -104,7 +106,7 @@ import { QuestionDialog } from './components/os/QuestionDialog.tsx';
 import { postWithCreditQuestion, SaleCreditContext, type SaleCreditSource } from './components/os/SaleCreditLine.tsx';
 import { saleCredit } from './engine/saleCredit.ts';
 import { loadDarkMode, saveDarkMode } from './lib/darkMode.ts';
-import { menuOffersItem } from './navigation/navigationRegistry.ts';
+import { businessPagesFor, menuOffersItem } from './navigation/navigationRegistry.ts';
 import type {
   ImportBatchHistoryItem,
   ImportCommitResult,
@@ -1794,6 +1796,12 @@ export default function App() {
   );
   // Same team-shape lens as the menu: one person has nobody to hand work to. Display only.
   const isSolo = resolveTeamShape(workspace.users.length) === 'solo';
+  const businessPages = businessPagesFor(effectiveRoleId, workspace.authContext, shellFeatures);
+  // The server decides; this keeps people from filling in a form that it will refuse.
+  const holdsAny = (permissions: readonly GranularPermission[]) =>
+    !workspace.authContext || permissions.some((p) => workspace.authContext!.permissions.includes(p));
+  const formFor = (type: InvoiceType) => (holdsAny(invoicePreparePermissions(type)) ? () => setQuickModal(type) : undefined);
+  const mayRecordExpense = holdsAny(['finance.expense.manage']);
   const hrOrAssetsEnabled =
     enabledModules.includes('hr_payroll') ||
     enabledModules.includes('fixed_assets') ||
@@ -1855,7 +1863,8 @@ export default function App() {
             : 'inbox';
       navigateTo('business', target === 'ocr' ? 'review' : target);
     } else if (pillar === 'business_space') {
-      const target = subTarget ?? (section === 'finance' ? financeSubTab : workflowTab);
+      const here = section === 'finance' ? financeSubTab : section === 'business' ? workflowTab : undefined;
+      const target = subTarget ?? businessPages.offered.find((page) => page === here) ?? businessPages.start;
       if (
         target === 'checks' ||
         target === 'receivables' ||
@@ -2614,10 +2623,8 @@ export default function App() {
                           { id: 'checks', label: i18n.t('چک‌ها', 'Checks'), icon: CreditCard, targetSection: 'finance' as const },
                           { id: 'receivables', label: i18n.t('دریافتنی و تسویه', 'Receivables'), icon: Users, targetSection: 'finance' as const },
                           { id: 'accountant', label: i18n.t('دفتر کل', 'Ledger'), icon: BookOpen, targetSection: 'finance' as const },
-                          ...(hrOrAssetsEnabled
-                            ? [{ id: 'hr_assets', label: i18n.t('پرسنل و دارایی‌ها', 'HR & Assets'), icon: Building2, targetSection: 'finance' as const }]
-                            : []),
-                        ].map((tab) => {
+                          { id: 'hr_assets', label: i18n.t('پرسنل و دارایی‌ها', 'HR & Assets'), icon: Building2, targetSection: 'finance' as const },
+                        ].filter((tab) => businessPages.offered.some((page) => page === tab.id)).map((tab) => {
                           const Icon = tab.icon;
                           const active =
                             tab.targetSection === 'business'
@@ -2668,9 +2675,9 @@ export default function App() {
                           mode={workflowTab}
                           workspace={workspace}
                           searchQuery={deferredSearchQuery}
-                          onCreateInvoice={() => setQuickModal(workflowTab === 'sales' ? 'sale' : 'purchase')}
-                          onCreateReturn={() => setQuickModal(workflowTab === 'sales' ? 'sale_return' : 'purchase_return')}
-                          onCreateExpense={() => setQuickModal('expense')}
+                          onCreateInvoice={formFor(workflowTab === 'sales' ? 'sale' : 'purchase')}
+                          onCreateReturn={formFor(workflowTab === 'sales' ? 'sale_return' : 'purchase_return')}
+                          onCreateExpense={mayRecordExpense ? () => setQuickModal('expense') : undefined}
                           onConfirmDraft={handleConfirmDraft}
                           onSendAgain={handleSendAgain}
                           onConvertToInvoice={handleConvertToInvoice}

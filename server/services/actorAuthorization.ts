@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   evaluateGranularPermission,
   invoiceConfirmPermissions,
+  invoicePreparePermissions,
   type EffectivePermissionContext,
   type GranularPermission,
   type ScopeCheckTarget,
@@ -246,18 +247,10 @@ export function assertCanPrepareInvoice(
   type: InvoiceType,
   docKind: DocKind = 'invoice'
 ): EffectivePermissionContext {
-  const own: GranularPermission =
-    type === 'purchase' || type === 'purchase_return'
-      ? 'procurement.purchase_order.create'
-      : type === 'sale_return'
-        ? 'sales.return.create'
-        : docKind === 'quote'
-          ? 'sales.quote.create'
-          : 'sales.invoice.create';
   return assertActorPermission(
     db,
     actor,
-    [own, 'finance.journal.create'],
+    invoicePreparePermissions(type, docKind),
     {},
     type === 'purchase' || type === 'purchase_return'
       ? 'نقش شما مجوز ثبت اسناد خرید را ندارد.'
