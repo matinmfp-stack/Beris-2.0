@@ -93,6 +93,11 @@ export function createBankAccountTx(
   assertTreasuryAccess(db, actor, 'finance.bank_reconciliation.manage');
   const label = String(params.label ?? '').trim();
   if (label.length < 2) throw new HttpServiceError(400, 'عنوان حساب بانکی/صندوق الزامی است.');
+  // Left out means zero. Anything else that is not a whole amount is a mistake, and a mistake is not zero.
+  const openingBalanceRial: unknown = params.openingBalanceRial ?? 0;
+  if (typeof openingBalanceRial !== 'number' || !Number.isSafeInteger(openingBalanceRial) || openingBalanceRial < 0) {
+    throw new HttpServiceError(400, 'مانده اول‌دوره را با عدد صحیح وارد کنید؛ اعشار و عدد منفی پذیرفته نیست.');
+  }
 
   return runInTransaction(db, () => {
     const id = genId('bnk');
@@ -101,7 +106,6 @@ export function createBankAccountTx(
       params.accountType === 'cash' || params.accountType === 'petty_cash'
         ? params.accountType
         : 'bank';
-    const openingBalanceRial = Math.max(0, Math.trunc(Number(params.openingBalanceRial) || 0));
 
     db.prepare(
       `INSERT INTO bank_accounts (
@@ -526,6 +530,28 @@ export function runMultiSignalReconciliationTx(
   });
 }
 
+/** Frees one matched bank line and records who did it and which payment it was tied to. */
+function unmatchStatementTx(db: DatabaseSync, actor: LifecycleActor, statementId: string, paymentId: string | null, summary: string): void {
+  db.prepare(
+    `UPDATE bank_statements
+     SET status = 'unmatched', matched_payment_id = NULL, match_score = 0,
+         match_explanation_json = '[]', reconciled_by_user_id = NULL, reconciled_at_iso = NULL
+     WHERE id = ? AND business_id = ?`
+  ).run(statementId, actor.businessId);
+
+  insertAuditLogRow(db, {
+    businessId: actor.businessId,
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'لغو تطبیق صورت‌حساب بانکی',
+    targetType: 'bank_statement',
+    targetId: statementId,
+    summary,
+    beforeJson: JSON.stringify({ status: 'matched', matchedPaymentId: paymentId }),
+  });
+}
+
 export function reverseStatementMatchTx(
   db: DatabaseSync,
   actor: LifecycleActor,
@@ -534,29 +560,23 @@ export function reverseStatementMatchTx(
   assertTreasuryAccess(db, actor, 'finance.bank_reconciliation.manage');
   return runInTransaction(db, () => {
     const row = db
-      .prepare('SELECT id, status FROM bank_statements WHERE id = ? AND business_id = ?')
-      .get(statementId, actor.businessId) as { id: string; status: string } | undefined;
+      .prepare('SELECT id, status, matched_payment_id FROM bank_statements WHERE id = ? AND business_id = ?')
+      .get(statementId, actor.businessId) as { id: string; status: string; matched_payment_id: string | null } | undefined;
     if (!row) throw new HttpServiceError(404, 'ردیف صورت‌حساب یافت نشد.');
     if (row.status !== 'matched') throw new HttpServiceError(400, 'این ردیف در وضعیت تطبیق‌شده نیست.');
 
-    db.prepare(
-      `UPDATE bank_statements
-       SET status = 'unmatched', matched_payment_id = NULL, match_score = 0,
-           match_explanation_json = '[]', reconciled_by_user_id = NULL, reconciled_at_iso = NULL
-       WHERE id = ? AND business_id = ?`
-    ).run(row.id, actor.businessId);
-
-    insertAuditLogRow(db, {
-      businessId: actor.businessId,
-      userId: actor.userId,
-      userName: actor.name,
-      userRole: actor.role,
-      action: 'لغو تطبیق صورت‌حساب بانکی',
-      targetType: 'bank_statement',
-      targetId: row.id,
-      summary: 'تطبیق بانکی با ثبت سابقه به حالت تطبیق‌نشده برگشت',
-    });
+    unmatchStatementTx(db, actor, row.id, row.matched_payment_id, 'تطبیق بانکی با ثبت سابقه به حالت تطبیق‌نشده برگشت');
 
     return { ok: true, id: row.id, status: 'unmatched' };
   });
+}
+
+/** A payment that is taken back no longer explains the money on the bank statement. The caller owns the transaction. */
+export function releasePaymentStatementsTx(db: DatabaseSync, actor: LifecycleActor, paymentId: string): void {
+  const rows = db
+    .prepare("SELECT id FROM bank_statements WHERE business_id = ? AND matched_payment_id = ? AND status = 'matched'")
+    .all(actor.businessId, paymentId) as Array<{ id: string }>;
+  for (const { id } of rows) {
+    unmatchStatementTx(db, actor, id, paymentId, 'سند تسویهٔ این ردیف برگردانده شد؛ ردیف بانکی دوباره آمادهٔ تطبیق است');
+  }
 }

@@ -4,19 +4,14 @@ import { exitFast, materialise, projectMomentum, rubberband, spring } from '../.
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  BookOpen,
-  Camera,
-  CheckCircle2,
   Package,
-  ShieldCheck,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { jalaliDateLabel } from '../../engine/jalali.ts';
 import { formatToman } from '../../engine/money.ts';
-import { toPersianDigits } from '../../engine/persian.ts';
 import type { SourceTrace } from '../../engine/types.ts';
 import { useI18n } from '../../i18n/index.tsx';
+import { DocumentStages } from './DocumentStages.tsx';
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -55,7 +50,12 @@ export function trapTabKey(
 export function useFocusTrap(containerRef: { current: HTMLElement | null }, active: boolean) {
   useEffect(() => {
     if (!active) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => trapTabKey(event, containerRef.current);
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      // A question standing over this surface keeps the keyboard for itself.
+      const nearest = document.activeElement?.closest('[aria-modal="true"]');
+      if (nearest && nearest !== containerRef.current) return;
+      trapTabKey(event, containerRef.current);
+    };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [active, containerRef]);
@@ -293,7 +293,7 @@ export function GlassSheet({
 
             </div>
 
-            <div className="scroll-edge-fade flex-1 overflow-y-auto px-5 py-4 space-y-4">{children}</div>
+            <div className={`scroll-edge-fade flex-1 overflow-y-auto px-5 pt-4 space-y-4 ${footer ? 'pb-4' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}>{children}</div>
 
             {footer && (
               <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 pb-safe">
@@ -309,7 +309,8 @@ export function GlassSheet({
 
 export interface DecisionTwinSummary {
   liquidDeltaRial: number;
-  projectedLiquidAfterRial: number;
+  /** Null when this person does not see the books. */
+  projectedLiquidAfterRial: number | null;
   inventoryDeltaLabelFa?: string;
   warningFa?: string;
   directionLabelFa: string;
@@ -330,40 +331,41 @@ export function InlineDecisionTwin({ summary }: { summary: DecisionTwinSummary }
         <span className="text-[var(--text-secondary)]">{summary.directionLabelFa}</span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs tabular-nums">
+      <div className="grid grid-cols-1 gap-2 text-xs tabular-nums">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--text-secondary)] flex items-center gap-1">
-            {isPositive ? (
-              <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
-            ) : (
-              <ArrowUpRight className="w-3.5 h-3.5 text-[var(--status-danger)] shrink-0" />
-            )}
+            {summary.liquidDeltaRial !== 0 &&
+              (isPositive ? (
+                <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
+              ) : (
+                <ArrowUpRight className="w-3.5 h-3.5 text-[var(--status-danger)] shrink-0" />
+              ))}
             <span>تغییر نقدینگی</span>
           </span>
-          <span
-            className={`font-bold ${
-              isPositive ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'
-            }`}
-          >
-            {isPositive ? '+' : ''}
-            {formatToman(summary.liquidDeltaRial)}
-          </span>
+          {summary.liquidDeltaRial === 0 ? (
+            <span className="font-semibold text-end">نسیه یا چک؛ فعلاً پولی جابه‌جا نمی‌شود</span>
+          ) : (
+            <span className={`font-bold ${isPositive ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'}`}>
+              {isPositive ? '+' : ''}
+              {formatToman(summary.liquidDeltaRial)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--text-secondary)]">نقدینگی پس از ثبت</span>
-          <span className="font-bold text-[var(--text-primary)]">
-            {formatToman(summary.projectedLiquidAfterRial)}
+          <span className="font-bold text-[var(--text-primary)] text-end">
+            {summary.projectedLiquidAfterRial === null ? 'برای نقش شما نمایش داده نمی‌شود' : formatToman(summary.projectedLiquidAfterRial)}
           </span>
         </div>
 
         {summary.inventoryDeltaLabelFa && (
-          <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
             <span className="text-[var(--text-secondary)] flex items-center gap-1">
               <Package className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
               <span>اثر روی موجودی انبار</span>
             </span>
-            <span className="font-semibold text-[var(--text-primary)]">{summary.inventoryDeltaLabelFa}</span>
+            <span className="font-semibold text-[var(--text-primary)] text-end">{summary.inventoryDeltaLabelFa}</span>
           </div>
         )}
       </div>
@@ -378,8 +380,8 @@ export function InlineDecisionTwin({ summary }: { summary: DecisionTwinSummary }
 }
 
 /**
- * One-Tap SourceTrace Vertical Timeline Sheet.
- * Visualizes the full auditable chain: OCR/Source -> Human Review -> Manager Approval -> Ledger Entry.
+ * Where a figure comes from. A figure that belongs to one document also shows what has happened to that
+ * document; a computed total has no approval of its own, so it shows its formula and papers only.
  */
 export function SourceTraceTimelineSheet({
   trace,
@@ -388,88 +390,21 @@ export function SourceTraceTimelineSheet({
   trace: SourceTrace | null;
   onClose: () => void;
 }) {
-  const steps = trace
-    ? [
-        {
-          id: 'capture',
-          icon: Camera,
-          title: 'ثبت یا استخراج منشأ',
-          desc: trace.formula,
-          meta: trace.lineRef ? `مرجع: ${trace.lineRef}` : trace.documentIds[0] ? `شناسه: ${trace.documentIds[0]}` : 'ثبت سیستمی',
-          done: true,
-        },
-        {
-          id: 'review',
-          icon: UserCheck,
-          title: 'بازبینی و کنترل انسانی',
-          desc: trace.actorName
-            ? `بررسی و تطبیق توسط ${trace.actorName}`
-            : 'در مسیر بررسی انسانی (هیچ خروجی AI بدون بازبینی ثبت نمی‌شود)',
-          meta: trace.timestampIso ? jalaliDateLabel(trace.timestampIso.slice(0, 10)) : 'ثبت در گزارش ممیزی',
-          done: Boolean(trace.actorName || trace.details.length > 0),
-        },
-        {
-          id: 'approval',
-          icon: ShieldCheck,
-          title: 'تأیید مدیر و کنترل سیاست دسترسی',
-          desc: 'تطبیق با نقش کاربری، ساعت شیفت تهران و سقف ریالی مجاز',
-          meta: trace.documentIds.length > 0 ? `${toPersianDigits(trace.documentIds.length)} سند پشتیبان` : 'آماده ممیزی',
-          done: trace.documentIds.length > 0,
-        },
-        {
-          id: 'posted',
-          icon: BookOpen,
-          title: 'ثبت قطعی در دفتر کل و ردپای حسابرسی',
-          desc:
-            trace.details.length > 0
-              ? trace.details.slice(0, 2).join(' · ')
-              : 'سند حسابداری دوطرفه و لاگ ممیزی بدون امکان ویرایش پنهانی',
-          meta: 'تراز قطعی ریالی',
-          done: true,
-        },
-      ]
-    : [];
-
   return (
-    <GlassSheet
-      open={Boolean(trace)}
-      title="زنجیره اثبات منشأ و حسابرسی"
-      subtitle={trace?.label}
-      onClose={onClose}
-    >
+    <GlassSheet open={Boolean(trace)} title="منبع این عدد" subtitle={trace?.label} onClose={onClose}>
       {trace && (
         <div className="space-y-5">
-          <div className="space-y-0">
-            {steps.map((step, index) => {
-              const Icon = step.icon;
-              const isLast = index === steps.length - 1;
-              return (
-                <div key={step.id} className="flex items-stretch gap-3.5">
-                  <div className="flex flex-col items-center shrink-0">
-                    <div
-                      className={`w-9 h-9 rounded-full flex items-center justify-center border ${
-                        step.done
-                          ? 'bg-[var(--brand-primary-soft)] border-[var(--brand-primary)]/30 text-[var(--brand-primary)]'
-                          : 'bg-[var(--bg-surface-muted)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    {!isLast && <div className="w-px flex-1 bg-[var(--border-hairline)] my-1 min-h-[26px]" />}
-                  </div>
+          <p className="text-sm text-[var(--text-primary)] leading-relaxed">{trace.formula}</p>
 
-                  <div className={`min-w-0 flex-1 ${isLast ? '' : 'pb-5'}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[var(--text-primary)]">{step.title}</span>
-                      {step.done && <CheckCircle2 className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />}
-                    </div>
-                    <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">{step.desc}</p>
-                    <div className="text-[12px] text-[var(--text-secondary)]/85 mt-1 tabular-nums">{step.meta}</div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          {trace.stages && <DocumentStages stages={trace.stages} />}
+
+          {(trace.actorName || trace.timestampIso || trace.lineRef) && !trace.stages && (
+            <div className="text-xs text-[var(--text-secondary)] space-y-1 tabular-nums">
+              {trace.actorName && <div>ثبت‌کننده: {trace.actorName}</div>}
+              {trace.timestampIso && <div>زمان ثبت: {jalaliDateLabel(trace.timestampIso.slice(0, 10))}</div>}
+              {trace.lineRef && <div>مرجع: {trace.lineRef}</div>}
+            </div>
+          )}
 
           {trace.details.length > 0 && (
             <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
@@ -482,7 +417,7 @@ export function SourceTraceTimelineSheet({
             </div>
           )}
 
-          {trace.documentIds.length > 0 && (
+          {trace.documentIds.length > 0 && !trace.stages && (
             <div className="text-xs text-[var(--text-secondary)] tabular-nums">
               شناسه‌های سند: {trace.documentIds.join(' · ')}
             </div>

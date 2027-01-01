@@ -40,6 +40,18 @@ const workspace = {
     dueDateIso: '2026-12-22',
     lines: [{ productId: 'prd_glove', description: 'دستکش نیتریل', qty: 10, unit: 'بسته', unitPriceRial: 100_000 }],
     grandTotalRial: 1_000_000,
+  }, {
+    id: 'inv_posted',
+    businessId: 'biz_1',
+    number: 'P-1001',
+    type: 'purchase',
+    status: 'confirmed',
+    partyId: 'supplier_1',
+    partyName: 'تأمین تجهیزات پارس',
+    issueDateIso: '2026-12-22',
+    dueDateIso: '2026-12-22',
+    lines: [],
+    grandTotalRial: 1_000_000,
   }],
 } as unknown as WorkspaceSnapshot;
 
@@ -120,6 +132,22 @@ afterEach(() => {
 });
 
 describe('procurement goods receipt UI', () => {
+  it('STK-08: damaged units are listed as owed by the supplier, and can still be received', async () => {
+    renderProcurement(vi.fn(async () => mockResponse({
+      ...procurement,
+      orders: [{ ...procurement.orders[0], status: 'partially_received' }],
+      grns: [{
+        id: 'grn_1', number: 'GRN-1001', poId: 'po_1', supplierName: 'تأمین تجهیزات پارس', status: 'posted', totalReceivedValueRial: 600_000, receivedDateIso: '2026-12-22',
+        lines: [{ productId: 'prd_glove', productName: 'دستکش نیتریل', orderedQty: 10, acceptedQty: 6, quarantinedQty: 0, damagedQty: 4, unitCostRial: 100_000 }],
+      }],
+      supplierClaims: [{ receiptId: 'grn_1', receiptNumber: 'GRN-1001', supplierName: 'تأمین تجهیزات پارس', productId: 'prd_glove', productName: 'دستکش نیتریل', qty: 4, valueRial: 400_000 }],
+    })));
+    expect((await screen.findByText('طلب از تأمین‌کننده:')).parentElement?.textContent).toContain('۴ بسته «دستکش نیتریل» آسیب‌دیده');
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت رسید' }));
+    await screen.findByRole('dialog');
+    expect((screen.getByLabelText('سالم') as HTMLInputElement).value).toBe('۴');
+  });
+
   it('opens the PO receipt sheet, edits accepted and quarantined quantities, then posts the exact scoped payload', async () => {
     let submittedBody: Record<string, unknown> | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -155,7 +183,6 @@ describe('procurement goods receipt UI', () => {
         acceptedQty: 2,
         quarantinedQty: 1,
         damagedQty: 0,
-        unitCostRial: 100_000,
       }],
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -188,6 +215,55 @@ describe('procurement goods receipt UI', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('مقدار دریافتی از مانده سفارش بیشتر است');
     expect(screen.getByRole('dialog', { name: 'ثبت رسید کالا برای PO-1001' })).toBeTruthy();
+  });
+
+  it('STK-09: a refused release is brought into view, and the typed lot goes to the server', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/inspections/qc_1/resolve')) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return bodies.length === 1 ? mockResponse({ error: 'شماره لات را وارد کنید.' }, false, 400) : mockResponse({ ok: true });
+      }
+      return mockResponse({
+        ...procurement,
+        inspections: [{ id: 'qc_1', productName: 'شربت', quarantinedQty: 3, status: 'pending', needsLot: true }],
+      });
+    });
+    renderProcurement(fetchMock);
+    fireEvent.click(await screen.findByRole('button', { name: 'آزادسازی سالم' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('شماره لات را وارد کنید.');
+    expect(scrolled.mock.instances[0]).toBe(screen.getByRole('alert'));
+    fireEvent.change(screen.getByLabelText('شماره لات'), { target: { value: 'L-7' } });
+    fireEvent.change(screen.getByLabelText('تاریخ انقضا'), { target: { value: '2029-05-01' } });
+    fireEvent.click(screen.getByRole('button', { name: 'آزادسازی سالم' }));
+    await waitFor(() => expect(bodies[1]).toMatchObject({ acceptedQty: 3, lotNumber: 'L-7', expiryDateIso: '2029-05-01' }));
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
+  it('ACC-06: asks whether it is another purchase when an invoice already put the goods in stock', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/enterprise/procurement/grns' && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)));
+        return bodies.length === 1
+          ? mockResponse({ error: 'فاکتور خرید F-1 این کالاها را وارد انبار کرده است.', stockedInvoices: [{ id: 'i1', number: 'F-1' }] }, false, 409)
+          : mockResponse({ id: 'grn_1', number: 'GRN-1001', status: 'posted' });
+      }
+      return mockResponse(procurement);
+    });
+    renderProcurement(fetchMock);
+    await screen.findByText('PO-1001');
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت رسید' }));
+    expect(screen.queryByRole('button', { name: 'خرید جداگانه است؛ رسید ثبت شود' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'ثبت نهایی رسید کالا' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'خرید جداگانه است؛ رسید ثبت شود' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[0].separateFromInvoices).toBeUndefined();
+    expect(bodies[1].separateFromInvoices).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('queues a GRN offline with a stable idempotency key and refreshes procurement when the queue drains', async () => {
@@ -257,7 +333,6 @@ describe('procurement goods receipt UI', () => {
           acceptedQty: 3,
           quarantinedQty: 1,
           damagedQty: 0,
-          unitCostRial: 100_000,
         }],
       },
     });
@@ -367,6 +442,8 @@ describe('procurement goods receipt UI', () => {
     await screen.findByText('PO-1001');
     fireEvent.change(screen.getByLabelText('سفارش خرید برای تطبیق'), { target: { value: 'po_1' } });
     fireEvent.change(screen.getByLabelText('رسید کالا برای تطبیق'), { target: { value: 'grn_1' } });
+    // A posted invoice has its goods already; only drafts are offered.
+    expect([...(screen.getByLabelText('فاکتور تأمین‌کننده برای تطبیق') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'inv_supplier_1']);
     fireEvent.change(screen.getByLabelText('فاکتور تأمین‌کننده برای تطبیق'), { target: { value: 'inv_supplier_1' } });
     fireEvent.click(screen.getByRole('button', { name: 'اجرای تطبیق سه‌طرفه' }));
 

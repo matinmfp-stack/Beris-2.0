@@ -1,10 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { generateJournalForCheckStatusChange, validateSayadId } from '../../src/engine/accounting.ts';
 import { formatToman } from '../../src/engine/money.ts';
-import type { CheckRecord, CheckStatus, ChequeDetails, JournalEntry } from '../../src/engine/types.ts';
+import type { CheckRecord, CheckStatus, ChequeDetails, JournalEntry, JournalLine } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { partySplitLines, splitPartyMoney, type PartyAccount, type PartySplit } from './partyAccounts.ts';
 import { runInTransaction } from './transaction.ts';
 
 export function insertCheckJournalRow(db: DatabaseSync, journal: JournalEntry): void {
@@ -24,6 +26,141 @@ export function insertCheckJournalRow(db: DatabaseSync, journal: JournalEntry): 
   );
 }
 
+interface ChequeEntryRow {
+  id: string;
+  date_iso: string;
+  description: string;
+  lines_json: string;
+  created_by: string;
+  created_at: string;
+}
+
+/** The entry of the step a cheque is in now: the last one of this cheque that was not taken back. */
+export function lastLiveChequeEntry(db: DatabaseSync, businessId: string, checkId: string): ChequeEntryRow | undefined {
+  return db
+    .prepare(
+      `SELECT j.id, j.date_iso, j.description, j.lines_json, j.created_by, j.created_at FROM journal_entries j
+       WHERE j.business_id = ? AND j.reference_type = 'check' AND j.reference_id = ?
+         AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.business_id = j.business_id AND r.reverses_entry_id = j.id)
+       ORDER BY j.rowid DESC LIMIT 1`
+    )
+    .get(businessId, checkId) as ChequeEntryRow | undefined;
+}
+
+/** What the lines of an entry put on the two accounts of a party, whichever side they are on. */
+function partySplitOf(linesJson: string | undefined, partyId: string): PartySplit {
+  const split: PartySplit = { '1100': 0, '2100': 0 };
+  for (const l of JSON.parse(linesJson ?? '[]') as JournalLine[]) {
+    if (l.partyId === partyId && (l.accountCode === '1100' || l.accountCode === '2100')) {
+      split[l.accountCode] += l.debitRial + l.creditRial;
+    }
+  }
+  return split;
+}
+
+/**
+ * The account a cheque settled. A cheque given back to a customer paid 1100, not 2100, so its bounce has
+ * to open 1100 again. After a bounce, or once it was given back, it is whatever that step posted.
+ */
+function chequeSettledAccounts(db: DatabaseSync, check: CheckRecord, previousStatus: CheckStatus): PartySplit {
+  const entry = (where: string, ...params: string[]) =>
+    (
+      db
+        .prepare(`SELECT lines_json FROM journal_entries WHERE business_id = ? AND ${where} ORDER BY rowid DESC LIMIT 1`)
+        .get(check.businessId, ...params) as { lines_json: string } | undefined
+    )?.lines_json;
+  if (previousStatus === 'bounced') {
+    const steps = [`jrn_chk_${check.id}_bounced_`, `jrn_chk_${check.id}_returned_`];
+    return partySplitOf(
+      entry(
+        `reference_id = ? AND (substr(id, 1, ${steps[0].length}) = ? OR substr(id, 1, ${steps[1].length}) = ?)
+         AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.business_id = journal_entries.business_id AND r.reverses_entry_id = journal_entries.id)`,
+        check.id, ...steps
+      ),
+      check.partyId
+    );
+  }
+  const link = db.prepare('SELECT settlement_payment_id AS id FROM checks WHERE id = ? AND business_id = ?').get(check.id, check.businessId) as
+    | { id: string | null }
+    | undefined;
+  if (!link?.id) return partySplitOf(entry('id = ?', `jrn_chk_rcpt_${check.id}`), check.partyId);
+
+  const paid = partySplitOf(
+    entry('id = (SELECT journal_entry_id FROM settlement_payments WHERE id = ?)', link.id),
+    check.partyId
+  );
+  if (paid['1100'] === 0 || paid['2100'] === 0) return paid;
+  // One payment for both accounts: as in `loadBouncedByInvoice`, what was left over loses its cover
+  // first, then the invoices, the last one first. Each cheque of the payment stands for its own part.
+  const allocations = db
+    .prepare(
+      `SELECT i.type, a.allocated_amount_rial AS amount FROM settlement_allocations a JOIN invoices i ON i.id = a.invoice_id AND i.business_id = a.business_id
+       WHERE a.business_id = ? AND a.payment_id = ? AND a.status = 'active' ORDER BY a.rowid DESC`
+    )
+    .all(check.businessId, link.id) as Array<{ type: string; amount: number }>;
+  const parts = allocations.map((a) => ({
+    code: (a.type === 'sale' || a.type === 'sale_return' ? '1100' : '2100') as PartyAccount,
+    amount: Number(a.amount),
+  }));
+  for (const code of ['1100', '2100'] as const) {
+    const free = paid[code] - parts.filter((x) => x.code === code).reduce((s, x) => s + x.amount, 0);
+    if (free > 0) parts.unshift({ code, amount: free });
+  }
+  let skip = Number(
+    (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(amount_rial), 0) AS total FROM checks
+           WHERE business_id = ? AND settlement_payment_id = ? AND rowid < (SELECT rowid FROM checks WHERE id = ?)`
+        )
+        .get(check.businessId, link.id, check.id) as { total: number }
+    ).total
+  );
+  let left = check.amountRial;
+  const split: PartySplit = { '1100': 0, '2100': 0 };
+  for (const x of parts) {
+    const open = Math.max(0, x.amount - skip);
+    skip = Math.max(0, skip - x.amount);
+    const part = Math.min(open, left);
+    split[x.code] += part;
+    left -= part;
+  }
+  return split;
+}
+
+/** The entry of a cheque's next status, on the account of the party that the cheque really settled. */
+export function buildCheckStatusJournal(
+  db: DatabaseSync,
+  check: CheckRecord,
+  previousStatus: CheckStatus,
+  nextStatus: CheckStatus,
+  actionDateIso: string,
+  userId: string,
+  nowIso: string
+): JournalEntry | null {
+  const journal = generateJournalForCheckStatusChange(check, previousStatus, nextStatus, actionDateIso, userId, nowIso);
+  const endorsed = nextStatus === 'endorsed';
+  const partyId = endorsed ? check.endorsedToPartyId : check.partyId;
+  const own: PartyAccount = check.direction === 'receivable' && !endorsed ? '1100' : '2100';
+  const index = journal ? journal.lines.findIndex((l) => l.accountCode === own && l.partyId === partyId) : -1;
+  if (!journal || index < 0 || !partyId) return journal;
+  const split = endorsed
+    ? splitPartyMoney(db, { businessId: check.businessId, partyId, direction: 'pay', freeRial: check.amountRial })
+    : chequeSettledAccounts(db, check, previousStatus);
+  // Cheques older than their entries' present form say nothing about it; they keep the account of their direction.
+  if (split['1100'] + split['2100'] !== check.amountRial) return journal;
+  const lines = [...journal.lines];
+  lines.splice(index, 1, ...partySplitLines(partyId, split, lines[index].debitRial > 0 ? 'debit' : 'credit'));
+  if (previousStatus === 'endorsed' && check.endorsedToPartyId) {
+    // The one who had the cheque is owed again on the accounts that giving it on had closed.
+    const closed = partySplitOf(lastLiveChequeEntry(db, check.businessId, check.id)?.lines_json, check.endorsedToPartyId);
+    if (closed['1100'] + closed['2100'] === check.amountRial) {
+      lines.splice(-1, 1, ...partySplitLines(check.endorsedToPartyId, closed, 'credit'));
+    }
+  }
+  return { ...journal, lines };
+}
+
 /**
  * Cheques re-deposited after a bounce by an older version have no entry for the re-deposit: the
  * cheque says `deposited` while the ledger still says `bounced`. Before such a cheque changes
@@ -38,15 +175,9 @@ export function postMissingRepresentationTx(
   nowIso: string
 ): JournalEntry | null {
   if (check.status !== 'deposited') return null;
-  const last = db
-    .prepare(
-      `SELECT id FROM journal_entries
-       WHERE business_id = ? AND reference_type = 'check' AND reference_id = ?
-       ORDER BY rowid DESC LIMIT 1`
-    )
-    .get(check.businessId, check.id) as { id: string } | undefined;
+  const last = lastLiveChequeEntry(db, check.businessId, check.id);
   if (!last?.id.startsWith(`jrn_chk_${check.id}_bounced_`)) return null;
-  const journal = generateJournalForCheckStatusChange(check, 'bounced', 'deposited', actionDateIso, userId, nowIso);
+  const journal = buildCheckStatusJournal(db, check, 'bounced', 'deposited', actionDateIso, userId, nowIso);
   if (journal) insertCheckJournalRow(db, journal);
   return journal;
 }
@@ -68,6 +199,22 @@ export function requireChequeDetails(input: Partial<ChequeDetails> | null | unde
 }
 
 /**
+ * A Sayad id belongs to one cheque for good, so a second record would count the same money twice.
+ * Only a cancelled record gives its id back.
+ */
+export function assertSayadIdFree(db: DatabaseSync, businessId: string, sayadId: string): void {
+  const taken = db
+    .prepare("SELECT serial_number FROM checks WHERE business_id = ? AND sayad_id = ? AND status != 'cancelled' LIMIT 1")
+    .get(businessId, sayadId) as { serial_number: string } | undefined;
+  if (taken) {
+    throw new HttpServiceError(
+      409,
+      `چکی با این شناسه صیاد پیش‌تر ثبت شده است (سریال ${taken.serial_number}). همان چک را در فهرست چک‌ها پیدا کنید؛ برای دادن آن به دیگری «واگذاری» را بزنید.`
+    );
+  }
+}
+
+/**
  * Records the cheque behind a payment that the invoice or settlement entry has already posted to
  * 1120/2120. Deliberately posts nothing: a receipt entry here would count the cheque twice.
  */
@@ -84,9 +231,12 @@ export function insertPaymentChequeTx(
     invoiceId?: string;
     settlementPaymentId?: string;
     documentLabel: string;
+    /** Only for importing an old file, which keeps its repeated ids and reports them. */
+    repeatedSayad?: boolean;
   }
 ): string {
   const details = requireChequeDetails(p.cheque);
+  if (!p.repeatedSayad) assertSayadIdFree(db, actor.businessId, details.sayadId);
   const id = `chk_${randomUUID()}`;
   const nowIso = new Date().toISOString();
   db.prepare(
@@ -161,13 +311,13 @@ export function cancelLinkedChequesTx(
     if (status === 'cleared' || status === 'endorsed') {
       throw new HttpServiceError(
         409,
-        `چک ${check.serialNumber} این سند ${status === 'cleared' ? 'وصول' : 'واگذار'} شده است و سند قابل برگردان نیست؛ برای اصلاح، سند برگشت ثبت کنید.`
+        `چک ${check.serialNumber} این سند ${status === 'cleared' ? 'وصول' : 'واگذار'} شده است و سند قابل برگردان نیست. اگر این گام چک اشتباه بوده، اول آن را در پروندهٔ چک برگردانید.`
       );
     }
     postMissingRepresentationTx(db, check, actionDateIso, actor.userId, nowIso);
-    if (status === 'bounced') {
-      // The bounce moved the amount to 1100/2100; put it back so the reversal clears 1120/2120.
-      const undo = generateJournalForCheckStatusChange(check, 'bounced', 'deposited', actionDateIso, actor.userId, nowIso);
+    if (status === 'bounced' || status === 'returned') {
+      // The bounce, or giving it back, moved the amount to 1100/2100; put it back so the reversal clears 1120/2120.
+      const undo = buildCheckStatusJournal(db, check, 'bounced', 'deposited', actionDateIso, actor.userId, nowIso);
       if (undo) insertCheckJournalRow(db, undo);
     }
     db.prepare(
@@ -181,7 +331,7 @@ export function cancelLinkedChequesTx(
       action: 'ابطال چک',
       targetType: 'check',
       targetId: check.id,
-      summary: `چک ${check.serialNumber} به دلیل برگردان سند مرتبط باطل شد (وضعیت قبلی: ${status})`,
+      summary: `چک ${check.serialNumber} به دلیل برگردان سند مرتبط باطل شد (وضعیت قبلی: ${statusLabelFa(status)})`,
     });
   }
 }

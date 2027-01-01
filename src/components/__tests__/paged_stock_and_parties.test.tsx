@@ -140,30 +140,31 @@ describe('The product catalogue with thousands of items', () => {
 describe('The warehouse tabs with thousands of items', () => {
   const rowsOf = (heading: RegExp) => within(screen.getByText(heading).closest('.soft-card') as HTMLElement);
 
-  it('pages the stock count, finds an item by name, and still sends the whole count', async () => {
+  it('pages the stock count, finds an item by name, and sends the counted items of every page', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     );
     vi.stubGlobal('fetch', fetchMock);
     renderWarehouse(stockWorkspace());
     fireEvent.click(screen.getByRole('button', { name: 'انبارگردانی' }));
+    const boxes = () => screen.getAllByRole('textbox', { name: /^تعداد شمرده‌شدهٔ/ }) as HTMLInputElement[];
 
-    expect(screen.getAllByRole('spinbutton')).toHaveLength(12);
-    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '5' } });
+    expect(boxes()).toHaveLength(12);
+    fireEvent.change(boxes()[0], { target: { value: '5' } });
     next();
     expect(screen.getByText('کالا 13 (عدد)')).toBeTruthy();
-    expect((screen.getAllByRole('spinbutton')[0] as HTMLInputElement).value).toBe('30');
-    // The difference typed on the first page is still told from here.
-    expect(screen.getByText('۱ کالا مغایرت دارد')).toBeTruthy();
+    expect(boxes()[0].value).toBe('');
+    // The count typed on the first page is still told from here.
+    expect(screen.getByText('۱ کالا شمرده شده، ۱ مغایرت')).toBeTruthy();
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'پیدا کردن کالا' }), { target: { value: 'کالا 2999' } });
-    expect(screen.getAllByRole('spinbutton')).toHaveLength(1);
+    expect(boxes()).toHaveLength(1);
+    fireEvent.change(boxes()[0], { target: { value: '30' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'ثبت نهایی انبارگردانی' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.counts).toHaveLength(3000);
-    expect(body.counts[0]).toEqual({ productId: 'prd_1', countedQty: 5 });
+    expect(body.counts.map((c: { productId: string; countedQty: number }) => [c.productId, c.countedQty])).toEqual([['prd_1', 5], ['prd_2999', 30]]);
   });
 
   it('pages the stock of every warehouse and the movements under it', () => {

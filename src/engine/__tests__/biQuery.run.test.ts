@@ -101,7 +101,7 @@ const warehouses = [
 ] as Warehouse[];
 const users = [{ id: 'u_sara', name: 'سارا' }, { id: 'u_ali', name: 'علی' }];
 
-const data: BiData = { invoices, partyBalances, asOfIso: TODAY, expenses, checks, products, warehouses, users, inventoryMovements: [] };
+const data: BiData = { invoices, partyBalances, asOfIso: TODAY, expenses, checks, products, warehouses, users };
 
 const run = (query: BiQuery, options: BiOptions = OWNER, source: BiData = data): BiQueryAnswer => {
   const result = runBiQuery(query, source, options);
@@ -470,12 +470,14 @@ describe('stock', () => {
     expect(answer.sources).toEqual([]);
   });
 
-  it('splits stock value by warehouse from the stock movements', () => {
-    const movement = (productId: string, warehouseId: string, qtyDelta: number) =>
-      ({ id: `${productId}${warehouseId}`, businessId: 'b1', productId, warehouseId, movementType: 'transfer_in', qtyDelta, unitCostRial: 0, createdBy: 'u', createdAt: TODAY }) as const;
+  it('splits stock value by warehouse from the stock of each warehouse', () => {
+    const stock = (productId: string, wh1: number, wh2: number) => [
+      { productId, warehouseId: 'wh1', qty: wh1 },
+      { productId, warehouseId: 'wh2', qty: wh2 },
+    ];
     const answer = run({ measure: 'stock_value', dimension: 'warehouse', period: { kind: 'all' } }, OWNER, {
       ...data,
-      inventoryMovements: [movement('rice', 'wh2', 3), movement('milk', 'wh2', 10)],
+      warehouseStock: [...stock('rice', 1, 3), ...stock('milk', 0, 10), ...stock('cheese', 1, 0), ...stock('saffron', 2, 0)],
     });
     // Branch: 3 rice + 10 milk. Central: the rest (1 rice, 1 cheese, 2 saffron).
     expect(rows(answer)).toEqual([['انبار مرکزی', 23_000_000], ['انبار شعبه', 21_000_000]]);
@@ -604,7 +606,7 @@ describe('from the question to the answer', () => {
       { id: 'c1', name: 'فروشگاه نور', type: 'customer' },
     ] as Party[];
     const journalEntries = [generateJournalForInvoice(invoices.find((i) => i.id === 'p2')!, TODAY, { trackInventoryInLedger: true })];
-    const built = buildBiData({ invoices, parties, checks, expenses, products, warehouses, users, inventoryMovements: [], journalEntries }, TODAY);
+    const built = buildBiData({ invoices, parties, checks, expenses, products, warehouses, users, journalEntries }, TODAY);
     expect(built.asOfIso).toBe(TODAY);
     expect(built.partyBalances.find((balance) => balance.partyId === 'sup2')!.netReceivableRial).toBe(-10_000_000);
     expect(run({ measure: 'payables', period: { kind: 'all' } }, OWNER, built).total).toBe(10_000_000);

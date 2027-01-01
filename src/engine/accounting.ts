@@ -46,10 +46,13 @@ export const ACCOUNT_NAMES: Record<AccountCode, string> = {
   '1120': 'اسناد دریافتنی (چک‌ها)',
   '1150': 'مساعده و وام پرسنل',
   '1200': 'موجودی کالا',
+  '1210': 'کالای تحویل‌شدهٔ بدون فاکتور',
   '1310': 'مالیات ارزش افزوده خرید (قابل تهاتر)',
+  '1500': 'دارایی‌های ثابت',
   '2100': 'حساب‌های پرداختنی (بستانکاران)',
   '2120': 'اسناد پرداختنی (چک‌های صادرشده)',
   '2200': 'مالیات بر ارزش افزوده فروش',
+  '2300': 'وام‌ها و تسهیلات دریافتی',
   '3100': 'سرمایه و مانده افتتاحیه',
   '4100': 'درآمد فروش',
   '4110': 'تخفیفات و برگشت از فروش',
@@ -153,14 +156,14 @@ export function computeInvoiceTotals(input: InvoiceInput, documentId = 'پیش�
   }
 
   const trace: SourceTrace = {
-    label: 'محاسبه قطعی جمع فاکتور',
+    label: 'محاسبهٔ جمع فاکتور',
     formula: 'جمع ناخالص − تخفیف ردیف‌ها − تخفیف فاکتور + مالیات = جمع کل',
     documentIds: [documentId],
     details: [
       `جمع ناخالص ردیف‌ها (${toPersianDigits(computedLines.length)} ردیف): ${formatToman(grossTotalRial)}`,
       `جمع تخفیف‌ها: ${formatToman(lineDiscountTotalRial + invoiceDiscountRial)}`,
       `مالیات (${toPersianDigits(Math.round(taxRateBps / 100))}٪): ${formatToman(taxTotalRial)}`,
-      `جمع کل قطعی: ${formatToman(grandTotalRial)}`,
+      `جمع کل: ${formatToman(grandTotalRial)}`,
       `پرداخت‌شده: ${formatToman(paidTotalRial)} · مانده نسیه: ${formatToman(remainingCreditRial)}`,
     ],
   };
@@ -220,6 +223,8 @@ export function generateJournalForInvoice(
     | 'createdBy'
     | 'cogsTotalRial'
     | 'stockCostRial'
+    | 'receiptCostDifference'
+    | 'deliveredCostRial'
   >,
   nowIso: string,
   options: { trackInventoryInLedger?: boolean; nonStockRial?: number; serviceSaleRial?: number } = {}
@@ -294,12 +299,10 @@ export function generateJournalForInvoice(
         debitRial: cogsTotalRial,
         creditRial: 0,
       });
-      lines.push({
-        accountCode: '1200',
-        accountName: ACCOUNT_NAMES['1200'],
-        debitRial: 0,
-        creditRial: cogsTotalRial,
-      });
+      const deliveredCostRial = Math.min(cogsTotalRial, invoice.deliveredCostRial ?? 0);
+      for (const [accountCode, creditRial] of [['1210', deliveredCostRial], ['1200', cogsTotalRial - deliveredCostRial]] as const) {
+        if (creditRial > 0) lines.push({ accountCode, accountName: ACCOUNT_NAMES[accountCode], debitRial: 0, creditRial });
+      }
     }
   } else if (invoice.type === 'sale_return') {
     lines.push({
@@ -357,12 +360,23 @@ export function generateJournalForInvoice(
       });
     }
   } else if (invoice.type === 'purchase') {
-    if (goodsRial > 0 || nonStockRial === 0) {
+    // Goods that came with a receipt may have been sold before their invoice: its price difference follows them.
+    const soldDifferenceRial = trackInventory ? (invoice.receiptCostDifference?.soldRial ?? 0) : 0;
+    const stockRial = goodsRial - soldDifferenceRial;
+    if (stockRial > 0 || (nonStockRial === 0 && soldDifferenceRial === 0)) {
       lines.push({
         accountCode: purchaseAssetAccount,
         accountName: ACCOUNT_NAMES[purchaseAssetAccount],
-        debitRial: goodsRial,
+        debitRial: stockRial,
         creditRial: 0,
+      });
+    }
+    if (soldDifferenceRial !== 0) {
+      lines.push({
+        accountCode: '5200',
+        accountName: ACCOUNT_NAMES['5200'],
+        debitRial: Math.max(0, soldDifferenceRial),
+        creditRial: Math.max(0, -soldDifferenceRial),
       });
     }
     if (nonStockRial > 0) {
@@ -493,11 +507,12 @@ export function generateJournalForInvoice(
 }
 
 const VALID_CHECK_TRANSITIONS: Record<CheckStatus, CheckStatus[]> = {
-  in_flow: ['deposited', 'cleared', 'bounced', 'endorsed'],
+  in_flow: ['deposited', 'cleared', 'bounced', 'endorsed', 'returned'],
   deposited: ['cleared', 'bounced'],
   cleared: [],
-  bounced: ['deposited', 'cleared'], // re-presented check
-  endorsed: [],
+  bounced: ['deposited', 'cleared', 'returned'], // re-presented check
+  endorsed: ['bounced'], // it comes back to us
+  returned: [],
   cancelled: [],
 };
 
@@ -576,6 +591,10 @@ export function generateJournalForCheckStatusChange(
     // Memo transition: check is placed at bank for collection, not yet cleared
     return null;
   }
+  if (nextStatus === 'returned' && previousStatus === 'bounced') {
+    // The bounce has already opened the debt again; only the paper changes hands.
+    return null;
+  }
   if (nextStatus === 'endorsed') {
     if (check.direction !== 'receivable') {
       throw new Error('فقط چک دریافتی قابل واگذاری (ظهرنویسی) است.');
@@ -623,7 +642,13 @@ export function generateJournalForCheckStatusChange(
           creditRial: check.amountRial,
         },
       ];
-    } else if (nextStatus === 'bounced') {
+    } else if (nextStatus === 'bounced' || nextStatus === 'returned') {
+      // A cheque that was given on is no longer ours in 1120: both debts it had closed are open again.
+      const givenOnTo = previousStatus === 'endorsed' ? check.endorsedToPartyId : undefined;
+      if (previousStatus === 'endorsed' && !givenOnTo) {
+        throw new Error('گیرندهٔ این چک واگذارشده ثبت نشده است.');
+      }
+      const creditAccount: AccountCode = givenOnTo ? '2100' : '1120';
       lines = [
         {
           accountCode: '1100',
@@ -633,9 +658,9 @@ export function generateJournalForCheckStatusChange(
           creditRial: 0,
         },
         {
-          accountCode: '1120',
-          accountName: ACCOUNT_NAMES['1120'],
-          partyId: check.partyId,
+          accountCode: creditAccount,
+          accountName: ACCOUNT_NAMES[creditAccount],
+          partyId: givenOnTo ?? check.partyId,
           debitRial: 0,
           creditRial: check.amountRial,
         },
@@ -694,7 +719,7 @@ export function generateJournalForCheckStatusChange(
           creditRial: check.amountRial,
         },
       ];
-    } else if (nextStatus === 'bounced') {
+    } else if (nextStatus === 'bounced' || nextStatus === 'returned') {
       lines = [
         {
           accountCode: '2120',
@@ -723,6 +748,7 @@ export function generateJournalForCheckStatusChange(
     cleared: 'وصول شده',
     bounced: 'برگشتی',
     endorsed: 'واگذار شده (ظهرنویسی)',
+    returned: check.direction === 'receivable' ? 'پس‌داده‌شده' : 'پس‌گرفته‌شده',
     cancelled: 'باطل‌شده',
   };
 
@@ -1143,6 +1169,32 @@ export function computePartyBalances(
       asOfIso
     );
   });
+}
+
+/**
+ * The balances a person may see. Somebody without the journal cannot work them out: the server does it for
+ * the parties it shows them, and a party missing from that list has a balance that is not shown, not zero.
+ */
+export function knownPartyBalances(
+  source: {
+    partyBalances?: PartyBalanceSummary[];
+    parties: Party[];
+    invoices: InvoiceRecord[];
+    checks: CheckRecord[];
+    journalEntries: JournalEntry[];
+  },
+  asOfIso: string,
+  ledger?: LedgerAggregate
+): PartyBalanceSummary[] {
+  return source.partyBalances ?? computePartyBalances(source.parties, source.invoices, source.checks, source.journalEntries, asOfIso, ledger);
+}
+
+export const BALANCE_NOT_SHOWN_FA = 'مانده برای نقش شما نمایش داده نمی‌شود';
+
+/** The part of a balance that is past its due date. */
+export function overdueRial(balance: Pick<PartyBalanceSummary, 'aging'>): number {
+  const { days1To30Rial, days31To60Rial, days61To90Rial, over90DaysRial } = balance.aging;
+  return days1To30Rial + days31To60Rial + days61To90Rial + over90DaysRial;
 }
 
 /** Same result as `computePartyBalances([party], …)[0]`, for callers that need one party only. */
@@ -1618,6 +1670,8 @@ export function computeBalanceSheet(
   const ledgerInventoryRial = netDebit('1200');
   const inputVatCreditRial = netDebit('1310');
   const staffReceivableRial = netDebit('1150');
+  const fixedAssetsRial = netDebit('1500');
+  const deliveredNotInvoicedRial = netDebit('1210');
   const catalogInventoryValuationRial = products.reduce(
     (sum, p) => sum + Math.max(0, p.stockQty) * Math.max(0, p.costPriceRial),
     0
@@ -1630,12 +1684,15 @@ export function computeBalanceSheet(
     notesReceivableRial +
     ledgerInventoryRial +
     inputVatCreditRial +
-    staffReceivableRial;
+    staffReceivableRial +
+    fixedAssetsRial +
+    deliveredNotInvoicedRial;
 
   const accountsPayableRial = netCredit('2100');
   const notesPayableRial = netCredit('2120');
   const vatPayableRial = netCredit('2200');
-  const totalLiabilitiesRial = accountsPayableRial + notesPayableRial + vatPayableRial;
+  const loansPayableRial = netCredit('2300');
+  const totalLiabilitiesRial = accountsPayableRial + notesPayableRial + vatPayableRial + loansPayableRial;
 
   const pnl = computeProfitAndLoss(entries, ledger);
   const retainedOperatingEarningsRial = pnl.operatingProfitRial;
@@ -1654,12 +1711,15 @@ export function computeBalanceSheet(
       inventoryCostRial: ledgerInventoryRial,
       inputVatCreditRial,
       ...(staffReceivableRial !== 0 ? { staffReceivableRial } : {}),
+      ...(fixedAssetsRial !== 0 ? { fixedAssetsRial } : {}),
+      ...(deliveredNotInvoicedRial !== 0 ? { deliveredNotInvoicedRial } : {}),
       totalAssetsRial,
     },
     liabilities: {
       accountsPayableRial,
       notesPayableRial,
       vatPayableRial,
+      ...(loansPayableRial !== 0 ? { loansPayableRial } : {}),
       totalLiabilitiesRial,
     },
     equity: {
@@ -1684,6 +1744,8 @@ export function computeBalanceSheet(
 
 export function computeCashFlowStatement(entries: JournalEntry[]): CashFlowStatementSummary {
   let openingAndCapitalRial = 0;
+  let loanFinancingRial = 0;
+  let fixedAssetsCashRial = 0;
   let operatingCashInRial = 0;
   let operatingCashOutRial = 0;
   const docIds: string[] = [];
@@ -1693,50 +1755,81 @@ export function computeCashFlowStatement(entries: JournalEntry[]): CashFlowState
     // Net per document, so moving money between the cash box and the bank is neither money in nor out.
     let cashNetRial = 0;
     let equityNetRial = 0;
+    let loanNetRial = 0;
+    let assetNetRial = 0;
     for (const line of entry.lines) {
+      const creditNetRial = line.creditRial - line.debitRial;
       if (line.accountCode === '1010' || line.accountCode === '1020') {
-        cashNetRial += line.debitRial - line.creditRial;
+        cashNetRial -= creditNetRial;
         touched = true;
-      } else if (line.accountCode === '3100') {
-        equityNetRial += line.creditRial - line.debitRial;
-      }
+      } else if (line.accountCode === '3100') equityNetRial += creditNetRial;
+      else if (line.accountCode === '2300') loanNetRial += creditNetRial;
+      else if (line.accountCode === '1500') assetNetRial += creditNetRial;
     }
     if (!touched) continue;
     docIds.push(entry.referenceId);
-    // The part of this document's cash that the opening balance or the owners account for is not operations.
-    const fromOwnersRial =
-      Math.sign(cashNetRial) === Math.sign(equityNetRial)
-        ? Math.sign(cashNetRial) * Math.min(Math.abs(cashNetRial), Math.abs(equityNetRial))
-        : 0;
-    const operatingRial = cashNetRial - fromOwnersRial;
-    openingAndCapitalRial += fromOwnersRial;
+    // The part of this document's cash that the owners, a loan or a fixed asset accounts for is not operations.
+    let operatingRial = cashNetRial;
+    const explainedBy = (otherSideRial: number) => {
+      if (Math.sign(operatingRial) !== Math.sign(otherSideRial)) return 0;
+      const part = Math.sign(operatingRial) * Math.min(Math.abs(operatingRial), Math.abs(otherSideRial));
+      operatingRial -= part;
+      return part;
+    };
+    openingAndCapitalRial += explainedBy(equityNetRial);
+    loanFinancingRial += explainedBy(loanNetRial);
+    fixedAssetsCashRial += explainedBy(assetNetRial);
     if (operatingRial > 0) operatingCashInRial += operatingRial;
     else operatingCashOutRial -= operatingRial;
   }
 
   const netOperatingCashFlowRial = operatingCashInRial - operatingCashOutRial;
-  const endingCashAndBankRial = openingAndCapitalRial + netOperatingCashFlowRial;
+  const endingCashAndBankRial = openingAndCapitalRial + loanFinancingRial + fixedAssetsCashRial + netOperatingCashFlowRial;
 
   return {
     openingAndCapitalRial,
     operatingCashInRial,
     operatingCashOutRial,
     netOperatingCashFlowRial,
+    ...(fixedAssetsCashRial !== 0 ? { fixedAssetsCashRial } : {}),
+    ...(loanFinancingRial !== 0 ? { loanFinancingRial } : {}),
     endingCashAndBankRial,
     trace: {
       label: 'صورت جریان وجوه نقد',
       formula:
-        'ورودی و خروجی نقد و بانک (۱۰۱۰ و ۱۰۲۰) در هر سند، جدا از بخشی که طرف آن سرمایه و مانده افتتاحیه (۳۱۰۰) است؛ جابه‌جایی میان صندوق و بانک شمرده نمی‌شود',
+        'ورودی و خروجی نقد و بانک (۱۰۱۰ و ۱۰۲۰) در هر سند، جدا از بخشی که طرف آن سرمایه و مانده افتتاحیه (۳۱۰۰)، وام (۲۳۰۰) یا دارایی ثابت (۱۵۰۰) است؛ جابه‌جایی میان صندوق و بانک شمرده نمی‌شود',
       documentIds: Array.from(new Set(docIds)),
       details: [
         `مانده افتتاحیه و سرمایه: ${formatToman(openingAndCapitalRial)}`,
         `ورودی نقد عملیاتی: ${formatToman(operatingCashInRial)}`,
         `خروجی نقد عملیاتی: ${formatToman(operatingCashOutRial)}`,
         `خالص جریان نقد عملیاتی: ${formatToman(netOperatingCashFlowRial)}`,
+        ...(fixedAssetsCashRial !== 0 ? [`خرید دارایی ثابت: ${formatToman(fixedAssetsCashRial)}`] : []),
+        ...(loanFinancingRial !== 0 ? [`دریافت وام پس از بازپرداخت اصل: ${formatToman(loanFinancingRial)}`] : []),
         `مانده نقد و بانک: ${formatToman(endingCashAndBankRial)}`,
       ],
     },
   };
+}
+
+/**
+ * What each document of one kind still holds on one account, by the document's id: the cost of an asset on 1500
+ * (debit) or the debt of a loan on 2300 (credit). Entries that were reversed, and their reversals, do not count.
+ * A document that is not in the map has no entry on the books.
+ */
+export function ledgerBalancesByDocument(
+  entries: Array<Pick<JournalEntry, 'id' | 'referenceType' | 'referenceId' | 'lines' | 'reversesEntryId'>>,
+  kind: 'asset' | 'loan'
+): Map<string, number> {
+  const reversed = new Set(entries.map((e) => e.reversesEntryId).filter(Boolean));
+  const account: AccountCode = kind === 'asset' ? '1500' : '2300';
+  const balances = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.referenceType !== kind || reversed.has(entry.id)) continue;
+    const net = entry.lines.reduce((sum, l) => (l.accountCode === account ? sum + l.debitRial - l.creditRial : sum), 0);
+    balances.set(entry.referenceId, (balances.get(entry.referenceId) ?? 0) + (kind === 'asset' ? net : -net));
+  }
+  return balances;
 }
 
 /**
@@ -2077,8 +2170,10 @@ export function simulateInvoiceImpact(params: {
     const unitPrice = Math.max(0, Math.trunc(l.unitPriceRial));
     subtotalRial += qty * unitPrice;
     const prod = l.productId ? prodMap.get(l.productId) : undefined;
-    if (!prod) estimatedCostRial = null;
-    else if (estimatedCostRial !== null) estimatedCostRial += qty * (prod.kind === 'service' ? 0 : Math.max(0, prod.costPriceRial));
+    if (prod?.kind === 'service') continue;
+    // A cost of zero is one nobody recorded, or one this person is not shown. Neither makes the sale all profit.
+    if (!prod || prod.costPriceRial <= 0) estimatedCostRial = null;
+    else if (estimatedCostRial !== null) estimatedCostRial += qty * prod.costPriceRial;
   }
 
   const safeDiscount = Math.min(subtotalRial, Math.max(0, Math.trunc(discountRial)));

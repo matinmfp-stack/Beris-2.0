@@ -38,7 +38,6 @@ interface SettingsViewProps {
     enableMoadianPrep?: boolean;
     defaultTaxRateBps?: number;
     language?: AppLanguage;
-    currencyDisplay?: 'toman' | 'rial';
     enabledModules?: EnabledModule[];
     trade?: { id: string; withoutGoods: boolean };
     uiMode?: UiExperienceMode;
@@ -136,7 +135,6 @@ export function SettingsView({
     setStatusFailed(failed);
   };
   const currentLang = workspace.business.settings.language ?? 'fa';
-  const currentCurrency = workspace.business.settings.currencyDisplay ?? 'toman';
   const currentValuationMethod: InventoryValuationMethod =
     workspace.business.settings.inventoryValuationMethod ?? 'weighted_avg';
   const handleImport = async () => {
@@ -365,29 +363,13 @@ export function SettingsView({
             <div>
               <div className="text-sm font-medium">{t('واحد نمایش مبالغ', 'Display Currency')}</div>
               <div className="text-xs text-[var(--text-secondary)]">
-                {t('ذخیره‌سازی همیشه به ریال صحیح انجام می‌شود', 'Storage is always integer Rial')}
+                {t(
+                  'همهٔ مبلغ‌ها به تومان پرسیده و نشان داده می‌شود. نمایش ریالی تا آماده شدن در همهٔ صفحه‌ها خاموش است، تا تومان و ریال کنار هم نیاید.',
+                  'Every amount is asked for and shown in toman. Showing rial is off until every page can do it, so the two never stand side by side.'
+                )}
               </div>
             </div>
-            <div className="inline-flex rounded-full bg-[var(--bg-surface-muted)] p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ currencyDisplay: 'toman' })}
-                className={`px-3 py-1 rounded-full cursor-pointer ${
-                  currentCurrency === 'toman' ? 'bg-[var(--brand-primary)] text-white font-semibold' : ''
-                }`}
-              >
-                {t('تومان', 'Toman')}
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ currencyDisplay: 'rial' })}
-                className={`px-3 py-1 rounded-full cursor-pointer ${
-                  currentCurrency === 'rial' ? 'bg-[var(--brand-primary)] text-white font-semibold' : ''
-                }`}
-              >
-                {t('ریال', 'IRR')}
-              </button>
-            </div>
+            <span className="text-xs font-semibold">{t('تومان', 'Toman')}</span>
           </div>
 
           <UiModeSetting

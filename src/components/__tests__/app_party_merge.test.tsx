@@ -7,8 +7,11 @@ vi.mock('../AuthGate.tsx', async () => ({ AuthGate: (await import('./appTestKit.
 vi.mock('../OsShellLayout.tsx', async () => ({ OsShellLayout: (await import('./appTestKit.tsx')).ShellStub }));
 vi.mock('../TodayPulseView.tsx', () => ({ TodayPulseView: () => null }));
 vi.mock('../PartiesView.tsx', () => ({
-  PartiesView: (props: { onMergeDuplicate: (primary: string, duplicate: string) => Promise<void> }) => (
-    <button type="button" onClick={() => void props.onMergeDuplicate('p_keep', 'p_gone')}>merge</button>
+  PartiesView: (props: { onMergeDuplicate: (primary: string, duplicate: string) => Promise<void>; onPreviewMerge: (a: string, b: string) => Promise<unknown> }) => (
+    <>
+      <button type="button" onClick={() => void props.onPreviewMerge('p_keep', 'p_gone')}>preview</button>
+      <button type="button" onClick={() => void props.onMergeDuplicate('p_keep', 'p_gone')}>merge</button>
+    </>
   ),
 }));
 
@@ -27,7 +30,9 @@ describe('merging two records of the same party', () => {
     const fetchMock = stubAppServer(appSnapshot());
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'go:business_space/parties' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'merge' }, { timeout: 10000 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'preview' }, { timeout: 10000 }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === '/api/parties/merge-preview?a=p_keep&b=p_gone')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'merge' }));
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/parties/merge');
       expect(JSON.parse(String(call?.[1]?.body))).toEqual({ primaryPartyId: 'p_keep', duplicatePartyId: 'p_gone' });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from '../../migrations.ts';
+import { createMixedSettlementTx, reverseSettlementPaymentTx } from '../settlementService.ts';
 import {
   createBankAccountTx,
   getTreasuryOverview,
@@ -47,6 +48,20 @@ const row = (o: Partial<{ txDateIso: string; direction: 'in' | 'out'; amountRial
   direction: 'in' as const,
   amountRial: 1000,
   ...o,
+});
+
+describe('the opening balance of a bank account', () => {
+  it('is refused when it cannot be read or is below zero, instead of becoming zero', () => {
+    const db = makeDb();
+    const accounts = () => (db.prepare('SELECT COUNT(*) AS n FROM bank_accounts').get() as { n: number }).n;
+    for (const bad of ['۱٬۰۰۰', 'صد', '1000', '', -1, 10.5, Number.NaN, Infinity, 2 ** 60, true, {}]) {
+      expect(() => createBankAccountTx(db, actor, { label: 'ملت', openingBalanceRial: bad as number }), String(bad)).toThrow(/مانده اول‌دوره/);
+    }
+    expect(accounts()).toBe(0);
+    expect(createBankAccountTx(db, actor, { label: 'ملت', openingBalanceRial: 5_000_000 }).openingBalanceRial).toBe(5_000_000);
+    // Left out means the account starts from nothing.
+    expect(createBankAccountTx(db, actor, { label: 'ملی' }).openingBalanceRial).toBe(0);
+  });
 });
 
 describe('treasury import dedupe', () => {
@@ -161,5 +176,56 @@ describe('reconciliation preview', () => {
 
   it('is refused to someone who may not reconcile', () => {
     expect(() => previewBankReconciliation(prepared(), { ...actor, userId: 'usr_x', role: 'salesperson' as const })).toThrow();
+  });
+});
+
+describe('the bank line of a settlement that is taken back', () => {
+  /** A receipt of 1000 matched with its bank line, and a second line that belongs to another receipt. */
+  function matched() {
+    const db = makeDb();
+    db.prepare(
+      `INSERT INTO parties (id, business_id, name, type, phone, national_or_economic_id, credit_limit_rial, created_at)
+       VALUES ('p', 'biz_test', 'مشتری', 'customer', '', '', 0, '2026-01-01')`
+    ).run();
+    const receive = (amountRial: number) =>
+      createMixedSettlementTx(db, actor, {
+        direction: 'receive', partyId: 'p', dateIso: '2026-12-10', instruments: [{ kind: 'bank_transfer', amountRial }],
+      }).id;
+    const acc = createBankAccountTx(db, actor, { label: 'ملت' });
+    const [paymentId, otherId] = [receive(1000), receive(700)];
+    importBankStatementsTx(db, actor, { bankAccountId: acc.id, rows: [row({ referenceNumber: 'R-1' }), row({ amountRial: 700 })] });
+    expect(runMultiSignalReconciliationTx(db, actor).matchedCount).toBe(2);
+    const line = (amountRial: number) => getTreasuryOverview(db, actor).statements.find((s) => s.amountRial === amountRial)!;
+    return { db, receive, paymentId, otherId, line };
+  }
+
+  it('is free again with a trace, and can be matched with the receipt entered in its place', () => {
+    const { db, receive, paymentId, otherId, line } = matched();
+    reverseSettlementPaymentTx(db, actor, { paymentId, reason: 'اشتباه در طرف‌حساب' });
+    expect(line(1000)).toMatchObject({ status: 'unmatched', matchedPaymentId: null, matchScore: 0, matchExplanation: [] });
+    expect(line(700)).toMatchObject({ status: 'matched', matchedPaymentId: otherId });
+    expect(db.prepare("SELECT target_id, before_json FROM audit_logs WHERE action = 'لغو تطبیق صورت‌حساب بانکی'").all()).toMatchObject([
+      { target_id: line(1000).id, before_json: JSON.stringify({ status: 'matched', matchedPaymentId: paymentId }) },
+    ]);
+    const again = receive(1000);
+    expect(runMultiSignalReconciliationTx(db, actor).matches).toMatchObject([{ statementId: line(1000).id, paymentId: again }]);
+  });
+
+  it('stays matched when the reversal is refused', () => {
+    const { db, paymentId, line } = matched();
+    db.prepare(`INSERT INTO businesses (id, name, trade_segment, owner_name, settings_json, demo_unlocked, created_at)
+      VALUES ('biz_test', 'تست', 'general', 'مدیر', '{"lockedUntilIso":"2999-12-31"}', 1, '2026-01-01')`).run();
+    expect(() => reverseSettlementPaymentTx(db, actor, { paymentId, reason: 'اشتباه در طرف‌حساب' })).toThrow(/قفل/);
+    expect(line(1000)).toMatchObject({ status: 'matched', matchedPaymentId: paymentId });
+  });
+
+  it('that an older version left matched is freed once by the update', () => {
+    const { db, paymentId, otherId, line } = matched();
+    db.prepare("UPDATE settlement_payments SET status = 'reversed' WHERE id = ?").run(paymentId);
+    db.prepare("DELETE FROM schema_migrations WHERE name = '060_free_bank_lines_of_reversed_settlements'").run();
+    expect(runMigrations(db)).toEqual(['060_free_bank_lines_of_reversed_settlements']);
+    expect(line(1000)).toMatchObject({ status: 'unmatched', matchedPaymentId: null });
+    expect(line(700)).toMatchObject({ status: 'matched', matchedPaymentId: otherId });
+    expect(db.prepare("SELECT target_id FROM audit_logs WHERE action = 'لغو تطبیق صورت‌حساب بانکی'").all()).toEqual([{ target_id: line(1000).id }]);
   });
 });

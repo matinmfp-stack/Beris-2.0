@@ -187,7 +187,7 @@ describe('a bounced cheque opens the invoice it was given for again', () => {
   const all = (rial: number) => ({ outstanding: rial, snapshot: rial, listed: rial });
   const move = (t: ReturnType<typeof setup>, nextStatus: string, serial = cheque.serialNumber) => {
     const { id } = db.prepare('SELECT id FROM checks WHERE business_id = ? AND serial_number = ?').get(t.businessId, serial) as { id: string };
-    changeCheckStatusTx(db, t.actor, { checkId: id, nextStatus, dateIso: DAY } as Parameters<typeof changeCheckStatusTx>[2]);
+    changeCheckStatusTx(db, t.actor, { checkId: id, nextStatus, dateIso: DAY, reason: 'کسری موجودی' } as Parameters<typeof changeCheckStatusTx>[2]);
   };
   const receivable = (t: ReturnType<typeof setup>) =>
     getWorkspaceSnapshot(t.businessId)!.journalEntries.flatMap((j) => j.lines).filter((l) => l.accountCode === '1100').reduce((s, l) => s + l.debitRial - l.creditRial, 0);

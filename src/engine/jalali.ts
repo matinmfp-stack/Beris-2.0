@@ -1,6 +1,6 @@
 import { normalizePersianText, toPersianDigits } from './persian.ts';
 
-const JALALI_MONTH_NAMES = [
+export const JALALI_MONTH_NAMES = [
   'فروردین',
   'اردیبهشت',
   'خرداد',

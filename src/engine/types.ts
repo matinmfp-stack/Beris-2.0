@@ -190,6 +190,12 @@ export interface Product {
   updatedAt?: string;
 }
 
+/** What merging two files of the same customer or supplier would move. */
+export interface PartyMergePreview {
+  suggestedPrimaryId: string;
+  files: Array<{ id: string; name: string; createdAt: string; documents: Array<{ kindFa: string; count: number }> }>;
+}
+
 export interface ProductSupplierLink {
   id: string;
   businessId: string;
@@ -263,6 +269,26 @@ export interface InventoryMovement {
   createdAt: string;
 }
 
+/** What one warehouse holds of one product. */
+export interface WarehouseStockRow {
+  productId: string;
+  warehouseId: string;
+  qty: number;
+}
+
+/** What orders, inspections and suppliers have to do with the stock of a product in a warehouse. Worked out by the server. */
+export interface StockClaimRow {
+  productId: string;
+  /** Null when the document names no warehouse. */
+  warehouseId: string | null;
+  /** In stock and held for a sales order. */
+  reservedQty: number;
+  /** Here, and not in stock before somebody has inspected it. */
+  quarantinedQty: number;
+  /** Ordered from a supplier and not here yet. */
+  onTheWayQty: number;
+}
+
 export interface InstitutionalContract {
   id: string;
   businessId: string;
@@ -281,7 +307,18 @@ export interface InstitutionalContract {
 export type InvoiceType = 'sale' | 'purchase' | 'sale_return' | 'purchase_return';
 export type DocKind = 'invoice' | 'quote' | 'proforma' | 'order';
 /** `converted`: a quote, proforma or order that has become an invoice; it is closed and never posted itself. */
-export type InvoiceStatus = 'draft' | 'confirmed' | 'reversed' | 'converted';
+/** `rejected`: refused by an approver; it posts nothing and waits for its maker to send it again or drop it. */
+export type InvoiceStatus = 'draft' | 'confirmed' | 'reversed' | 'converted' | 'rejected';
+
+/** The last decision about a draft. A `returned` draft cannot be approved until its maker sends it again. */
+export interface ApprovalRequest {
+  status: 'requested' | 'returned' | 'rejected';
+  reason: string;
+  decidedBy: string;
+  decidedByName: string;
+  decidedAtIso: string;
+  sentAgainAtIso?: string;
+}
 export type PaymentType = 'cash' | 'bank' | 'credit' | 'check' | 'mixed';
 
 export interface InvoiceLineInput {
@@ -314,6 +351,19 @@ export interface SourceTrace {
   actorName?: string;
   timestampIso?: string;
   lineRef?: string;
+  /** Set when the figure belongs to one document: what has happened to it. A computed total has none. */
+  stages?: DocumentStage[];
+}
+
+export interface DocumentStage {
+  id: 'prepared' | 'approved' | 'posted' | 'taken_back';
+  titleFa: string;
+  done: boolean;
+  by?: string;
+  atIso?: string;
+  /** Why it has not happened, or what was not recorded. */
+  note?: string;
+  refFa?: string;
 }
 
 export interface InvoiceInput {
@@ -359,6 +409,13 @@ export interface BatchAllocationRecord {
   qty: number;
 }
 
+export interface ReceiptCostDifference {
+  receiptId: string;
+  byProduct: Array<{ productId: string; qty: number; differenceRial: number }>;
+  /** The part that belongs to units which had already left stock; the entry puts it in 5200. */
+  soldRial: number;
+}
+
 export interface InvoiceRecord extends ComputedInvoice {
   id: string;
   businessId: string;
@@ -378,12 +435,18 @@ export interface InvoiceRecord extends ComputedInvoice {
   cheque?: ChequeDetails;
   /** OCR purchase bill: GRN owns stock quantity and valuation layers. */
   inventoryReceiptManaged?: boolean;
-  /** The sale a sale return takes goods back from. */
+  /** The sale a sale return takes goods back from, or the purchase a purchase return sends back. */
   originalInvoiceId?: string;
+  /** The part of the cost that already left stock with the deliveries of the order and waits in 1210. */
+  deliveredCostRial?: number;
+  /** Purchase return: a person said that the purchase of these goods is not recorded here. */
+  withoutOriginalInvoice?: true;
   /** Cost of the goods a purchase return took out of stock; its price may differ. */
   stockCostRial?: number;
   /** The goods receipt this purchase invoice was made from. */
   goodsReceiptId?: string;
+  /** What this purchase invoice charges beyond (or below) the price its goods were received at. */
+  receiptCostDifference?: ReceiptCostDifference;
   /** The warehouse return this return invoice credits. */
   customerReturnId?: string;
   /** Credit of a warehouse return: quality control already put the goods back, the invoice moves none. */
@@ -391,6 +454,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   /** What is still unpaid after settlements; the server sets it when a settlement was allocated to the invoice. */
   openBalanceRial?: number;
   status: InvoiceStatus;
+  /** Absent until somebody returns or rejects the draft. */
+  approval?: ApprovalRequest;
   partyId: string;
   partyName: string;
   issueDateIso: string;
@@ -401,7 +466,15 @@ export interface InvoiceRecord extends ComputedInvoice {
   confirmedAt?: string;
   /** Who posted the document; documents posted before this was recorded do not have it. */
   confirmedBy?: string;
+  /** The number it had as a draft, when posting gave it another one. */
+  draftNumber?: string;
   reversedByEntryId?: string;
+  /** Why it was taken back and by whom; documents reversed before this was recorded do not have it. */
+  reversal?: { reason: string; byUserId: string; byName: string; atIso: string };
+  /** A purchase bill that differed from its order or receipt and was posted anyway: what differed, why, and by whom. */
+  acceptedDifference?: { reason: string; notes: string[]; byUserId: string; byName: string; atIso: string };
+  /** Who last corrected the amounts of a purchase draft; they may not accept what still differs. */
+  linesCorrectedBy?: string;
   moadianStatus?: MoadianPrepResult;
   version?: number;
   updatedAt?: string;
@@ -409,7 +482,8 @@ export interface InvoiceRecord extends ComputedInvoice {
 
 export type CheckDirection = 'receivable' | 'payable';
 /** `cancelled`: the invoice or payment the cheque belonged to was reversed. */
-export type CheckStatus = 'in_flow' | 'deposited' | 'cleared' | 'bounced' | 'endorsed' | 'cancelled';
+/** `returned`: handed back to the person who wrote it, or ours taken back; the debt it covered is open. */
+export type CheckStatus = 'in_flow' | 'deposited' | 'cleared' | 'bounced' | 'endorsed' | 'returned' | 'cancelled';
 
 export interface ChequeDetails {
   sayadId: string;
@@ -435,6 +509,12 @@ export interface CheckRecord {
   endorsedToPartyName?: string;
   invoiceId?: string;
   settlementPaymentId?: string;
+  /** Why and on which day it last bounced; absent for cheques that bounced before this was asked. */
+  bounceReason?: string;
+  bouncedDateIso?: string;
+  /** Why and on which day it was given back (or ours was taken back). */
+  returnedReason?: string;
+  returnedDateIso?: string;
   notes?: string;
   version?: number;
   createdAt: string;
@@ -461,10 +541,13 @@ export type AccountCode =
   | '1120' // اسناد دریافتنی (چک‌ها)
   | '1150' // مساعده و وام پرسنل
   | '1200' // موجودی کالا
+  | '1210' // کالای تحویل‌شدهٔ بدون فاکتور
   | '1310' // مالیات ارزش افزوده خرید (قابل تهاتر)
+  | '1500' // دارایی‌های ثابت
   | '2100' // حساب‌های پرداختنی
   | '2120' // اسناد پرداختنی (چک‌های صادرشده)
   | '2200' // مالیات بر ارزش افزوده فروش
+  | '2300' // وام‌ها و تسهیلات دریافتی
   | '3100' // سرمایه و مانده افتتاحیه
   | '4100' // درآمد فروش
   | '4110' // تخفیفات و برگشت از فروش
@@ -486,7 +569,7 @@ export interface JournalEntry {
   id: string;
   businessId: string;
   dateIso: string;
-  referenceType: 'invoice' | 'check' | 'expense' | 'reversal' | 'opening' | 'inventory' | 'manual';
+  referenceType: 'invoice' | 'check' | 'expense' | 'reversal' | 'opening' | 'inventory' | 'manual' | 'asset' | 'loan';
   referenceId: string;
   description: string;
   lines: JournalLine[];
@@ -494,6 +577,8 @@ export interface JournalEntry {
   createdAt: string;
   isReversal?: boolean;
   reversesEntryId?: string;
+  /** The entry that took this one back. Read from the books, never stored. */
+  reversedByEntryId?: string;
 }
 
 export interface AccountBalanceRow {
@@ -577,6 +662,7 @@ export interface OcrReviewItem {
   computedCheck?: ComputedInvoice;
   fields: ReviewField[];
   status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
   verifiedFields?: string[];
   createdAt: string;
   providerName: string;
@@ -691,12 +777,18 @@ export interface BalanceSheetSummary {
     inputVatCreditRial?: number;
     /** Advances and loans the staff still owe (1150). */
     staffReceivableRial?: number;
+    /** What fixed assets cost (1500); absent when none is on the books. */
+    fixedAssetsRial?: number;
+    /** Cost of goods that left on a delivery and wait for their invoice (1210). */
+    deliveredNotInvoicedRial?: number;
     totalAssetsRial: number;
   };
   liabilities: {
     accountsPayableRial: number;
     notesPayableRial: number;
     vatPayableRial: number;
+    /** Loan principal still owed (2300); absent when there is none. */
+    loansPayableRial?: number;
     totalLiabilitiesRial: number;
   };
   equity: {
@@ -717,6 +809,10 @@ export interface CashFlowStatementSummary {
   operatingCashInRial: number;
   operatingCashOutRial: number;
   netOperatingCashFlowRial: number;
+  /** Cash and bank money paid for fixed assets (negative), less what came back for them; absent when there is none. */
+  fixedAssetsCashRial?: number;
+  /** Loans received in cash or bank, less the principal paid back; absent when there is none. */
+  loanFinancingRial?: number;
   endingCashAndBankRial: number;
   trace: SourceTrace;
 }
@@ -779,6 +875,8 @@ export interface EmployeeRecord {
   advancesRial: number;
   hireDateIso: string;
   status: 'active' | 'inactive';
+  /** The last day of work, once it has ended. */
+  endDateIso?: string;
   createdAt: string;
 }
 
@@ -794,6 +892,8 @@ export interface FixedAssetRecord {
   salvageValueRial: number;
   status: 'active' | 'disposed';
   createdAt: string;
+  /** True when a journal entry holds its cost. Read from the books, never stored. */
+  inLedger?: boolean;
 }
 
 export interface LoanObligation {
@@ -806,6 +906,10 @@ export interface LoanObligation {
   nextDueDateIso: string;
   notes?: string;
   createdAt: string;
+  /** True when a journal entry holds the debt. Read from the books, never stored. */
+  inLedger?: boolean;
+  /** Principal still owed by the books; absent while the loan is not on the books. */
+  balanceRial?: number;
 }
 
 export interface DuplicatePartyMatch {

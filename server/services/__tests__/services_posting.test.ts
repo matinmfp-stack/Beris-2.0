@@ -131,7 +131,7 @@ describe('selling a service', () => {
     const db = makeDb(method);
     post(db, 'purchase', [goods(400, 10)]);
     const inv = post(db, 'sale', [goods(1_000, 2), service(1_000)], { invoiceDiscountRial: 77, taxRateBps: 1000, paidCashRial: 500 });
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     const [original, reversal] = entries(db, inv.id);
     expect(reversal.isReversal).toBe(true);
     expect(reversal.lines.map((l) => [l.accountCode, l.creditRial, l.debitRial])).toEqual(original.lines.map((l) => [l.accountCode, l.debitRial, l.creditRial]));
@@ -157,7 +157,7 @@ describe('returning a service', () => {
     expect([balance(db, '4110'), balance(db, '4200'), balance(db, '5200')]).toEqual([2_000, -2_000, 400]);
     expect(stockRows(db, 'srv')).toEqual(NOTHING);
     expect(stockRows(db, 'prd').qty).toBe(9);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '4110'), balance(db, '5200'), stockRows(db, 'prd').qty]).toEqual([0, 800, 8]);
     expect(stockRows(db, 'srv')).toEqual(NOTHING);
   });
@@ -181,7 +181,7 @@ describe('buying a service', () => {
     expect(balance(db, '1200') + balance(db, '6100')).toBe(900 + 1_899);
     expect(computeInventoryLedgerPosition(db, actor.businessId)).toMatchObject({ gapRial: 0, servicesInStockRial: 0, quantityMismatches: [] });
     expect(stockRows(db, 'srv')).toEqual(NOTHING);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '6100'), balance(db, '1200'), stockRows(db, 'prd').qty]).toEqual([900, 0, 0]);
     expect(stockRows(db, 'srv')).toEqual(NOTHING);
   });
@@ -191,7 +191,7 @@ describe('buying a service', () => {
     post(db, 'purchase', [service(900)]);
     const ret = post(db, 'purchase_return', [service(900)]);
     expect([balance(db, '6100'), balance(db, '2100')]).toEqual([0, 0]);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '6100'), stockRows(db, 'srv')]).toEqual([900, NOTHING]);
   });
 

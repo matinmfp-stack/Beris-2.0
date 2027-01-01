@@ -230,13 +230,17 @@ export interface PayrollLine {
   taxAndInsuranceEstimateRial: number; // نیازمند تایید مشاور/منبع رسمی
   netPayableRial: number;
   costCenterId: string;
+  /** What posting the list really took off the advance of this person; absent until it is posted. */
+  advanceRecoveredRial?: number;
 }
 
 export interface PayrollRun {
   id: string;
   periodJalali: string; // مثل "1405-09"
-  status: 'draft' | 'accountant_review' | 'approved' | 'batch_paid' | 'posted';
+  status: 'draft' | 'accountant_review' | 'approved' | 'batch_paid' | 'posted' | 'reversed';
   policyDisclaimerFa: string;
   lines: PayrollLine[];
   journalEntryId?: string;
+  /** Why it was taken back. */
+  reversalReason?: string;
 }

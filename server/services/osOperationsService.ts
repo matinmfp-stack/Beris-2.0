@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { ACCOUNT_NAMES, assertJournalBalanced } from '../../src/engine/accounting.ts';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
+import { ACCOUNT_NAMES, assertJournalBalanced, createReversalJournal } from '../../src/engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type {
@@ -16,8 +17,11 @@ import {
   buildOcrDocumentDraft,
   buildPodHandoffFromOcr,
   computePayrollRun,
+  parsePayrollPeriod,
+  PAYROLL_STATUS_FA,
   payrollHeldBack,
   payrollPeriodKey,
+  payrollPeriodLabel,
   type ComputePayrollRunInput,
   createDefaultUserPolicy,
   deriveDefaultHandoffStateFromStage,
@@ -38,7 +42,7 @@ import type {
 import { revokeAllUserSessions } from '../auth.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import { assertActorPermission, enforceSegregationOfDuties, resolveActorAuth, sodAudit } from './actorAuthorization.ts';
-import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { HttpServiceError, insertJournalEntryRow, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
 import { runInTransaction } from './transaction.ts';
@@ -78,7 +82,9 @@ const PAYROLL_TRANSITIONS: Record<PayrollRun['status'], PayrollRun['status'][]> 
   accountant_review: ['approved', 'draft'],
   approved: ['batch_paid'],
   batch_paid: ['posted'],
+  // A list that is settled is taken back by reversePayrollRunTx, not by a step.
   posted: [],
+  reversed: [],
 };
 
 /** Refuses to take the business away from its last active owner; only an owner could ever give it back. */
@@ -95,6 +101,22 @@ export function assertNotLastOwner(db: DatabaseSync, businessId: string, userId:
       409,
       'این حساب تنها مالک فعال کسب‌وکار است. اول یک مالک دیگر تعیین کنید، بعد نقش یا وضعیت آن را تغییر دهید.'
     );
+  }
+}
+
+/** The first active owner runs the business with full trust, so nobody else signs them out, demotes them or sets their password. */
+export function assertNotFoundingOwner(db: DatabaseSync, actor: LifecycleActor, userId: string): void {
+  if (userId === actor.userId) return;
+  const founder = db
+    .prepare(
+      `SELECT u.id FROM users u
+       LEFT JOIN user_policies p ON p.user_id = u.id AND p.business_id = u.business_id
+       WHERE u.business_id = ? AND u.role = 'owner' AND COALESCE(p.active, 1) = 1
+       ORDER BY u.created_at, u.rowid LIMIT 1`
+    )
+    .get(actor.businessId) as { id: string } | undefined;
+  if (founder?.id === userId) {
+    throw new HttpServiceError(403, 'این حساب مالک اصلی کسب‌وکار است؛ نقش، وضعیت و رمز آن را فقط خودش تغییر می‌دهد.');
   }
 }
 
@@ -198,6 +220,7 @@ export function upsertUserPolicyTx(
     };
 
     if (userRow.role === 'owner' && existing.active && (nextPolicy.role !== 'admin' || !nextPolicy.active)) {
+      assertNotFoundingOwner(db, actor, userRow.id);
       assertNotLastOwner(db, actor.businessId, userRow.id);
     }
 
@@ -353,7 +376,6 @@ export function createPodHandoffTx(
     assignedToUserId?: string;
     amountRial?: number;
     lowConfidenceFields?: string[];
-    stage?: LifecycleStage;
     sourceId?: string;
     sourceType?: DocumentSourceTrace['sourceType'];
   }
@@ -399,9 +421,8 @@ export function createPodHandoffTx(
       }
     }
 
-    const requestedStage: LifecycleStage =
-      params.stage && VALID_STAGES.has(params.stage) ? params.stage : 'handed_off';
-    const canonicalState = deriveDefaultHandoffStateFromStage(requestedStage);
+    // A handoff always starts as sent; the people it concerns move it from there.
+    const canonicalState = deriveDefaultHandoffStateFromStage('handed_off');
     const stage: LifecycleStage = deriveStageFromHandoffState(canonicalState);
     const amountRial =
       typeof params.amountRial === 'number' && Number.isSafeInteger(params.amountRial) && params.amountRial >= 0
@@ -605,7 +626,7 @@ export function transitionHandoffStageTx(
       action: 'تغییر وضعیت ارجاع غرفه',
       targetType: 'pod_handoff',
       targetId: row.id,
-      summary: `تغییر وضعیت «${row.title_fa}» از ${row.stage} به ${derivedStage}`,
+      summary: `تغییر وضعیت «${row.title_fa}» از «${statusLabelFa(row.stage)}» به «${statusLabelFa(derivedStage)}»`,
       beforeJson: JSON.stringify({ stage: row.stage, actionState: row.action_state }),
       afterJson: JSON.stringify({ stage: derivedStage, actionState: nextCanonicalState }),
     });
@@ -893,6 +914,15 @@ export function handoffOcrReviewToPodTx(
 }
 
 const PAYROLL_SETTLED = new Set<PayrollRun['status']>(['approved', 'batch_paid', 'posted']);
+/** For each step: the stages another list of the month must not have reached with the same person. */
+const PAYROLL_TAKEN_BY: Partial<Record<PayrollRun['status'], ReadonlySet<PayrollRun['status']>>> = {
+  approved: PAYROLL_SETTLED,
+  batch_paid: new Set<PayrollRun['status']>(['batch_paid', 'posted']),
+  posted: new Set<PayrollRun['status']>(['posted']),
+};
+/** A list that is not approved yet and whose month cannot be read can go no further, so it holds nothing back either. */
+const isUnreadableDraft = (r: { period_jalali: string; status: PayrollRun['status'] }) =>
+  !PAYROLL_SETTLED.has(r.status) && !parsePayrollPeriod(r.period_jalali);
 
 interface PayrollRunRow {
   id: string;
@@ -909,11 +939,16 @@ function loadPayrollRuns(db: DatabaseSync, businessId: string): PayrollRunRow[] 
   ).map(({ lines_json, ...r }) => ({ ...r, lines: JSON.parse(lines_json) as PayrollLine[] }));
 }
 
-/** People who are already in an approved, paid or posted list of this period. */
-function paidInPeriod(runs: PayrollRunRow[], periodKey: string, exceptRunId?: string): Set<string> {
+/** People who are already in another list of this period that reached one of these stages: approved, paid or posted unless told otherwise. */
+function paidInPeriod(
+  runs: PayrollRunRow[],
+  periodKey: string,
+  exceptRunId?: string,
+  stages: ReadonlySet<PayrollRun['status']> = PAYROLL_SETTLED
+): Set<string> {
   return new Set(
     runs
-      .filter((r) => r.id !== exceptRunId && PAYROLL_SETTLED.has(r.status) && payrollPeriodKey(r.period_jalali) === periodKey)
+      .filter((r) => r.id !== exceptRunId && stages.has(r.status) && payrollPeriodKey(r.period_jalali) === periodKey)
       .flatMap((r) => r.lines.map((l) => l.employeeId))
   );
 }
@@ -957,10 +992,11 @@ export function createPayrollRunTx(
   return runInTransaction(db, () => {
     assertActorPermission(db, actor, 'hr.payroll.prepare', {}, 'دسترسی به ایجاد لیست حقوق و دستمزد مجاز نیست.');
 
-    const periodJalali = String(params.periodJalali || '').trim();
-    if (periodJalali.length < 4) {
-      throw new HttpServiceError(400, 'دوره شمسی لیست حقوق (مثلاً ۱۴۰۵/۱۰) الزامی است.');
+    if (!parsePayrollPeriod(params.periodJalali)) {
+      throw new HttpServiceError(400, 'دورهٔ لیست حقوق باید یک سال و یک ماه شمسی باشد، مثلاً ۱۴۰۵/۱۰.');
     }
+    const periodJalali = payrollPeriodKey(params.periodJalali);
+    const periodLabel = payrollPeriodLabel(periodJalali);
 
     const employees = (
       db
@@ -997,15 +1033,19 @@ export function createPayrollRunTx(
     }
 
     const runs = loadPayrollRuns(db, actor.businessId);
-    const periodKey = payrollPeriodKey(periodJalali);
-    const samePeriod = runs.filter((r) => payrollPeriodKey(r.period_jalali) === periodKey);
+    const samePeriod = runs.filter((r) => payrollPeriodKey(r.period_jalali) === periodJalali);
     if (samePeriod.some((r) => r.status === 'accountant_review')) {
-      throw new HttpServiceError(409, `لیست حقوق ${periodJalali} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
+      throw new HttpServiceError(409, `لیست حقوق ${periodLabel} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
     }
-    const paid = paidInPeriod(runs, periodKey);
-    const unpaid = employees.filter((e) => e.status === 'active' && !paid.has(e.id));
+    // A file without a salary is a person whose pay is not known yet, not someone who is paid nothing.
+    const salaried = employees.filter((e) => e.status === 'active' && e.baseSalaryRial > 0);
+    if (salaried.length === 0) {
+      throw new HttpServiceError(400, 'برای هیچ همکار فعالی حقوق پایه ثبت نشده است؛ اول حقوق پایه را در پرونده‌اش وارد کنید.');
+    }
+    const paid = paidInPeriod(runs, periodJalali);
+    const unpaid = salaried.filter((e) => !paid.has(e.id));
     if (unpaid.length === 0) {
-      throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای دوره ${periodJalali} قبلاً تأیید یا ثبت شده است.`);
+      throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای ${periodLabel} قبلاً تأیید یا ثبت شده است.`);
     }
     // A draft is only a calculation: the new one takes its place.
     const replaced = samePeriod.filter((r) => r.status === 'draft');
@@ -1014,7 +1054,7 @@ export function createPayrollRunTx(
     // An advance that another open list already holds back is not there to be held back again.
     const promised = new Map<string, number>();
     for (const r of runs) {
-      if (r.status === 'posted' || replaced.includes(r)) continue;
+      if (r.status === 'posted' || r.status === 'reversed' || replaced.includes(r) || isUnreadableDraft(r)) continue;
       for (const l of r.lines) promised.set(l.employeeId, (promised.get(l.employeeId) ?? 0) + payrollHeldBack(l).advanceRial);
     }
     const payable = unpaid.map((e) => ({ ...e, advancesRial: Math.max(0, e.advancesRial - (promised.get(e.id) ?? 0)) }));
@@ -1058,7 +1098,7 @@ export function createPayrollRunTx(
       action: 'ایجاد پیش‌نویس حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: run.id,
-      summary: `لیست حقوق ${run.periodJalali} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}${replaced.length > 0 ? '؛ جایگزین پیش‌نویس قبلی همین دوره' : ''}`,
+      summary: `لیست حقوق ${periodLabel} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}${replaced.length > 0 ? '؛ جایگزین پیش‌نویس قبلی همین دوره' : ''}`,
       ...(replaced.length > 0 ? { beforeJson: JSON.stringify(replaced) } : {}),
     });
 
@@ -1066,10 +1106,116 @@ export function createPayrollRunTx(
   });
 }
 
+/**
+ * What a posted list took off the advance of each person. Lists posted before this was kept on the line answer
+ * only when it cannot have been anything else; null means it is not known.
+ */
+function recoveredAdvances(
+  db: DatabaseSync,
+  lines: PayrollLine[],
+  entry: { lines: JournalEntry['lines']; createdAt: string }
+): Map<string, number> | null {
+  if (lines.every((l) => l.advanceRecoveredRial !== undefined)) return new Map(lines.map((l) => [l.employeeId, l.advanceRecoveredRial!]));
+  const held = lines.map((l) => ({ employeeId: l.employeeId, ...payrollHeldBack(l) }));
+  const credited = entry.lines.filter((l) => l.accountCode === '1150').reduce((sum, l) => sum + l.creditRial, 0);
+  if (held.reduce((sum, h) => sum + h.advanceRial + h.loanRial, 0) !== credited) return null;
+  // Before advances were on the books, a list could hold back more than was owed without leaving a trace of it.
+  const opened = db.prepare('SELECT 1 FROM journal_entries WHERE id = ? AND created_at <= ?');
+  if (held.some((h) => h.advanceRial > 0 && !opened.get(`jrn_adv_open_${h.employeeId}`, entry.createdAt))) return null;
+  return new Map(held.map((h) => [h.employeeId, h.advanceRial]));
+}
+
+/**
+ * Takes back a list that was approved, paid or posted. What it posted gets a mirror entry dated today and the
+ * advances it recovered are owed again; the list stays, with the reason, and its month is free for a corrected one.
+ */
+export function reversePayrollRunTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  params: { runId: string; expectedStatus: unknown; reason: unknown }
+): { runId: string; status: 'reversed'; reversalEntryId?: string } {
+  const denied = 'برگرداندن لیست حقوق فقط برای مدیر یا حسابدارِ دارای دسترسی حقوق مجاز است.';
+  assertActorPermission(db, actor, 'finance.payroll.approve', {}, denied);
+  const reason = typeof params.reason === 'string' ? params.reason.trim().slice(0, 200) : '';
+  if (reason.length < 3) throw new HttpServiceError(400, 'دلیل برگرداندن لیست حقوق را بنویسید.');
+  if (typeof params.expectedStatus !== 'string' || !params.expectedStatus) throw new HttpServiceError(400, 'مرحلهٔ این لیست حقوق مشخص نیست.');
+
+  return runInTransaction(db, () => {
+    const row = db.prepare('SELECT id, period_jalali, status, lines_json, journal_entry_id FROM payroll_runs WHERE id = ? AND business_id = ?').get(params.runId, actor.businessId) as
+      | { id: string; period_jalali: string; status: PayrollRun['status']; lines_json: string; journal_entry_id: string | null }
+      | undefined;
+    if (!row) throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
+    if (row.status === 'reversed') throw new HttpServiceError(409, 'این لیست حقوق پیش‌تر برگردانده شده است.');
+    if (row.status !== params.expectedStatus) {
+      throw new HttpServiceError(409, `این لیست حقوق اکنون «${PAYROLL_STATUS_FA[row.status]}» است؛ چیزی عوض نشد. صفحه را تازه کنید.`);
+    }
+    if (!PAYROLL_SETTLED.has(row.status)) {
+      throw new HttpServiceError(409, 'این لیست هنوز تأیید نشده است و برگرداندن نمی‌خواهد؛ به پیش‌نویس برگردانید یا لیست تازه بسازید.');
+    }
+
+    const lines = JSON.parse(row.lines_json) as PayrollLine[];
+    const periodLabel = payrollPeriodLabel(row.period_jalali);
+    const nowIso = new Date().toISOString();
+    let reversalEntryId: string | undefined;
+    if (row.status === 'posted') {
+      assertActorPermission(db, actor, 'finance.payroll.post', {}, denied);
+      const entry = db
+        .prepare(
+          `SELECT * FROM journal_entries j WHERE j.id = ? AND j.business_id = ?
+             AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.business_id = j.business_id AND r.reverses_entry_id = j.id)`
+        )
+        .get(row.journal_entry_id, actor.businessId) as
+        | { id: string; date_iso: string; description: string; lines_json: string; created_by: string; created_at: string }
+        | undefined;
+      if (!entry) throw new HttpServiceError(409, 'سند این لیست حقوق در دفتر پیدا نشد و خودکار برگردانده نمی‌شود.');
+      const original: JournalEntry = {
+        id: entry.id, businessId: actor.businessId, dateIso: entry.date_iso, referenceType: 'expense', referenceId: row.id,
+        description: entry.description, lines: JSON.parse(entry.lines_json), createdBy: entry.created_by, createdAt: entry.created_at,
+      };
+      // Like an expense: a closed period is closed for taking back too.
+      assertPostingDateOpen(db, actor.businessId, original.dateIso);
+      assertPostingDateOpen(db, actor.businessId, todayIsoDate());
+
+      const recovered = recoveredAdvances(db, lines, original);
+      if (!recovered) {
+        throw new HttpServiceError(409, 'این لیست با نسخهٔ قدیمی برنامه ثبت شده و معلوم نیست از مساعدهٔ هر نفر دقیقاً چقدر کم شده است؛ خودکار برگردانده نمی‌شود.');
+      }
+      const giveBack = db.prepare('UPDATE employees SET advances_rial = advances_rial + ? WHERE id = ? AND business_id = ?');
+      for (const l of lines) {
+        const rial = recovered.get(l.employeeId) ?? 0;
+        if (rial > 0 && Number(giveBack.run(rial, l.employeeId, actor.businessId).changes) !== 1) {
+          throw new HttpServiceError(409, `پروندهٔ «${l.employeeName}» پیدا نشد و مساعدهٔ او برنگشت؛ چیزی عوض نشد.`);
+        }
+      }
+      const reversal = createReversalJournal(original, reason, actor.userId, todayIsoDate(), nowIso);
+      insertJournalEntryRow(db, reversal);
+      reversalEntryId = reversal.id;
+    }
+
+    db.prepare("UPDATE payroll_runs SET status = 'reversed', reversal_reason = ?, updated_at = ? WHERE id = ? AND business_id = ?").run(
+      reason, nowIso, row.id, actor.businessId
+    );
+    insertAuditLogRow(db, {
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'برگرداندن لیست حقوق',
+      targetType: 'payroll_run',
+      targetId: row.id,
+      summary: `لیست حقوق ${periodLabel} از «${PAYROLL_STATUS_FA[row.status]}» برگردانده شد (${reason})`,
+      beforeJson: JSON.stringify({ status: row.status }),
+      afterJson: JSON.stringify({ status: 'reversed', reason, reversalEntryId: reversalEntryId ?? null }),
+    });
+    return { runId: row.id, status: 'reversed', reversalEntryId };
+  });
+}
+
+/** Moves a list one step. A press that comes late or twice is refused with the stage the list is in now. */
 export function transitionPayrollRunTx(
   db: DatabaseSync,
   actor: LifecycleActor,
-  params: { runId: string; nextStatus: PayrollRun['status'] }
+  params: { runId: string; nextStatus: PayrollRun['status']; /** The stage the person saw when they pressed. */ expectedStatus?: string }
 ): { payrollRun: PayrollRun; journalEntry?: JournalEntry } {
   return runInTransaction(db, () => {
     const row = db
@@ -1091,11 +1237,13 @@ export function transitionPayrollRunTx(
       throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
     }
 
-    const allowedNext = PAYROLL_TRANSITIONS[row.status] ?? [];
-    if (!allowedNext.includes(params.nextStatus)) {
+    const nextLabel = PAYROLL_STATUS_FA[params.nextStatus];
+    if (!nextLabel) throw new HttpServiceError(400, 'مرحلهٔ خواسته‌شده برای لیست حقوق شناخته نشد.');
+    const isStale = params.expectedStatus !== undefined && params.expectedStatus !== row.status;
+    if (isStale || !(PAYROLL_TRANSITIONS[row.status] ?? []).includes(params.nextStatus)) {
       throw new HttpServiceError(
-        400,
-        `تغییر وضعیت از «${row.status}» به «${params.nextStatus}» مجاز نیست.`
+        409,
+        `این لیست حقوق اکنون «${PAYROLL_STATUS_FA[row.status]}» است و به «${nextLabel}» نرفت؛ چیزی عوض نشد. صفحه را تازه کنید.`
       );
     }
 
@@ -1124,13 +1272,20 @@ export function transitionPayrollRunTx(
         : null;
 
     const lines = JSON.parse(row.lines_json) as PayrollLine[];
-    if (params.nextStatus === 'approved') {
-      const paid = paidInPeriod(loadPayrollRuns(db, actor.businessId), payrollPeriodKey(row.period_jalali), row.id);
+    const periodLabel = payrollPeriodLabel(row.period_jalali);
+    if (params.nextStatus !== 'draft' && isUnreadableDraft(row)) {
+      throw new HttpServiceError(409, `ماهِ لیست حقوق «${row.period_jalali}» معلوم نیست؛ با انتخاب سال و ماه لیست تازه بسازید.`);
+    }
+    const takenBy = PAYROLL_TAKEN_BY[params.nextStatus];
+    if (takenBy) {
+      const paid = paidInPeriod(loadPayrollRuns(db, actor.businessId), payrollPeriodKey(row.period_jalali), row.id, takenBy);
       const twice = lines.filter((l) => paid.has(l.employeeId)).map((l) => `«${l.employeeName}»`);
       if (twice.length > 0) {
         throw new HttpServiceError(
           409,
-          `حقوق ${twice.join('، ')} برای دوره ${row.period_jalali} قبلاً در لیست دیگری تأیید شده است؛ این لیست را به پیش‌نویس برگردانید و دوباره بسازید.`
+          params.nextStatus === 'approved'
+            ? `حقوق ${twice.join('، ')} برای ${periodLabel} قبلاً در لیست دیگری تأیید شده است؛ این لیست را به پیش‌نویس برگردانید و دوباره بسازید.`
+            : `حقوق ${twice.join('، ')} برای ${periodLabel} قبلاً در لیست دیگری پرداخت یا ثبت شده است؛ این لیست دوباره ثبت نمی‌شود.`
         );
       }
     }
@@ -1159,6 +1314,7 @@ export function transitionPayrollRunTx(
         db.prepare('UPDATE employees SET advances_rial = advances_rial - ? WHERE id = ? AND business_id = ?').run(
           recoveredRial, l.employeeId, actor.businessId
         );
+        l.advanceRecoveredRial = recoveredRial;
         totalTaxAndInsurance += heldBack.taxAndInsuranceRial;
         totalAdvanceAndLoan += recoveredRial + heldBack.loanRial;
       }
@@ -1221,7 +1377,7 @@ export function transitionPayrollRunTx(
         dateIso: todayIsoDate(),
         referenceType: 'expense',
         referenceId: row.id,
-        description: `ثبت سند کامل حقوق و دستمزد ${row.period_jalali} (ناخالص ${formatToman(totalGross)} / خالص ${formatToman(totalNet)} / کسورات و تعهدات ${formatToman(totalTaxAndInsurance + totalAdvanceAndLoan)})`,
+        description: `ثبت سند کامل حقوق و دستمزد ${periodLabel} (ناخالص ${formatToman(totalGross)} / خالص ${formatToman(totalNet)} / کسورات و تعهدات ${formatToman(totalTaxAndInsurance + totalAdvanceAndLoan)})`,
         lines: journalLines,
         createdBy: actor.userId,
         createdAt: nowIso,
@@ -1248,9 +1404,10 @@ export function transitionPayrollRunTx(
       createdJournal = journal;
     }
 
-    db.prepare(
-      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, updated_at = ? WHERE id = ? AND business_id = ?'
-    ).run(params.nextStatus, journalEntryId ?? null, nowIso, row.id, actor.businessId);
+    const moved = db.prepare(
+      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, lines_json = ?, updated_at = ? WHERE id = ? AND business_id = ? AND status = ?'
+    ).run(params.nextStatus, journalEntryId ?? null, JSON.stringify(lines), nowIso, row.id, actor.businessId, row.status);
+    if (Number(moved.changes) !== 1) throw new HttpServiceError(409, 'وضعیت این لیست حقوق هم‌زمان عوض شد؛ صفحه را تازه کنید.');
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
@@ -1260,7 +1417,7 @@ export function transitionPayrollRunTx(
       action: 'به‌روزرسانی وضعیت حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: row.id,
-      summary: `وضعیت لیست حقوق ${row.period_jalali} به «${params.nextStatus}» تغییر یافت`,
+      summary: `وضعیت لیست حقوق ${periodLabel} به «${nextLabel}» تغییر یافت`,
       beforeJson: JSON.stringify({ status: row.status }),
       afterJson: JSON.stringify({ status: params.nextStatus, journalEntryId, ...sodAudit(sodException) }),
     });

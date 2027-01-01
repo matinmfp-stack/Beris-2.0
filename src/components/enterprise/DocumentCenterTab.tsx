@@ -6,6 +6,8 @@ import { mutateApiJson } from '../../lib/apiClient.ts';
 import { GlassCard } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { useAsyncAction } from './useAsyncAction.ts';
+import { DateInput } from '../forms/DateInput.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 
 export interface DocumentsOverview {
   documents: Array<{
@@ -32,7 +34,7 @@ interface Props {
 }
 
 export function DocumentCenterTab({ data, authToken, onSuccess, onError }: Props) {
-  const { lang, t } = useI18n();
+  const { lang, t, formatDate } = useI18n();
   const isEn = lang === 'en';
   const fmtNum = (n: number) => (isEn ? String(n) : toPersianDigits(n));
 
@@ -103,17 +105,19 @@ export function DocumentCenterTab({ data, authToken, onSuccess, onError }: Props
             <option value="internal">{t('داخلی (عمومی شرکت)', 'Internal')}</option>
             <option value="restricted">{t('محرمانه (مدیریت/مالی)', 'Restricted')}</option>
           </select>
-          <input
-            type="date"
+          <DateInput
+            ariaLabel={t('تاریخ انقضا', 'Expiration date')}
+            placeholder={t('تاریخ انقضا (اختیاری)', 'Expires (optional)')}
             value={expiresAt}
-            onChange={(e) => setExpiresAt(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
-            title={t('تاریخ انقضا', 'Expiration date')}
+            onChange={setExpiresAt}
+            className="w-full min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
           />
           <button
             type="button"
             disabled={isBusy('create')}
-            onClick={() => void handleCreateDoc()}
+            onClick={(e) => {
+              if (!goToUnreadNumber(e.currentTarget.parentElement)) void handleCreateDoc();
+            }}
             className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
           >
             {t('ثبت سند', 'Create Document')}
@@ -156,7 +160,7 @@ export function DocumentCenterTab({ data, authToken, onSuccess, onError }: Props
                     )}
                     {doc.isExpiringSoon && (
                       <span className="text-[12px] text-[var(--status-warning)] font-semibold">
-                        {t('نزدیک به انقضا:', 'Expiring soon:')} {doc.expiresAtIso}
+                        {t('نزدیک به انقضا:', 'Expiring soon:')} {doc.expiresAtIso && formatDate(doc.expiresAtIso)}
                       </span>
                     )}
                   </div>

@@ -5,7 +5,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { computeLiquiditySummary, computePartyBalances, getCheckReminderStage } from '../engine/accounting.ts';
+import { computeLiquiditySummary, getCheckReminderStage, knownPartyBalances } from '../engine/accounting.ts';
 import { findExpiringBatches, isLowStock } from '../engine/inventory.ts';
 import { todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
@@ -71,13 +71,7 @@ export function ContextualAiPanel({
       60
     );
     const liquidity = computeLiquiditySummary(workspace.journalEntries, workspace.invoices, workspace.checks, today);
-    const overdueParties = computePartyBalances(
-      workspace.parties,
-      workspace.invoices,
-      workspace.checks,
-      workspace.journalEntries,
-      today
-    ).filter((p) => p.maxOverdueDays > 0 && p.netReceivableRial > 0);
+    const overdueParties = knownPartyBalances(workspace, today).filter((p) => p.maxOverdueDays > 0 && p.netReceivableRial > 0);
     const openHandoffs = (workspace.workPods ?? []).reduce(
       (s, pod) => s + pod.items.filter((i) => i.stage !== 'posted' && i.stage !== 'reversed').length,
       0

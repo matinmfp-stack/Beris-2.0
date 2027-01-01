@@ -1,4 +1,4 @@
-import { formatNumberFa } from './persian.ts';
+import { formatNumberFa, toAsciiDigits } from './persian.ts';
 
 /**
  * Documented base currency unit:
@@ -61,6 +61,17 @@ export function tomanToRial(toman: number): number {
   const rial = toman * RIALS_PER_TOMAN;
   assertIntegerRial(rial, 'تبدیل تومان به ریال');
   return rial;
+}
+
+/**
+ * An amount a person typed in toman, in rial. Digits of any script, alone or with thousands separators in
+ * their right places. A decimal, a minus sign or anything else gives null: the caller says so, it never guesses.
+ */
+export function parseTomanToRial(text: string): number | null {
+  const typed = toAsciiDigits(text).trim();
+  if (!/^(?:\d+|\d{1,3}(?:[,٬،\s]\d{3})+)$/.test(typed)) return null;
+  const rial = Number(typed.replace(/\D/g, '')) * RIALS_PER_TOMAN;
+  return Number.isSafeInteger(rial) ? rial : null;
 }
 
 export function rialToToman(rial: number): number {

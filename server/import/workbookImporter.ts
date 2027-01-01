@@ -480,7 +480,8 @@ class Importer {
     const { invoice } = this.#posting(() => createInvoiceTx(this.#db, {
       actor: this.#actor, type: 'sale', partyId: this.#partyId(rows[0].customer)!, issueDateIso: date, dueDateIso: months ? addJalaliMonths(date, months) : date,
       lines: kept.map((r) => this.#line(r.product, r.qty!, this.#money('TO', r.row, r.product, r.toman!))),
-      invoiceDiscountRial: discountRial, confirmNow, taxRateBps: 0,
+      // The file is a record of past sales: a zero in it was a zero then.
+      invoiceDiscountRial: discountRial, confirmNow, taxRateBps: 0, zeroPriceConfirmed: true, acceptOverCredit: true,
       notes: [
         `${rows[0].code || 'بدون کد در فایل'} — ${source('TO', rows.map((r) => r.row))}`,
         rows[0].terms && `تسویه: ${rows[0].terms}`,
@@ -619,11 +620,11 @@ class Importer {
     };
     let id: string;
     try {
-      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, { ...params, allocations })));
+      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, { ...params, allocations }, { repeatedSayad: true })));
       for (const a of allocations) list.find((o) => o.id === a.invoiceId)!.left -= a.amountRial;
     } catch (err) {
       if (!(err instanceof HttpServiceError) || allocations.length === 0) throw err;
-      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, params)));
+      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, params, { repeatedSayad: true })));
       this.#note(sheet, row, 'unallocated', err.message, rial);
     }
     this.#count(direction === 'receive' ? 'receipts' : 'payments');

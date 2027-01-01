@@ -37,7 +37,7 @@ const balance = (db: DatabaseSync, code: string) =>
 const layerValue = (db: DatabaseSync) =>
   Number((db.prepare('SELECT COALESCE(SUM(remaining_qty * unit_cost_rial), 0) AS v FROM stock_valuation_layers').get() as { v: number }).v);
 const stock = (db: DatabaseSync) => (db.prepare("SELECT stock_qty AS q FROM products WHERE id = 'prd'").get() as { q: number }).q;
-const reverse = (db: DatabaseSync, invoiceId: string) => reverseConfirmedInvoiceTx(db, { actor, invoiceId });
+const reverse = (db: DatabaseSync, invoiceId: string) => reverseConfirmedInvoiceTx(db, { actor, invoiceId, reason: 'ثبت اشتباه' });
 const refusal = (run: () => unknown) => {
   try { run(); } catch (e) { return e as HttpServiceError; }
   return undefined;

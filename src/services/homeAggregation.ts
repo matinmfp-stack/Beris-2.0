@@ -1,14 +1,19 @@
+import { readAutomationRule, RUNS_ON_BUTTON_FA } from '../engine/automationRules.ts';
 import {
   buildLedgerAggregate,
   computeLiquiditySummary,
   invoiceOpenBalanceRial,
   monthlyNetSalesRial,
-  computePartyBalances,
+  knownPartyBalances,
+  overdueRial,
   getCheckReminderStage,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
+import { wasSentBack } from '../engine/approvals.ts';
+import { invoiceStages } from '../engine/documentStages.ts';
 import { computeAnomalyAndCollusionRadar } from '../engine/governance.ts';
-import { computeFourBucketStock, findExpiringBatches, isLowStock } from '../engine/inventory.ts';
+import { findExpiringBatches, isLowStock } from '../engine/inventory.ts';
+import { stockBuckets } from '../lib/stockBuckets.ts';
 import { diffDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId, UserPolicy } from '../engine/osContracts.ts';
@@ -372,14 +377,7 @@ export function buildHomeDataBundle(
   const ledger =
     isFinanceKpiBranch || needsPartyBalances ? buildLedgerAggregate(workspace.journalEntries) : undefined;
   const partyBalances = needsPartyBalances
-    ? computePartyBalances(
-        workspace.parties,
-        scopedInvoices,
-        workspace.checks,
-        workspace.journalEntries,
-        asOfIso,
-        ledger
-      )
+    ? knownPartyBalances({ ...workspace, invoices: scopedInvoices }, asOfIso, ledger)
     : [];
 
   const dueChecks = workspace.checks.filter((c) => {
@@ -407,7 +405,7 @@ export function buildHomeDataBundle(
   }
 
   const pendingReviews = workspace.reviewQueue.filter((r) => r.status === 'pending');
-  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft');
+  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft' && !wasSentBack(i) && !workspace.heldDrafts?.[i.id]);
   const lowStockProducts = workspace.products.filter(isLowStock);
   const matchIssues = needsMatchIssues ? performThreeWayMatch(scopedInvoices, workspace.products) : [];
   const scopedBatches =
@@ -449,9 +447,9 @@ export function buildHomeDataBundle(
 
   // --- ROLE-SCOPED KPI SELECTION (focused, never dump every KPI on one screen) ---
   if (isInventoryRole) {
-    const fourBucketStock = computeFourBucketStock(workspace.products, scopedInvoices, scopedBatches);
+    const fourBucketStock = stockBuckets(workspace, asOfIso, activeWarehouseId);
     const totalAvailableToSell = hasProducts ? fourBucketStock.totalAvailableToSellQty : null;
-    const totalQuarantinedQty = hasProducts ? fourBucketStock.totalQuarantinedQty : null;
+    const totalHeldBackQty = hasProducts ? fourBucketStock.totalUnsellableQty + fourBucketStock.totalQuarantinedQty : null;
     pushKpi({
       id: 'kpi_available_stock',
       domain: 'inventory',
@@ -468,12 +466,12 @@ export function buildHomeDataBundle(
       tone: totalAvailableToSell !== null && totalAvailableToSell > 0 ? 'positive' : 'neutral',
       periodLabelFa: `لحظه‌ای · ${jalaliDateLabel(asOfIso)}`,
       periodLabelEn: `Live · ${asOfIso}`,
-      formulaFa: 'موجودی فیزیکی − رزروشده − قرنطینه (محاسبه ۴گانه انبار)',
-      formulaEn: 'Physical stock - reserved - quarantined (4-bucket engine)',
+      formulaFa: 'موجودی انبار − رزرو سفارش‌ها − بچ‌های منقضی یا فراخوان‌شده',
+      formulaEn: 'On hand - reserved for orders - expired or recalled lots',
       filtersFa,
       filtersEn,
-      dataSourcesFa: ['کاتالوگ کالا', 'بچ‌های انبار', 'پیش‌نویس/سفارش‌های باز'],
-      dataSourcesEn: ['Products catalog', 'Warehouse batches', 'Open orders'],
+      dataSourcesFa: ['کاتالوگ کالا', 'بچ‌های انبار', 'رزرو سفارش‌های فروش'],
+      dataSourcesEn: ['Products catalog', 'Warehouse batches', 'Order reservations'],
       permission: 'view_inventory',
       lastUpdatedIso,
       relatedRecords: fourBucketStock.rows.slice(0, 5).map((r) => ({
@@ -483,8 +481,8 @@ export function buildHomeDataBundle(
       })),
       fullPageTarget: { pillar: 'workflow', subTarget: 'inventory', labelFa: 'باز کردن کالا و انبار', labelEn: 'Open Inventory' },
       trace: {
-        label: 'موجودی قابل فروش ۴گانه',
-        formula: 'جمع (موجودی فیزیکی − رزروشده − قرنطینه) روی تمام کالاهای مجاز',
+        label: 'موجودی قابل فروش',
+        formula: 'جمع (موجودی انبار − رزرو سفارش‌ها − بچ‌های منقضی یا فراخوان‌شده) روی همهٔ کالاهایی که می‌بینید',
         documentIds: fourBucketStock.rows.slice(0, 5).map((r) => r.productId),
         details: [`تعداد کالاهای بررسی‌شده: ${toPersianDigits(fourBucketStock.rows.length)}`],
         timestampIso: lastUpdatedIso,
@@ -562,7 +560,7 @@ export function buildHomeDataBundle(
         label: 'بچ‌های نزدیک انقضا',
         formula: 'پایش تاریخ انقضای بچ‌ها در افق ۶۰ روزه با اولویت خروج FEFO',
         documentIds: expiringBatches.slice(0, 5).map((e) => e.batch.lotNumber),
-        details: [`موجودی قرنطینه‌شده فعلی: ${countText(totalQuarantinedQty, 'fa')}`],
+        details: [`منقضی، فراخوان یا در انتظار کنترل کیفیت: ${countText(totalHeldBackQty, 'fa')}`],
         timestampIso: lastUpdatedIso,
       },
     });
@@ -1367,7 +1365,7 @@ export function buildHomeDataBundle(
   const insights: IntelligenceInsightItem[] = [];
 
   if (overdueParties.length > 0 && activeRoleId !== 'warehouse' && permissions.has('view_finance')) {
-    const overdueSum = overdueParties.reduce((s, p) => s + p.netReceivableRial, 0);
+    const overdueSum = overdueParties.reduce((s, p) => s + overdueRial(p), 0);
     const worst = [...overdueParties].sort((a, b) => b.maxOverdueDays - a.maxOverdueDays)[0];
     insights.push({
       id: 'ins_overdue_aging',
@@ -1384,7 +1382,7 @@ export function buildHomeDataBundle(
       asOfIso: lastUpdatedIso,
       trace: {
         label: 'تحلیل مطالبات سررسیدگذشته',
-        formula: 'جمع مانده بدهکاری طرف‌حساب‌های دارای maxOverdueDays > 0',
+        formula: 'جمع بخش سررسیدگذشتهٔ مانده هر مشتری',
         documentIds: overdueParties.slice(0, 5).map((p) => p.partyId),
         details: [`بدترین تأخیر: ${worst.partyName} (${toPersianDigits(worst.maxOverdueDays)} روز)`],
         timestampIso: lastUpdatedIso,
@@ -1731,22 +1729,28 @@ export function buildPersonalWorkspaceBundle(params: {
   }
 
   for (const inv of workspace.invoices) {
-    if (inv.status !== 'draft') continue;
+    const sentBack = wasSentBack(inv);
+    if (inv.status !== 'draft' && !sentBack) continue;
     if (inv.createdBy !== currentUserId) {
       continue;
     }
+    const held = workspace.heldDrafts?.[inv.id];
     tasks.push({
       id: `task_inv_${inv.id}`,
       source: 'draft_invoice',
-      titleFa: `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
+      titleFa: sentBack
+        ? `${inv.number} (${inv.partyName}) ${inv.status === 'rejected' ? 'رد شد' : 'برای اصلاح برگشت'}: ${inv.approval?.reason ?? ''}`
+        : held
+          ? `${inv.number} (${inv.partyName}) منتظر تأیید همکار است`
+          : `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
       metaFa: `${jalaliDateLabel(inv.issueDateIso)} · ${formatToman(inv.grandTotalRial)}`,
       dueDateIso: inv.dueDateIso,
-      severity: 'high',
-      bucket: diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
+      severity: held ? 'low' : 'high',
+      bucket: !held && diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
       isCompleted: false,
       amountRial: inv.grandTotalRial,
-      target: { pillar: 'workflow', subTarget: 'approvals' },
-      trace: inv.trace,
+      target: { pillar: 'workflow', subTarget: !sentBack ? 'approvals' : inv.type.startsWith('purchase') ? 'purchases' : 'sales' },
+      trace: { ...inv.trace, stages: invoiceStages(inv, workspace.users) },
     });
   }
 
@@ -1820,8 +1824,9 @@ export function buildPersonalWorkspaceBundle(params: {
     return { ok: true };
   };
 
-  for (const inv of workspace.invoices.filter((i) => i.status === 'draft').slice(0, 5)) {
-    const auth = canUserApproveAmount(inv.grandTotalRial);
+  for (const inv of workspace.invoices.filter((i) => i.status === 'draft' && !wasSentBack(i)).slice(0, 5)) {
+    const held = workspace.heldDrafts?.[inv.id];
+    const auth = held ? { ok: false, reason: held.reasonFa } : canUserApproveAmount(inv.grandTotalRial);
     approvals.push({
       id: `app_inv_${inv.id}`,
       kind: 'draft_invoice',
@@ -1838,7 +1843,7 @@ export function buildPersonalWorkspaceBundle(params: {
       canApprove: auth.ok,
       blockedReasonFa: auth.reason,
       target: { pillar: 'workflow', subTarget: 'approvals' },
-      trace: inv.trace,
+      trace: { ...inv.trace, stages: invoiceStages(inv, workspace.users) },
     });
   }
 
@@ -1870,16 +1875,17 @@ export function buildPersonalWorkspaceBundle(params: {
   // --- AI Missions (derived ONLY from real automations, pending OCR queue, and AI audit logs) ---
   const aiMissions: WorkspaceAiMissionItem[] = [];
   for (const auto of workspace.automations.slice(0, 4)) {
+    const reading = readAutomationRule(auto.promptText);
     aiMissions.push({
       id: `ai_auto_${auto.id}`,
       kind: 'automation',
       titleFa: auto.title,
-      purposeFa: auto.actionSummary,
+      purposeFa: reading.ok ? reading.actionSummary : reading.reason,
       dataUsedFa: auto.triggerType === 'expiry_watch' ? 'بچ‌ها و تاریخ انقضا' : auto.triggerType === 'low_stock' ? 'موجودی کالا' : 'اسناد و چک‌ها',
       authorityLevelFa: 'فقط تحلیل و پیش‌نویس (بدون ثبت مستقیم)',
       supervisorFa: activeRoleId === 'admin' ? 'مدیر کسب‌وکار' : roleCfg.titleFa,
-      currentStepFa: auto.lastResultSummary ?? (auto.enabled ? 'آماده اجرا در چرخه بعدی' : 'متوقف‌شده توسط کاربر'),
-      status: auto.enabled ? 'ready' : 'paused',
+      currentStepFa: auto.lastResultSummary ?? (auto.enabled ? RUNS_ON_BUTTON_FA : 'کنار گذاشته شده'),
+      status: auto.enabled && reading.ok ? 'ready' : 'paused',
       requiresHumanAction: false,
       lastRunAt: auto.lastRunAt,
       target: { pillar: 'command', subTarget: 'automations' },

@@ -49,14 +49,15 @@ describe('purchase lines without a product are an expense, not stock', () => {
     expect(balance(db, '1200')).toBe(layerValue(db));
     expect(balance(db, '1200') + balance(db, '6100')).toBe(1_899);
     expect(balance(db, '6100')).toBeGreaterThan(0);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '1200'), balance(db, '6100'), layerValue(db)]).toEqual([0, 0, 0]);
   });
 
   it('a purchase return gives back the service in 6100 and the goods at their cost', () => {
     const db = makeDb();
     post(db, 'purchase', [goods(1_000), service(500)]);
-    post(db, 'purchase_return', [goods(800), service(500)]);
+    // The supplier takes the goods back for less than was paid: a person says that no one purchase sets the price.
+    post(db, 'purchase_return', [goods(800), service(500)], { withoutOriginalInvoice: true });
     expect([balance(db, '1200'), balance(db, '6100'), balance(db, '5300'), balance(db, '2100')]).toEqual([0, 0, 200, -200]);
   });
 

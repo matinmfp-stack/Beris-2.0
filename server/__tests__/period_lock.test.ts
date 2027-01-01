@@ -73,9 +73,11 @@ describe('a locked period takes no new entry', () => {
 
   it('refuses an invoice reversal, which is dated today, when today is locked', () => {
     const t = setup();
-    const inv = t.sell(t.a, 1_000, '2099-01-01');
+    const inv = t.sell(t.a, 1_000);
+    // Older versions took a date in the future; the lock on its own day must not be what refuses here.
+    db.prepare("UPDATE invoices SET issue_date_iso = '2099-01-01', data_json = json_set(data_json, '$.issueDateIso', '2099-01-01') WHERE id = ?").run(inv.id);
     t.lock(todayIsoDate());
-    expect(() => reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id })).toThrow(/قفل/);
+    expect(() => reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id, reason: 'ثبت اشتباه' })).toThrow(/قفل/);
   });
 
   it('accepts only real YYYY-MM-DD dates', () => {
@@ -114,7 +116,7 @@ describe('merging two parties', () => {
     reverseSettlementPaymentTx(db, t.actor, { paymentId: pay.id, reason: 'اشتباه ثبت شد' });
     expect(t.balances()).toEqual({ [t.a]: 6_000 });
     t.lock(null);
-    reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     expect(t.balances()).toEqual({ [t.a]: 1_000 });
   });
 

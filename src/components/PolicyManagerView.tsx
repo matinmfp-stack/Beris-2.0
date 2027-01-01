@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatToman } from '../engine/money.ts';
 import type { UserPolicy } from '../engine/osContracts.ts';
-import { parseNaturalPolicyCommand } from '../engine/policies.ts';
+import { readPolicyCommand } from '../engine/policies.ts';
 import { GlassCard } from './os/GlassPrimitives.tsx';
 import type { NewUserInput } from './UserAccountForms.tsx';
 import { UserPoliciesPanel } from './UserPoliciesPanel.tsx';
@@ -47,9 +47,9 @@ export function PolicyManagerView({
     }
   }, [initialPrompt, onClearInitialPrompt]);
 
-  const parsedPreview = useMemo(() => {
+  const reading = useMemo(() => {
     const normalized = text.trim();
-    if (normalized.length < 5) return null;
+    if (normalized.length < 5) return {};
 
     // Support friendly morning/afternoon shift keywords before delegating to engine parser
     const expanded = normalized
@@ -57,8 +57,9 @@ export function PolicyManagerView({
       .replace(/شیفت عصر/g, 'شیفت 14 تا 20')
       .replace(/شیفت کامل/g, 'شیفت 8 تا 17');
 
-    return parseNaturalPolicyCommand(expanded, policies, warehouses);
+    return readPolicyCommand(expanded, policies, warehouses);
   }, [text, policies, warehouses]);
+  const parsedPreview = reading.command ?? null;
 
   const handleApply = async () => {
     if (!parsedPreview) return;
@@ -198,6 +199,11 @@ export function PolicyManagerView({
               </button>
             </div>
           </div>
+        )}
+
+        {/* While a sentence is being written it is only a hint; what was not understood is never applied. */}
+        {reading.problemFa && (
+          <p role="status" className="text-xs text-[var(--status-warning)]">{reading.problemFa}</p>
         )}
 
         {applyError && (

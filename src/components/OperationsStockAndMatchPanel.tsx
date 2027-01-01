@@ -10,7 +10,8 @@ import {
   Truck,
 } from 'lucide-react';
 import { performThreeWayMatch } from '../engine/accounting.ts';
-import { computeFourBucketStock } from '../engine/inventory.ts';
+import { todayIsoDate } from '../engine/jalali.ts';
+import { stockBuckets } from '../lib/stockBuckets.ts';
 import { formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
@@ -37,9 +38,8 @@ export function OperationsStockAndMatchPanel({
   const [onlyConstrained, setOnlyConstrained] = useState(false);
 
   const stockSummary = useMemo(
-    () =>
-      computeFourBucketStock(workspace.products, workspace.invoices, workspace.batches),
-    [workspace.products, workspace.invoices, workspace.batches]
+    () => stockBuckets(workspace, todayIsoDate()),
+    [workspace]
   );
 
   const matchIssues = useMemo(
@@ -72,7 +72,7 @@ export function OperationsStockAndMatchPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
             <PackageCheck className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
-            <span>{t('آمادگی فروش بر اساس موجودی چهارگانه', 'Sales Readiness — 4-Bucket Stock')}</span>
+            <span>{t('کالای آمادهٔ فروش', 'Goods ready to sell')}</span>
           </div>
           {onOpenInventory && (
             <button
@@ -86,15 +86,15 @@ export function OperationsStockAndMatchPanel({
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('قابل فروش واقعی', 'Available to Sell')}</div>
+            <div className="text-[var(--text-secondary)]">{t('قابل فروش', 'Available to sell')}</div>
             <div className="text-base font-bold text-[var(--status-success)] mt-0.5">{fmtNum(stockSummary.totalAvailableToSellQty)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('رزروشده در سفارش/پیش‌نویس', 'Reserved')}</div>
+            <div className="text-[var(--text-secondary)]">{t('رزروشده برای سفارش‌ها', 'Reserved for orders')}</div>
             <div className="text-base font-bold text-[var(--brand-primary)] mt-0.5">{fmtNum(stockSummary.totalReservedQty)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('قرنطینه / بلوکه‌شده', 'Quarantined')}</div>
+            <div className="text-[var(--text-secondary)]">{t('در انتظار کنترل کیفیت', 'Waiting for inspection')}</div>
             <div className="text-base font-bold text-[var(--status-warning)] mt-0.5">{fmtNum(stockSummary.totalQuarantinedQty)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
@@ -129,11 +129,11 @@ export function OperationsStockAndMatchPanel({
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('سفارش خرید باز', 'Open Orders')}</div>
+            <div className="text-[var(--text-secondary)]">{t('پیش‌نویس سفارش', 'Order drafts')}</div>
             <div className="text-base font-bold text-[var(--brand-primary)] mt-0.5">{fmtNum(purchasePipeline.orders)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('در انتظار رسید / تأیید', 'Awaiting Receipt')}</div>
+            <div className="text-[var(--text-secondary)]">{t('فاکتور در انتظار تأیید', 'Invoices to approve')}</div>
             <div className="text-base font-bold text-[var(--status-warning)] mt-0.5">{fmtNum(purchasePipeline.awaitingReceipt)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
@@ -141,7 +141,7 @@ export function OperationsStockAndMatchPanel({
             <div className="text-base font-bold text-[var(--status-success)] mt-0.5">{fmtNum(purchasePipeline.posted)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-            <div className="text-[var(--text-secondary)]">{t('واحد در راه انبار', 'In-Transit Units')}</div>
+            <div className="text-[var(--text-secondary)]">{t('در راه انبار (واحد)', 'On the way (units)')}</div>
             <div className="text-base font-bold text-[var(--text-primary)] mt-0.5">{fmtNum(stockSummary.totalInTransitQty)}</div>
           </div>
         </div>
@@ -173,7 +173,7 @@ export function OperationsStockAndMatchPanel({
 
   // mode === 'inventory'
   return (
-    <GlassCard as="section" className="p-4 space-y-4" aria-label={t('موجودی چهارگانه انبار', 'Four-bucket inventory visibility')}>
+    <GlassCard as="section" className="p-4 space-y-4" aria-label={t('وضعیت موجودی انبار', 'Where the stock stands')}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">
           <div className="w-9 h-9 rounded-2xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
@@ -181,12 +181,12 @@ export function OperationsStockAndMatchPanel({
           </div>
           <div>
             <h2 className="text-sm font-bold text-[var(--text-primary)]">
-              {t('تفکیک چهارگانه موجودی انبار', '4-Bucket Stock Visibility')}
+              {t('وضعیت موجودی انبار', 'Where the stock stands')}
             </h2>
             <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
               {t(
-                'موجودی واقعی = فیزیکی − رزروشده فروش − قرنطینه (به‌علاوه پیگیری واحدهای در راه خرید)',
-                'Available to Sell = On Hand − Reserved − Quarantined (plus In-Transit tracking)'
+                'قابل فروش = در انبار − رزرو سفارش‌ها − منقضی یا فراخوان‌شده. قرنطینه و در راه هنوز جزو موجودی نیستند.',
+                'Available = on hand − reserved for orders − expired or recalled. Quarantined and on-the-way goods are not in stock yet.'
               )}
             </p>
           </div>
@@ -206,9 +206,9 @@ export function OperationsStockAndMatchPanel({
       </div>
 
       {/* 4 Summary Counters + Real Available */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs tabular-nums">
         <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
-          <div className="text-[var(--text-secondary)]">{t('فیزیکی', 'On Hand')}</div>
+          <div className="text-[var(--text-secondary)]">{t('در انبار', 'On hand')}</div>
           <div className="text-base font-bold text-[var(--text-primary)] mt-0.5">{fmtNum(stockSummary.totalOnHandQty)}</div>
         </div>
         <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
@@ -217,6 +217,10 @@ export function OperationsStockAndMatchPanel({
             <span>{t('رزروشده', 'Reserved')}</span>
           </div>
           <div className="text-base font-bold text-[var(--brand-primary)] mt-0.5">{fmtNum(stockSummary.totalReservedQty)}</div>
+        </div>
+        <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
+          <div className="text-[var(--text-secondary)]">{t('منقضی یا فراخوان', 'Expired or recalled')}</div>
+          <div className="text-base font-bold text-[var(--status-danger)] mt-0.5">{fmtNum(stockSummary.totalUnsellableQty)}</div>
         </div>
         <div className="rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
           <div className="text-[var(--text-secondary)] flex items-center gap-1">
@@ -232,7 +236,7 @@ export function OperationsStockAndMatchPanel({
           </div>
           <div className="text-base font-bold text-[var(--text-primary)] mt-0.5">{fmtNum(stockSummary.totalInTransitQty)}</div>
         </div>
-        <div className="rounded-2xl bg-[var(--brand-primary-soft)]/70 border border-[var(--brand-primary)]/30 p-3 col-span-2 sm:col-span-1">
+        <div className="rounded-2xl bg-[var(--brand-primary-soft)]/70 border border-[var(--brand-primary)]/30 p-3">
           <div className="text-[var(--brand-primary)] font-semibold">{t('قابل فروش', 'Available')}</div>
           <div className="text-base font-bold text-[var(--status-success)] mt-0.5">{fmtNum(stockSummary.totalAvailableToSellQty)}</div>
         </div>
@@ -245,8 +249,9 @@ export function OperationsStockAndMatchPanel({
             <thead className="border-b border-[var(--border-hairline)] text-[var(--text-secondary)]">
               <tr>
                 <th className="py-2.5 px-3 text-start font-semibold">{t('کالا', 'Product')}</th>
-                <th className="py-2.5 px-2.5 text-end font-semibold">{t('فیزیکی', 'On Hand')}</th>
+                <th className="py-2.5 px-2.5 text-end font-semibold">{t('در انبار', 'On hand')}</th>
                 <th className="py-2.5 px-2.5 text-end font-semibold">{t('رزرو', 'Reserved')}</th>
+                <th className="py-2.5 px-2.5 text-end font-semibold">{t('منقضی یا فراخوان', 'Expired or recalled')}</th>
                 <th className="py-2.5 px-2.5 text-end font-semibold">{t('قرنطینه', 'Quarantined')}</th>
                 <th className="py-2.5 px-2.5 text-end font-semibold">{t('در راه', 'In Transit')}</th>
                 <th className="py-2.5 px-3 text-end font-semibold">{t('قابل فروش', 'Available')}</th>
@@ -258,6 +263,7 @@ export function OperationsStockAndMatchPanel({
                   <td className="py-2.5 px-3 font-medium text-[var(--text-primary)]">{row.productName}</td>
                   <td className="py-2.5 px-2.5 text-end">{fmtNum(row.onHandQty)}</td>
                   <td className="py-2.5 px-2.5 text-end text-[var(--brand-primary)]">{fmtNum(row.reservedQty)}</td>
+                  <td className="py-2.5 px-2.5 text-end text-[var(--status-danger)]">{fmtNum(row.unsellableQty)}</td>
                   <td className="py-2.5 px-2.5 text-end text-[var(--status-warning)]">{fmtNum(row.quarantinedQty)}</td>
                   <td className="py-2.5 px-2.5 text-end text-[var(--text-secondary)]">{fmtNum(row.inTransitQty)}</td>
                   <td

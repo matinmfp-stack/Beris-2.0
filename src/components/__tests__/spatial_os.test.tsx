@@ -9,7 +9,7 @@ import {
   computeTimeMachineSnapshots,
   computeTrustHandshakeSummary,
 } from '../../engine/governance.ts';
-import { computeFourBucketStock } from '../../engine/inventory.ts';
+import { stockBuckets } from '../../lib/stockBuckets.ts';
 import { tomanToRial } from '../../engine/money.ts';
 import type { UserPolicy, WorkPod } from '../../engine/osContracts.ts';
 import type { CheckRecord, InvoiceRecord, OcrReviewItem, Party, Product, SourceTrace } from '../../engine/types.ts';
@@ -344,7 +344,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={onConfirmDraft}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={onInspectTrace}
         onSelectInvoice={vi.fn()}
       />
@@ -416,7 +415,7 @@ describe('Spatial Future OS UX Components', () => {
     expect(onSavePolicy.mock.calls[0][1]).toMatchObject({ approvalLimitRial: 50_000_000 });
   });
 
-  it('SourceTraceTimelineSheet renders all 4 vertical auditable chain stages', () => {
+  it('SourceTraceTimelineSheet shows a computed total with its formula and papers, and claims no approval for it', () => {
     const trace: SourceTrace = {
       label: 'نقدینگی امروز',
       formula: 'مجموع مانده حساب‌های صندوق و بانک',
@@ -428,10 +427,10 @@ describe('Spatial Future OS UX Components', () => {
 
     render(<SourceTraceTimelineSheet trace={trace} onClose={vi.fn()} />);
 
-    expect(screen.getByText('ثبت یا استخراج منشأ')).toBeTruthy();
-    expect(screen.getByText('بازبینی و کنترل انسانی')).toBeTruthy();
-    expect(screen.getByText('تأیید مدیر و کنترل سیاست دسترسی')).toBeTruthy();
-    expect(screen.getByText('ثبت قطعی در دفتر کل و ردپای حسابرسی')).toBeTruthy();
+    expect(screen.getByText('مجموع مانده حساب‌های صندوق و بانک')).toBeTruthy();
+    expect(screen.getByText('بانک ملت: ۱۰,۰۰۰,۰۰۰ تومان')).toBeTruthy();
+    expect(screen.getByText(/JRN-101/)).toBeTruthy();
+    expect(screen.queryByText(/تأیید مدیر|ثبت قطعی/)).toBeNull();
   });
 
   it('detectCommandIntent cleanly separates idle, search, transaction, and policy intents', () => {
@@ -663,7 +662,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
         onCreatePodHandoff={onCreatePodHandoff}
@@ -707,7 +705,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -735,7 +732,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
         onOpenOnboardingImport={onOpenOnboardingImport}
@@ -776,7 +772,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -795,7 +790,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -871,7 +865,6 @@ describe('Spatial Future OS UX Components', () => {
           onOpenAdvisor={vi.fn()}
           onConfirmDraft={vi.fn()}
           onDiscardDraft={vi.fn()}
-          onReverseInvoice={vi.fn()}
           onInspectTrace={vi.fn()}
           onSelectInvoice={vi.fn()}
         />
@@ -1029,6 +1022,29 @@ describe('Spatial Future OS UX Components', () => {
     });
   });
 
+  it('SHL-14: the review says what is really paid, and no balance to someone without the books', () => {
+    const fixture = createSpatialFixture();
+    const sale = { ...fixture.invoices.find((inv) => inv.id === 'inv_draft_1')!, type: 'sale' as const, grandTotalRial: 60_000_000, paidCashRial: 0, paidBankRial: 0 };
+    const open = (ws: typeof fixture) => {
+      render(
+        <ApprovalInboxView
+          workspace={ws} activeRoleId="admin" recentApprovalTimestampsMs={[]} onConfirmDraft={vi.fn()} onDiscardDraft={vi.fn()} onTransitionHandoff={vi.fn()}
+          onOpenOcrReview={vi.fn()} onOpenPods={vi.fn()} onOpenChecks={vi.fn()} onInspectTrace={vi.fn()}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /تأیید و ثبت/ }));
+      return within(screen.getByRole('dialog'));
+    };
+    const onCredit = open({ ...fixture, invoices: [sale] });
+    expect(onCredit.getByText('تغییر نقدینگی').closest('div')!.textContent).toContain('نسیه یا چک؛ فعلاً پولی جابه‌جا نمی‌شود');
+    expect(onCredit.queryByText(/\+/)).toBeNull();
+    expect(onCredit.queryByText(/draft|posted/)).toBeNull();
+    cleanup();
+    const limited = open({ ...fixture, journalEntries: [], partyBalances: [], invoices: [{ ...sale, type: 'purchase', paidBankRial: 60_000_000 }] });
+    expect(limited.getByText('نقدینگی پس از ثبت').closest('div')!.textContent).toContain('برای نقش شما نمایش داده نمی‌شود');
+    expect(limited.queryByText(/منفی می‌شود/)).toBeNull();
+  });
+
   it('MyDeskView shows shift window, approval limit, assigned task handoff, and advances stage', async () => {
     const ws = createSpatialFixture();
     ws.workPods![0].items = [
@@ -1163,7 +1179,7 @@ describe('Spatial Future OS UX Components', () => {
     expect(screen.getByTestId('beris-island').getAttribute('data-island-mode')).toBe('conversation');
   });
 
-  it('computeFourBucketStock computes exact physical, reserved, quarantined, in-transit, and available-to-sell quantities', () => {
+  it('STK-10: says what is in stock, blocked, reserved, in quarantine, on the way and for sale', () => {
     const ws = createSpatialFixture();
     ws.batches = [
       {
@@ -1180,45 +1196,13 @@ describe('Spatial Future OS UX Components', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     ];
-    const poTotals = computeInvoiceTotals(
-      {
-        type: 'purchase',
-        partyId: 'pty_1',
-        issueDateIso: '2026-12-17',
-        dueDateIso: '2026-12-30',
-        lines: [
-          {
-            productId: 'prd_1',
-            description: 'دستکش نیتریل سایز L',
-            qty: 12,
-            unit: 'بسته',
-            unitPriceRial: tomanToRial(280_000),
-          },
-        ],
-      },
-      'inv_po_1'
-    );
-    ws.invoices.push({
-      id: 'inv_po_1',
-      businessId: 'biz_med',
-      number: 'PO-10',
-      type: 'purchase',
-      docKind: 'order',
-      status: 'draft',
-      partyId: 'pty_1',
-      partyName: 'تامین‌پخش',
-      issueDateIso: '2026-12-17',
-      dueDateIso: '2026-12-30',
-      createdBy: 'usr_admin',
-      createdAt: '2026-12-17T00:00:00.000Z',
-      ...poTotals,
-    });
-
-    const summary = computeFourBucketStock(ws.products, ws.invoices, ws.batches);
-    // onHand = 30, reserved (draft sale) = 5, quarantined = 4, inTransit (draft PO) = 12 => available = 21
+    ws.stockClaims = [{ productId: 'prd_1', warehouseId: 'wh_1', reservedQty: 5, quarantinedQty: 3, onTheWayQty: 12 }];
+    const summary = stockBuckets(ws, '2026-12-20');
+    // 30 in stock, 4 of them in a blocked lot and 5 held for an order => 21; what waits for inspection or is on the way is not in stock.
     expect(summary.totalOnHandQty).toBe(30);
     expect(summary.totalReservedQty).toBe(5);
-    expect(summary.totalQuarantinedQty).toBe(4);
+    expect(summary.totalUnsellableQty).toBe(4);
+    expect(summary.totalQuarantinedQty).toBe(3);
     expect(summary.totalInTransitQty).toBe(12);
     expect(summary.totalAvailableToSellQty).toBe(21);
   });
@@ -1262,7 +1246,7 @@ describe('Spatial Future OS UX Components', () => {
     const { rerender } = render(
       <OperationsStockAndMatchPanel mode="inventory" workspace={ws} />
     );
-    expect(screen.getByText('تفکیک چهارگانه موجودی انبار')).toBeTruthy();
+    expect(screen.getByText('وضعیت موجودی انبار')).toBeTruthy();
     expect(screen.getByText('دستکش نیتریل سایز L')).toBeTruthy();
 
     rerender(<OperationsStockAndMatchPanel mode="purchases" workspace={ws} onOpenApprovals={vi.fn()} />);

@@ -218,11 +218,11 @@ function buildSampleWorkspace(): WorkspaceSnapshot {
 }
 
 describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', () => {
-  it('renders TodayPulseView, inspects source trace via «منبع», confirms draft via Decision Twin, and triggers undo/reverse', () => {
+  it('renders TodayPulseView, inspects source trace via «منبع», confirms draft via Decision Twin, and opens a posted invoice without a way to reverse it from the row', () => {
     const workspace = buildSampleWorkspace();
     const onConfirmDraft = vi.fn();
     const onDiscardDraft = vi.fn();
-    const onReverseInvoice = vi.fn();
+    const onSelectInvoice = vi.fn();
     const onInspectTrace = vi.fn();
 
     render(
@@ -237,9 +237,8 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
           onOpenAdvisor={vi.fn()}
           onConfirmDraft={onConfirmDraft}
           onDiscardDraft={onDiscardDraft}
-          onReverseInvoice={onReverseInvoice}
           onInspectTrace={onInspectTrace}
-          onSelectInvoice={vi.fn()}
+          onSelectInvoice={onSelectInvoice}
         />
       </I18nContext.Provider>
     );
@@ -258,10 +257,10 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
     fireEvent.click(screen.getByRole('button', { name: 'تأیید و ثبت قطعی' }));
     expect(onConfirmDraft).toHaveBeenCalledWith('inv_draft_1');
 
-    // Undo / reverse confirmed invoice
-    const undoBtn = screen.getByRole('button', { name: 'برگردان' });
-    fireEvent.click(undoBtn);
-    expect(onReverseInvoice).toHaveBeenCalledWith('inv_conf_1');
+    // SAL-02: a posted invoice is taken back from its own page, never from a row.
+    expect(screen.queryByRole('button', { name: 'برگردان' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /ثبت‌شده/ }));
+    expect(onSelectInvoice.mock.calls.at(-1)?.[0].id).toBe('inv_conf_1');
   });
 
   it('handles CommandDraftSheet source inspection and confirm/draft actions', async () => {
@@ -351,6 +350,7 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
           unit: 'بسته',
           unitPriceRial: tomanToRial(120_000),
           confidence: 0.78,
+          productId: 'prd_1',
         },
       ],
       fields: [
@@ -389,7 +389,7 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
 
     expect(screen.getByText(/۱ مورد برای بررسی از ۲ فیلد/)).toBeTruthy();
 
-    const confirmBtn = screen.getByRole('button', { name: 'تأیید و ثبت فاکتور' });
+    const confirmBtn = screen.getByRole('button', { name: 'ساخت پیش‌نویس فاکتور' });
     expect(confirmBtn.hasAttribute('disabled')).toBe(true);
 
     const manualVerifyCheckbox = screen.getByLabelText(/تعداد، فی واحد و جمع اقلام با اطمینان زیر ۸۵٪/);

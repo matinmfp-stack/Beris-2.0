@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from 'react';
 import { detectDelimiter, parseCsvRows } from '../lib/quickImport.ts';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Sparkles, Upload, X } from 'lucide-react';
 import { normalizePersianText, toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
+import { formatToman } from '../engine/money.ts';
 import type { Party, Product } from '../engine/types.ts';
 import { useI18n } from '../i18n/index.tsx';
+import { readTypedNumber } from '../lib/typedNumber.ts';
 import { PagedItems } from './os/ListPager.tsx';
 
 export type ImportEntityKind = 'parties' | 'products';
@@ -129,11 +131,34 @@ function guessProductColumnMap(headers: string[]): {
   return { nameCol, priceCol, qtyCol, unitCol, skuCol, costCol };
 }
 
-function parseNumericToken(raw: string): number {
-  const ascii = toAsciiDigits(raw || '').replace(/[^\d.-]/g, '');
-  const num = Number(ascii);
-  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+/** What a cell holds: a number, nothing (`null`), or text nobody should guess at, which the server refuses by name. */
+interface CellNumber {
+  value: number | string | null;
+  problem?: string;
 }
+
+/** Spreadsheets write whole numbers as «12.0» and «95000.00». */
+const withoutEmptyDecimals = (raw: string) => raw.trim().replace(/[.٫](?:0|۰){1,2}$/, '');
+
+function readCount(raw: string): CellNumber {
+  const read = readTypedNumber(withoutEmptyDecimals(raw));
+  return read.problem ? { value: raw, problem: read.problem[0] } : { value: read.value };
+}
+
+const RIAL = /ریال|rial|irr/i;
+const unitOfColumn = (header = '') => (RIAL.test(header) ? 'ریال' : 'تومان');
+
+/** An amount in rial. It is toman in the file unless its column or the cell itself says rial. */
+function readAmount(raw: string, header: string): CellNumber {
+  const inRial = RIAL.test(header) || RIAL.test(raw);
+  const text = withoutEmptyDecimals(raw.replace(/\s*(?:ریال|rial|irr)\s*$/i, ''));
+  const read = readTypedNumber(text, { decimals: inRial ? 0 : 1 });
+  if (read.problem) return { value: raw, problem: read.problem[0] };
+  return { value: read.value === null ? null : inRial ? read.value : Math.round(read.value * 10) };
+}
+
+const amountText = (cell: CellNumber, empty: string) =>
+  typeof cell.value === 'number' ? formatToman(cell.value) : cell.value === null ? empty : `«${cell.value}»`;
 
 export function ImportWizardModal({
   open,
@@ -255,15 +280,13 @@ export function ImportWizardModal({
     return parsedGrid.dataRows
       .map((cols, idx) => {
         const name = (cols[productMapping.nameCol] ?? '').trim();
-        const unitPriceToman =
-          productMapping.priceCol >= 0 ? parseNumericToken(cols[productMapping.priceCol] ?? '') : 0;
-        const stockQty =
-          productMapping.qtyCol >= 0 ? parseNumericToken(cols[productMapping.qtyCol] ?? '') : 0;
+        const cell = (col: number) => (col >= 0 ? (cols[col] ?? '') : '');
+        const price = readAmount(cell(productMapping.priceCol), parsedGrid.headers[productMapping.priceCol] ?? '');
+        const cost = readAmount(cell(productMapping.costCol), parsedGrid.headers[productMapping.costCol] ?? '');
+        const qty = readCount(cell(productMapping.qtyCol));
         const unit =
           (productMapping.unitCol >= 0 ? (cols[productMapping.unitCol] ?? '').trim() : '') || 'عدد';
         const sku = productMapping.skuCol >= 0 ? (cols[productMapping.skuCol] ?? '').trim() : '';
-        const costPriceToman =
-          productMapping.costCol >= 0 ? parseNumericToken(cols[productMapping.costCol] ?? '') : null;
         const isDuplicate =
           (name.length > 0 && existingProductNames.has(normalizePersianText(name))) ||
           (sku.length > 0 && existingProductSkus.has(sku.toLowerCase()));
@@ -271,14 +294,13 @@ export function ImportWizardModal({
           rowIndex: idx + 1,
           name,
           sku,
-          unitPriceToman,
-          unitPriceRial: unitPriceToman * 10,
-          costPriceToman,
-          costPriceRial: costPriceToman === null ? null : costPriceToman * 10,
-          stockQty,
+          price,
+          cost,
+          qty,
           unit,
+          problem: price.problem ?? cost.problem ?? qty.problem,
           isDuplicate,
-          isValid: name.length >= 2,
+          isValid: name.length >= 2 && !price.problem && !cost.problem && !qty.problem,
         };
       })
   }, [open, kind, parsedGrid.dataRows, partyMapping, productMapping, existingParties, existingProducts]);
@@ -314,9 +336,9 @@ export function ImportWizardModal({
         return {
           name: r.name,
           sku: r.sku || undefined,
-          unitPriceRial: r.unitPriceRial,
-          costPriceRial: r.costPriceRial,
-          stockQty: r.stockQty,
+          unitPriceRial: r.price.value ?? 0,
+          costPriceRial: r.cost.value,
+          stockQty: r.qty.value ?? 0,
           unit: r.unit,
         };
       });
@@ -695,7 +717,7 @@ export function ImportWizardModal({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[12px] text-[var(--text-secondary)]">قیمت فروش (تومان)</span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">قیمت فروش ({unitOfColumn(parsedGrid.headers[productMapping.priceCol])})</span>
                     <select
                       value={productMapping.priceCol}
                       onChange={(e) =>
@@ -725,7 +747,7 @@ export function ImportWizardModal({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[12px] text-[var(--text-secondary)]">بهای خرید/تمام‌شده (تومان)</span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">بهای خرید/تمام‌شده ({unitOfColumn(parsedGrid.headers[productMapping.costCol])})</span>
                     <select
                       value={productMapping.costCol}
                       onChange={(e) =>
@@ -784,13 +806,15 @@ export function ImportWizardModal({
                         </span>
                       ) : (
                         <span className="text-[var(--text-secondary)]">
-                          {' '}· فروش {toPersianDigits(row.unitPriceToman)} تومان · بهای {row.costPriceToman === null ? 'نامشخص' : `${toPersianDigits(row.costPriceToman)} تومان`} · {toPersianDigits(row.stockQty)} {row.unit}
+                          {' '}· فروش {amountText(row.price, 'بدون قیمت')} · بهای {amountText(row.cost, 'نامشخص')} · {toPersianDigits(row.qty.value ?? 0)} {row.unit}
                         </span>
                       )}
                     </div>
                     <div className="shrink-0">
                       {!row.isValid ? (
-                        <span className="text-[var(--status-danger)]">نامعتبر</span>
+                        <span className="text-[var(--status-danger)]">
+                          نامعتبر{'problem' in row && row.problem ? `: ${row.problem}` : ''}
+                        </span>
                       ) : row.isDuplicate ? (
                         <span className="text-[var(--brand-gold)]">
                           تکراری؛ بررسی نهایی در سرور

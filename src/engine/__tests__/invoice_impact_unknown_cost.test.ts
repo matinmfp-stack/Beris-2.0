@@ -5,12 +5,14 @@ import type { Product } from '../types.ts';
 const product = { id: 'g', name: 'کالا', costPriceRial: 600, unitPriceRial: 1000 } as Product;
 const known = { productId: 'g', description: 'کالا', qty: 2, unit: 'عدد', unitPriceRial: 1000 };
 const free = { description: 'ردیف آزاد', qty: 1, unit: 'عدد', unitPriceRial: 1000 };
-const base = { products: [product], paymentMode: 'cash' as const, dueDays: 0, currentLiquidRial: 100 };
+const hidden = { ...product, id: 'hidden', costPriceRial: 0 } as Product;
+const base = { products: [product, hidden], paymentMode: 'cash' as const, dueDays: 0, currentLiquidRial: 100 };
 
 describe('invoice impact when a cost is not known', () => {
   it.each([
     ['a line without a product', [known, free]],
     ['a product that is not in the catalogue', [{ ...known, productId: 'gone' }]],
+    ['SAL-06: a product whose cost the seller is not shown, or that nobody recorded', [{ ...known, productId: 'hidden' }]],
   ])('states no cost, profit or margin for %s', (_name, lines) => {
     const sim = simulateInvoiceImpact({ ...base, type: 'sale', lines, discountRial: 500 });
     expect(sim).toMatchObject({

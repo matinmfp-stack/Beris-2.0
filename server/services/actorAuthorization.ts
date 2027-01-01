@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   evaluateGranularPermission,
   invoiceConfirmPermissions,
+  invoicePreparePermissions,
   type EffectivePermissionContext,
   type GranularPermission,
   type ScopeCheckTarget,
@@ -44,6 +45,28 @@ export function seesWholeBusiness(ctx: EffectivePermissionContext): boolean {
   return role === 'admin' || role === 'accountant';
 }
 
+/** Ids of the counterparties a person works with, per side; null when they see every one. */
+export function ownPartyIds(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  ctx: EffectivePermissionContext
+): { customers: string[]; suppliers: string[] } | null {
+  if (seesWholeBusiness(ctx)) return null;
+  const ids = (sql: string, ...params: string[]) => (db.prepare(sql).all(...params) as Array<{ id: string }>).map((r) => r.id);
+  return {
+    customers: ctx.activeRoles.some((r) => r === 'sales' || r === 'medical_plugin')
+      ? ids(
+          "SELECT id FROM parties WHERE business_id = ? AND type IN ('customer', 'both') AND assigned_salesperson_id = ?",
+          actor.businessId,
+          actor.userId
+        )
+      : [],
+    suppliers: ctx.activeRoles.includes('buyer')
+      ? ids("SELECT id FROM parties WHERE business_id = ? AND type IN ('supplier', 'both')", actor.businessId)
+      : [],
+  };
+}
+
 /**
  * Throws 403 unless the person holds one of the permissions at all. For services that check the warehouse
  * or customer themselves once the document is loaded; otherwise use assertActorPermission.
@@ -68,7 +91,15 @@ export function assertActorPermission(
   target: ScopeCheckTarget = {},
   messageFa?: string
 ): EffectivePermissionContext {
-  const ctx = resolveActorAuth(db, actor);
+  return assertGranted(resolveActorAuth(db, actor), permissions, target, messageFa);
+}
+
+function assertGranted(
+  ctx: EffectivePermissionContext,
+  permissions: GranularPermission | readonly GranularPermission[],
+  target: ScopeCheckTarget = {},
+  messageFa?: string
+): EffectivePermissionContext {
   const list = typeof permissions === 'string' ? [permissions] : permissions;
   const decisions = list.map((p) => evaluateGranularPermission(ctx, p, target));
   if (!decisions.some((d) => d.allowed)) {
@@ -166,6 +197,38 @@ export function enforceSegregationOfDuties(
   };
 }
 
+/** One person corrects stock only up to a value; more than that is for the owner. */
+export function assertAdjustmentValue(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  ctx: EffectivePermissionContext,
+  amountRial: number,
+  refusalFa = 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.'
+): SodException | null {
+  return enforceSegregationOfDuties(db, actor, ctx, {
+    action: 'inventory.adjustment.approve',
+    creatorUserId: actor.userId,
+    amountRial,
+    refusalFa,
+  });
+}
+
+/**
+ * Stock that arrives without a purchase keeps to the same value, whichever form adds it. It is posted
+ * against the opening balance, so whoever keeps the journal is not held to the limit.
+ */
+export function assertUnpurchasedStockValue(db: DatabaseSync, actor: LifecycleActor, amountRial: number): SodException | null {
+  const ctx = resolveActorAuth(db, actor);
+  if (ctx.permissions.includes('finance.journal.post')) return null;
+  return assertAdjustmentValue(
+    db,
+    actor,
+    ctx,
+    amountRial,
+    'ارزش این موجودی از سقف مجاز برای ثبت شما بیشتر است؛ ثبت آن با مالک یا حسابدار است.'
+  );
+}
+
 /** The whole afterJson of an entry that has nothing else to record. */
 export function sodAuditJson(exception: SodException | null): string | undefined {
   return exception ? JSON.stringify(sodAudit(exception)) : undefined;
@@ -184,18 +247,10 @@ export function assertCanPrepareInvoice(
   type: InvoiceType,
   docKind: DocKind = 'invoice'
 ): EffectivePermissionContext {
-  const own: GranularPermission =
-    type === 'purchase' || type === 'purchase_return'
-      ? 'procurement.purchase_order.create'
-      : type === 'sale_return'
-        ? 'sales.return.create'
-        : docKind === 'quote'
-          ? 'sales.quote.create'
-          : 'sales.invoice.create';
   return assertActorPermission(
     db,
     actor,
-    [own, 'finance.journal.create'],
+    invoicePreparePermissions(type, docKind),
     {},
     type === 'purchase' || type === 'purchase_return'
       ? 'نقش شما مجوز ثبت اسناد خرید را ندارد.'
@@ -215,7 +270,8 @@ export function assertActorPolicy(
   db: DatabaseSync,
   actor: LifecycleActor,
   ctx: EffectivePermissionContext,
-  input: { amountRial?: number; warehouseId?: string; customerGroupId?: string; action: 'create_draft' | 'approve_posting' }
+  input: { amountRial?: number; warehouseId?: string; customerGroupId?: string; action: 'create_draft' | 'approve_posting' },
+  options: { atAnyHour?: boolean } = {}
 ): { requiresSecondApprover: boolean } {
   const policy = loadUserPolicyRow(db, actor.businessId, actor.userId);
   if (!policy) {
@@ -228,6 +284,7 @@ export function assertActorPolicy(
       ...policy,
       role: ctx.isOwnerOrAdmin ? 'admin' : ctx.activeRoles.includes('accountant') ? 'accountant' : policy.role,
       approvalLimitRial: ctx.limits.approvalLimitRial,
+      canOverrideAfterHours: options.atAnyHour === true || ctx.limits.canOverrideAfterHours,
     },
     ...input,
   });
@@ -248,21 +305,22 @@ export function assertActorPolicy(
 export function authorizeInvoicePosting(
   db: DatabaseSync,
   actor: LifecycleActor,
-  input: InvoiceAuthorizationInput & { creatorUserId: string }
+  input: InvoiceAuthorizationInput & { creatorUserId: string },
+  /** For telling beforehand, many at a time, who may post: rights already looked up, and the clock left out. */
+  asking: { ctx?: EffectivePermissionContext; atAnyHour?: boolean } = {}
 ): SodException | null {
-  const ctx = assertActorPermission(
-    db,
-    actor,
+  const ctx = assertGranted(
+    asking.ctx ?? resolveActorAuth(db, actor),
     invoiceConfirmPermissions(input.type),
     {},
-    'نقش شما مجوز ثبت قطعی این سند را ندارد؛ آن را به‌صورت پیش‌نویس ثبت کنید تا مالک یا حسابدار تأیید کند.'
+    'نقش شما مجوز ثبت قطعی این سند را ندارد؛ پیش‌نویس آن را مالک یا حسابدار تأیید و ثبت می‌کند.'
   );
   const { requiresSecondApprover } = assertActorPolicy(db, actor, ctx, {
     amountRial: input.amountRial,
     warehouseId: input.warehouseId,
     customerGroupId: input.type === 'sale' ? input.customerGroupId : undefined,
     action: 'approve_posting',
-  });
+  }, { atAnyHour: asking.atAnyHour });
   if (requiresSecondApprover && !ctx.isOwnerOrAdmin && input.creatorUserId === actor.userId) {
     throw new HttpServiceError(403, 'این مبلغ طبق سیاست دسترسی شما به تأیید نفر دوم نیاز دارد.', {
       requiresEscalation: true,

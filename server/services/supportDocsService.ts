@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import { isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
@@ -203,7 +204,7 @@ export function resolveSupportTicketTx(
       action: 'به‌روزرسانی تیکت پشتیبانی',
       targetType: 'support_ticket',
       targetId: t.id,
-      summary: `${t.number} -> ${params.status}`,
+      summary: `${t.number}: ${statusLabelFa(params.status)}`,
     });
 
     return { ok: true, id: t.id, status: params.status };
@@ -214,6 +215,9 @@ export function resolveSupportTicketTx(
  * Registers a Customer Return (A8 / B9 — Scenario 4).
  * CRITICAL INTEGRITY: Returned stock ALWAYS enters quarantined_qty + creates a pending
  * quality_inspections record instead of silently becoming available stock!
+ *
+ * `options.ofDelivery` is set only by the code that closes a delivery which came back, after it has checked the
+ * person against that delivery: taking those goods in is the work of whoever moves stock in its warehouse.
  */
 export function createQuarantineReturnTx(
   db: DatabaseSync,
@@ -224,9 +228,15 @@ export function createQuarantineReturnTx(
     warehouseId: string;
     reason: string;
     lines: Array<{ productId: string; qty: number; unitPriceRial?: number }>;
-  }
+  },
+  options: { ofDelivery?: boolean } = {}
 ) {
-  const auth = assertActorHolds(db, actor, ['sales.return.create'], 'مجوز ثبت مرجوعی مشتری را ندارید.');
+  const auth = assertActorHolds(
+    db,
+    actor,
+    options.ofDelivery ? ['sales.return.create', 'inventory.movement.create'] : ['sales.return.create'],
+    'مجوز ثبت مرجوعی مشتری را ندارید.'
+  );
   const reason = String(params.reason ?? '').trim();
   if (reason.length < 3) throw new HttpServiceError(400, 'ثبت دلیل مرجوعی کالا الزامی است.');
   if (!Array.isArray(params.lines) || params.lines.length === 0) {
@@ -240,7 +250,7 @@ export function createQuarantineReturnTx(
       | { id: string; name: string; assigned_salesperson_id: string | null }
       | undefined;
     if (!party) throw new HttpServiceError(404, 'مشتری یافت نشد.');
-    if (!seesWholeBusiness(auth) && party.assigned_salesperson_id !== actor.userId) {
+    if (!options.ofDelivery && !seesWholeBusiness(auth) && party.assigned_salesperson_id !== actor.userId) {
       throw new HttpServiceError(403, 'این مشتری به شما تخصیص داده نشده است.');
     }
 

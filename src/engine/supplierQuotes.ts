@@ -68,6 +68,9 @@ export function compareSupplierQuotes(
     if (!quote.supplierId.trim() || !quote.supplierName.trim()) {
       return { quote, status: 'invalid', ageDays: null, reasonFa: 'اطلاعات تأمین‌کننده کامل نیست.' };
     }
+    if (quote.lastQuotedPriceRial === 0) {
+      return { quote, status: 'invalid', ageDays: null, reasonFa: 'هنوز قیمتی از این تأمین‌کننده ثبت نشده است.' };
+    }
     if (!Number.isSafeInteger(quote.lastQuotedPriceRial) || quote.lastQuotedPriceRial <= 0) {
       return { quote, status: 'invalid', ageDays: null, reasonFa: 'قیمت استعلام باید مبلغ صحیح و بیشتر از صفر باشد.' };
     }

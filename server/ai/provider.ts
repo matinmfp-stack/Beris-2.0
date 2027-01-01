@@ -3,8 +3,6 @@ import {
   normalizePersianText,
   parsePersianInteger,
   parsePersianSpokenAmountToman,
-  parsePersianSpokenQuantity,
-  persianMatch,
   sanitizeUntrustedDocumentText,
   toAsciiDigits,
   toPersianDigits,
@@ -14,6 +12,7 @@ import type { HistoricalDocumentAnalysis, HistoricalDocumentKind, HistoricalDocu
 import { safeParseAiJson } from './config.ts';
 import { pdfToPageImages, type PdfRenderer } from './pdfPages.ts';
 import type { AiPart, AiTransport, StructuredRequest } from './transport.ts';
+import { findByName, itemsInSentence, partyInSentence } from './spokenItems.ts';
 
 export interface AiCommandContext {
   parties: Array<{ id: string; name: string; type: string }>;
@@ -214,7 +213,7 @@ function cataloguePriceRial(product: AiCommandContext['products'][number], isPur
   return Number.isSafeInteger(price) && price > 0 ? price : undefined;
 }
 
-function missingPriceQuestion(productName: string, isPurchase: boolean): string {
+export function missingPriceQuestion(productName: string, isPurchase: boolean): string {
   return `برای «${productName}» ${isPurchase ? 'قیمت خرید' : 'قیمت فروش'} در فهرست کالا ثبت نشده است. اول قیمت را ثبت کنید یا فاکتور را از فرم ${isPurchase ? 'خرید' : 'فروش'} بسازید.`;
 }
 
@@ -249,21 +248,15 @@ export class LocalPersianRuleProvider implements AiProvider {
     const clean = normalizePersianText(text);
 
     // Match known party (supports partial name without honorific or parenthetical shop title)
-    const matchedParty = ctx.parties.find((p) => {
-      const withoutParen = normalizePersianText(p.name.replace(/\([^)]*\)/g, ''));
-      const coreName = withoutParen.replace(/^(اقای|آقای|خانم|شرکت|فروشگاه|سوپرمارکت|هایپر)\s+/, '').trim();
-      return (
-        persianMatch(clean, p.name) ||
-        (withoutParen.length >= 2 && persianMatch(clean, withoutParen)) ||
-        (coreName.length >= 2 && persianMatch(clean, coreName))
-      );
-    });
+    const { party: matchedParty, problemFa: whichParty } = partyInSentence(text, ctx.parties);
+    const askWhichParty = (): ParsedCommandResult => ({ providerName: this.name, action: 'clarify', clarifyingQuestion: whichParty, confidence: 0.45 });
 
     // Check query intent
     if (
       (clean.includes('حساب') || clean.includes('بدهی') || clean.includes('مانده') || clean.includes('تراز')) &&
-      matchedParty
+      (matchedParty || whichParty)
     ) {
+      if (!matchedParty) return askWhichParty();
       return {
         providerName: this.name,
         action: 'query_customer',
@@ -335,6 +328,7 @@ export class LocalPersianRuleProvider implements AiProvider {
       };
     }
 
+    if (whichParty) return askWhichParty();
     if (!matchedParty) {
       return {
         providerName: this.name,
@@ -344,33 +338,20 @@ export class LocalPersianRuleProvider implements AiProvider {
       };
     }
 
-    // Find product & qty (match full product name or primary product noun >= 3 chars)
-    const matchedProduct = ctx.products.find((pr) => {
-      if (persianMatch(clean, pr.name)) return true;
-      const firstWord = normalizePersianText(pr.name).split(' ')[0] ?? '';
-      return firstWord.length >= 3 && persianMatch(clean, firstWord);
-    });
-    const qty = parsePersianSpokenQuantity(clean) ?? 1;
-
-    if (!matchedProduct) {
+    const spoken = itemsInSentence(text, ctx.products, matchedParty.name);
+    const unpriced = spoken.items.find(({ product }) => cataloguePriceRial(product, isPurchase) === undefined);
+    const question =
+      spoken.problemFa ??
+      (spoken.leftOut.length > 0 ? `«${spoken.leftOut.join('، ')}» در فهرست کالا پیدا نشد. نام را همان‌طور که ثبت شده بنویسید یا آن را از جمله بردارید.` : undefined) ??
+      (spoken.items.length === 0 ? `کدام کالا و چه تعداد برای «${matchedParty.name}» ثبت شود؟` : undefined) ??
+      (unpriced ? missingPriceQuestion(unpriced.product.name, isPurchase) : undefined);
+    if (question) {
       return {
         providerName: this.name,
         action: 'clarify',
         partyId: matchedParty.id,
         partyName: matchedParty.name,
-        clarifyingQuestion: `کدام کالا و با چه قیمت واحدی برای «${matchedParty.name}» ثبت شود؟`,
-        confidence: 0.5,
-      };
-    }
-
-    const unitPriceRial = cataloguePriceRial(matchedProduct, isPurchase);
-    if (unitPriceRial === undefined) {
-      return {
-        providerName: this.name,
-        action: 'clarify',
-        partyId: matchedParty.id,
-        partyName: matchedParty.name,
-        clarifyingQuestion: missingPriceQuestion(matchedProduct.name, isPurchase),
+        clarifyingQuestion: question,
         confidence: 0.5,
       };
     }
@@ -396,15 +377,13 @@ export class LocalPersianRuleProvider implements AiProvider {
       partyName: matchedParty.name,
       dueDays,
       paymentMode,
-      lines: [
-        {
-          productId: matchedProduct.id,
-          description: matchedProduct.name,
-          qty: Number.isSafeInteger(qty) && qty > 0 ? qty : 1,
-          unit: matchedProduct.unit,
-          unitPriceRial,
-        },
-      ],
+      lines: spoken.items.map(({ product, qty }) => ({
+        productId: product.id,
+        description: product.name,
+        qty,
+        unit: product.unit,
+        unitPriceRial: cataloguePriceRial(product, isPurchase),
+      })),
       confidence: 0.9,
     };
   }
@@ -625,9 +604,8 @@ ${sanitizeUntrustedDocumentText(text).slice(0, 1000)}
     // The model only points at a party and at goods. Who it is, what it is called and what it costs come from the
     // books; anything the books do not know is asked of the person, never filled in.
     const said = (value: unknown) => (typeof value === 'string' ? sanitizeUntrustedDocumentText(value).trim().slice(0, 80) : '');
-    const party =
-      ctx.parties.find((p) => p.id === parsed.partyId) ??
-      (said(parsed.partyName) ? ctx.parties.find((p) => persianMatch(p.name, said(parsed.partyName))) : undefined);
+    const partyByName = findByName(ctx.parties, said(parsed.partyName));
+    const party = ctx.parties.find((p) => p.id === parsed.partyId) ?? partyByName.found;
 
     const isPurchase = parsed.action === 'create_purchase_draft';
     const isInvoiceDraft = isPurchase || parsed.action === 'create_sale_draft';
@@ -635,11 +613,10 @@ ${sanitizeUntrustedDocumentText(text).slice(0, 1000)}
     const normalizedLines: ParsedCommandLine[] = [];
     for (const line of Array.isArray(parsed.lines) ? parsed.lines : []) {
       const description = said(line?.description);
-      const cat =
-        ctx.products.find((p) => p.id === line?.productId) ??
-        (description ? ctx.products.find((p) => persianMatch(p.name, description)) : undefined);
+      const byName = findByName(ctx.products, description);
+      const cat = ctx.products.find((p) => p.id === line?.productId) ?? byName.found;
       if (!cat) {
-        question ??= `«${description || 'این کالا'}» در فهرست کالاها و خدمات شما پیدا نشد. نام آن را همان‌طور که در بریس ثبت شده بنویسید یا اول آن را تعریف کنید.`;
+        question ??= byName.several ? `«${description}» نام چند کالاست: ${byName.several.slice(0, 4).map((p) => p.name).join('، ')}. کدام؟` : `«${description || 'این کالا'}» در فهرست کالاها و خدمات شما پیدا نشد. نام آن را همان‌طور که در بریس ثبت شده بنویسید یا اول آن را تعریف کنید.`;
         continue;
       }
       if (!Number.isSafeInteger(line.qty) || line.qty <= 0) {
@@ -654,7 +631,7 @@ ${sanitizeUntrustedDocumentText(text).slice(0, 1000)}
       normalizedLines.push({ productId: cat.id, description: cat.name, qty: line.qty, unit: cat.unit, unitPriceRial });
     }
     if (isInvoiceDraft && !question) {
-      if (!party) question = 'نام مشتری یا تأمین‌کننده مشخص نیست. برای کدام طرف‌حساب ثبت شود؟';
+      if (!party) question = partyByName.several ? `«${said(parsed.partyName)}» نام چند طرف‌حساب است: ${partyByName.several.slice(0, 4).map((p) => p.name).join('، ')}. کدام؟` : 'نام مشتری یا تأمین‌کننده مشخص نیست. برای کدام طرف‌حساب ثبت شود؟';
       else if (normalizedLines.length === 0) question = `کدام کالا و چه تعداد برای «${party.name}» ثبت شود؟`;
     }
 

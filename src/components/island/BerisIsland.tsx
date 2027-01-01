@@ -1,6 +1,5 @@
 import {
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useId,
@@ -51,6 +50,7 @@ import {
   type ShellPillarId,
 } from '../../navigation/navigationRegistry.ts';
 import { useFocusTrap } from '../os/GlassPrimitives.tsx';
+import { lazyScreen } from '../os/lazyScreen.tsx';
 import type { CapsuleEvent } from '../os/capsuleTypes.ts';
 import type { IslandAttentionQueue, IslandNotification } from './IslandAttention.tsx';
 import { IslandEventCard } from './IslandEventCard.tsx';
@@ -74,7 +74,7 @@ import { requestCapsulePreferences, requestPersonalTimer } from './slotIds.ts';
 import { resolveDockSmartRoute } from './dockRouting.ts';
 import './island.css';
 
-const IslandAttention = lazy(() => import('./IslandAttention.tsx'));
+const IslandAttention = lazyScreen(() => import('./IslandAttention.tsx'));
 
 export type { IslandAttentionQueue, IslandNotification } from './IslandAttention.tsx';
 

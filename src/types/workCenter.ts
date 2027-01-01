@@ -131,6 +131,10 @@ export interface AiMission {
   errorDetails?: string;
   retryCount: number;
   aiUsage: { tokens?: number; provider: string };
+  /** Confirming it makes something; without this it can only be set aside. */
+  canExecute?: boolean;
+  /** While it waits: what will be made, as the approver reads it. */
+  preview?: { titleFa: string; rows: string[] };
   sourceAutomationId?: string;
   startedAtIso: string;
   completedAtIso?: string;
@@ -170,13 +174,34 @@ export interface WorkApprovalItem {
   policyCompatible: boolean;
   policyNoteFa: string;
   hasDiscrepancy: boolean;
+  /** Goods on the invoice that have no price: posting them needs a reason why they are free. */
+  zeroPriceLines?: string[];
+  /** A supplier's bill that differs from its order or receipt, with the rows as they stand on the bill. */
+  purchaseDifference?: {
+    notes: string[];
+    acceptable: boolean;
+    lines: Array<{ label: string; qty: number; unitPriceRial: number }>;
+  };
+  /** The invoice behind the request, so that it can be judged where it is decided. */
+  document?: {
+    lines: Array<{ label: string; qty: number; unit: string; unitPriceRial: number; netRial: number }>;
+    lineDiscountRial: number;
+    discountRial: number;
+    taxRial: number;
+    /** When it is to be paid; not when the decision is due. */
+    paymentDueIso: string;
+    warehouseName?: string;
+  };
   onApproveEffectFa: string;
   onRejectEffectFa: string;
   canApprove: boolean;
+  /** Whether the server would accept these decisions from this person now; the buttons follow them. */
+  canReject: boolean;
+  canRequestChanges: boolean;
   blockedReasonFa?: string;
   isSelfApprovalBlocked: boolean;
   requiresSecondApprover: boolean;
-  documentStage: LifecycleStage | 'pending' | 'accountant_review' | 'draft' | 'approved' | 'posted';
+  documentStage: LifecycleStage | 'pending' | 'pending_approval' | 'accountant_review' | 'draft' | 'approved' | 'posted';
   scopeWarehouseId?: string;
   createdAtIso: string;
   dueDateIso?: string;

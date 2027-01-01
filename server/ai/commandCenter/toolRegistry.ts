@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  BALANCE_NOT_SHOWN_FA,
   buildLedgerAggregate,
   computeLiquiditySummary,
-  computePartyBalances,
   computeProfitAndLoss,
+  knownPartyBalances,
 } from '../../../src/engine/accounting.ts';
 import { isLowStock, isService } from '../../../src/engine/inventory.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../../src/engine/jalali.ts';
@@ -178,11 +179,8 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
           .filter((p) => !q || matches(p.name) || matches(p.phone || ''))
           .slice(0, 15);
         // Balances only for the (<= 15) returned parties, from one shared ledger aggregate.
-        const balances = computePartyBalances(
-          matched,
-          snapshot.invoices,
-          snapshot.checks,
-          snapshot.journalEntries,
+        const balances = knownPartyBalances(
+          { ...snapshot, parties: matched },
           todayIsoDate(),
           buildLedgerAggregate(snapshot.journalEntries)
         );
@@ -195,9 +193,9 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
               name: p.name,
               type: p.type,
               phone: p.phone,
-              netReceivableRial: b?.netReceivableRial ?? 0,
-              netReceivableFormatted: formatToman(b?.netReceivableRial ?? 0),
-              maxOverdueDays: b?.maxOverdueDays ?? 0,
+              netReceivableRial: b?.netReceivableRial ?? null,
+              netReceivableFormatted: b ? formatToman(b.netReceivableRial) : BALANCE_NOT_SHOWN_FA,
+              maxOverdueDays: b?.maxOverdueDays ?? null,
             };
           });
         return {
@@ -465,11 +463,8 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
       }),
       execute: (_ctx, actor, clean) => {
         const snapshot = getUserScopedWorkspaceSnapshot(database, actor);
-        const balances = computePartyBalances(
-          snapshot.parties,
-          snapshot.invoices,
-          snapshot.checks,
-          snapshot.journalEntries,
+        const balances = knownPartyBalances(
+          snapshot,
           todayIsoDate(),
           buildLedgerAggregate(snapshot.journalEntries)
         );
@@ -933,7 +928,7 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
           }>,
         });
         return {
-          summaryFa: `پیش‌نویس سفارش خرید شماره ${res.invoice.number} با مبلغ برآوردی ${formatToman(res.invoice.grandTotalRial)} (وضعیت: پیش‌نویس بدون اثر مالی) ذخیره شد.`,
+          summaryFa: `پیش‌نویس سفارش خرید شماره ${res.invoice.number} ${res.invoice.grandTotalRial > 0 ? `با مبلغ برآوردی ${formatToman(res.invoice.grandTotalRial)}` : 'بدون قیمت'} (وضعیت: پیش‌نویس بدون اثر مالی) ذخیره شد.`,
           output: {
             invoiceId: res.invoice.id,
             number: res.invoice.number,

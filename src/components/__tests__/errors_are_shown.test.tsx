@@ -69,6 +69,14 @@ describe('a refused save says so', () => {
     expect(box.value).toContain('۵ میلیون');
   });
 
+  it('SHL-02: a rule that is understood only in part, with nothing to apply', () => {
+    const save = vi.fn();
+    render(<PolicyManagerView policies={[policy]} onSavePolicy={save} />);
+    fireEvent.change(screen.getByPlaceholderText(/آقای رضایی/), { target: { value: 'سقف تایید علی احمدی را ۵ میلیون تومان کن' } });
+    expect(screen.getByRole('status').textContent).toContain('پیدا نشد');
+    expect(screen.queryByRole('button', { name: 'تأیید و اعمال سیاست' })).toBeNull();
+  });
+
   it('a supplier link', async () => {
     render(
       <ProductCatalogView
@@ -126,7 +134,7 @@ describe('a refused save says so', () => {
 });
 
 describe('payroll', () => {
-  const employee = { id: 'e1', fullName: 'سارا', roleTitle: 'فروشنده', baseSalaryRial: 10_000_000, advancesRial: 0 };
+  const employee = { id: 'e1', fullName: 'سارا', roleTitle: 'فروشنده', baseSalaryRial: 10_000_000, advancesRial: 0, status: 'active' };
   const hr = (over: Partial<Parameters<typeof HrAndAssetsView>[0]>) => (
     <HrAndAssetsView
       workspace={workspaceWith({ enabledModules: ['hr_payroll'], employees: [employee] })}
@@ -149,6 +157,7 @@ describe('payroll', () => {
     render(hr({ onToast, onRefreshWorkspace: refuse() }));
     const name = screen.getAllByRole('textbox')[0];
     fireEvent.change(name, { target: { value: 'رضا' } });
+    fireEvent.change(screen.getByLabelText(/حقوق پایه/), { target: { value: '15000000' } });
     fireEvent.submit(name.closest('form')!);
     await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringMatching(/پرونده همکار ثبت شد.*تازه نشد/)));
   });

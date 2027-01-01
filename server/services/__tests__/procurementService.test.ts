@@ -122,6 +122,37 @@ function insertSupplierInvoice(
   );
 }
 
+describe('STK-29: the cost of received goods comes from a document', () => {
+  const costOf = (db: DatabaseSync, grnId: string) => ({
+    line: (JSON.parse((db.prepare('SELECT lines_json FROM goods_receipt_notes WHERE id = ?').get(grnId) as { lines_json: string }).lines_json) as Array<{ unitCostRial: number }>)[0].unitCostRial,
+    layer: (db.prepare("SELECT unit_cost_rial FROM stock_valuation_layers WHERE source_id = ?").get(grnId) as { unit_cost_rial: number }).unit_cost_rial,
+  });
+  const arrive = (db: DatabaseSync, over: Partial<ReceiptParams>, unitCostRial?: number) =>
+    postGoodsReceiptTx(db, actor, receipt({ lines: [{ productId: 'prd_glove', acceptedQty: 4, unitCostRial }], ...over })).id;
+
+  it('the order decides, whatever number comes with the receipt', () => {
+    const db = makeDatabase();
+    for (const typed of [900_000, 0, undefined]) {
+      const po = createOrder(db, 4);
+      expect(costOf(db, arrive(db, { poId: po.id }, typed))).toEqual({ line: 100_000, layer: 100_000 });
+    }
+  });
+
+  it('without an order and without a figure: the last purchase from this supplier, then the average', () => {
+    const db = makeDatabase();
+    const average = (db.prepare("SELECT cost_price_rial AS c FROM products WHERE id = 'prd_glove'").get() as { c: number }).c;
+    expect(costOf(db, arrive(db, { poId: null })).line).toBe(average);
+    const bought = (id: string, supplier: string, price: number, day: string) => {
+      insertSupplierInvoice(db, id, supplier, [{ productId: 'prd_glove', productName: 'دستکش', qty: 1, unitPriceRial: price }]);
+      db.prepare("UPDATE invoices SET status = 'confirmed', issue_date_iso = ? WHERE id = ?").run(day, id);
+    };
+    bought('inv_old', 'pty_supplier', 80_000, '2026-10-01');
+    bought('inv_last', 'pty_supplier', 90_000, '2026-11-01');
+    bought('inv_else', 'pty_other_supplier', 50_000, '2026-12-01');
+    expect(costOf(db, arrive(db, { poId: null, separateFromInvoices: true })).line).toBe(90_000);
+  });
+});
+
 describe('purchase order goods receipt integrity', () => {
   let db: DatabaseSync | null = null;
 
@@ -238,7 +269,8 @@ describe('purchase order goods receipt integrity', () => {
     expect(quantities).toEqual({ stock_qty: 12, quarantined_qty: 1, damaged_qty: 1 });
 
     const order = db.prepare('SELECT status FROM purchase_orders WHERE id = ?').get(po.id) as { status: string };
-    expect(order.status).toBe('received');
+    // One unit arrived damaged: the order still waits for its replacement.
+    expect(order.status).toBe('partially_received');
   });
 
   it('rejects fractional, negative and duplicate receipt lines without partial stock updates', () => {
@@ -420,6 +452,8 @@ describe('purchase order goods receipt integrity', () => {
         unitCostRial: 110_000,
       }],
     }));
+    // Receipts of older versions carry a cost somebody typed.
+    db.prepare("UPDATE goods_receipt_notes SET lines_json = json_set(lines_json, '$[0].unitCostRial', 110000) WHERE id = ?").run(grn.id);
     insertSupplierInvoice(db, 'inv_receipt_price', 'pty_supplier', [{
       productId: 'prd_glove',
       productName: 'دستکش',

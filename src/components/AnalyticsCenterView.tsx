@@ -11,6 +11,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { readAutomationRule, RUNS_ON_BUTTON_EN, RUNS_ON_BUTTON_FA } from '../engine/automationRules.ts';
 import {
   buildLedgerAggregate,
   computeBalanceSheet,
@@ -28,6 +29,7 @@ import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { AnalyticsSubTab, WorkspaceSnapshot } from '../types/workspace.ts';
 import { ReportsView } from './InvoicesAndInventoryView.tsx';
+import { ListPager, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import type { DetailSectionInput } from './os/DetailSections.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -87,6 +89,13 @@ export function AnalyticsCenterView({
     [activeSubTab, workspace.journalEntries, workspace.products, workspace.invoices, today, ledger]
   );
 
+  // A page at a time, so what has to be ordered must not wait on a later page.
+  const productRows = useMemo(() => {
+    const rows = overview?.invAnalytics.rows ?? [];
+    return [...rows.filter((r) => r.reorderSuggestedQty > 0), ...rows.filter((r) => r.reorderSuggestedQty <= 0)];
+  }, [overview]);
+  const pagedProducts = usePagedList(productRows);
+
   const simBase = useMemo(() => {
     if (activeSubTab !== 'simulator') return null;
     const pnl = computeProfitAndLoss(workspace.journalEntries, ledger);
@@ -130,6 +139,7 @@ export function AnalyticsCenterView({
   const abortRef = useRef<AbortController | null>(null);
   const [busyAutomationId, setBusyAutomationId] = useState<string | null>(null);
   const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
@@ -139,8 +149,9 @@ export function AnalyticsCenterView({
   const postAutomation = async (keyName: string, url: string, body: unknown, failMessage: string) => {
     if (!keysRef.current[keyName]) keysRef.current[keyName] = createIdempotencyKey();
     setAutoError(null);
+    setAutoNotice(null);
     try {
-      await mutateApiJson({
+      const answer = await mutateApiJson<{ statusMessage?: string; lastResultSummary?: string }>({
         url,
         method: 'POST',
         token,
@@ -149,6 +160,7 @@ export function AnalyticsCenterView({
         signal: abortRef.current?.signal,
       });
       delete keysRef.current[keyName];
+      setAutoNotice(answer.statusMessage ?? answer.lastResultSummary ?? null);
       await onRefreshWorkspace();
       return true;
     } catch (err) {
@@ -164,7 +176,7 @@ export function AnalyticsCenterView({
     if (!autoPrompt.trim() || autoBusy) return;
     setAutoBusy(true);
     try {
-      const ok = await postAutomation('create', '/api/automations', { promptText: autoPrompt.trim() }, 'ساخت قانون خودکار ناموفق بود');
+      const ok = await postAutomation('create', '/api/automations', { promptText: autoPrompt.trim() }, 'قانون ساخته نشد');
       if (ok) setAutoPrompt('');
     } finally {
       setAutoBusy(false);
@@ -179,7 +191,7 @@ export function AnalyticsCenterView({
         `${action}:${id}`,
         `/api/automations/${encodeURIComponent(id)}/${action}`,
         undefined,
-        action === 'run' ? 'اجرای قانون ناموفق بود' : 'تغییر وضعیت قانون ناموفق بود'
+        action === 'run' ? 'بررسی اجرا نشد' : 'تغییر وضعیت قانون ناموفق بود'
       );
     } finally {
       setBusyAutomationId(null);
@@ -298,6 +310,12 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('موجودی کالا', 'Inventory')}</span>
                     <span>{formatMoney(overview.bs.assets.inventoryCostRial)}</span>
                   </div>
+                  {overview.bs.assets.deliveredNotInvoicedRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('کالای تحویل‌شدهٔ بدون فاکتور', 'Goods delivered, not invoiced')}</span>
+                      <span>{formatMoney(overview.bs.assets.deliveredNotInvoicedRial)}</span>
+                    </div>
+                  ) : null}
                   {overview.bs.assets.inputVatCreditRial ? (
                     <div className="flex justify-between">
                       <span className="text-[var(--text-secondary)]">{t('مالیات خرید قابل تهاتر', 'Input VAT credit')}</span>
@@ -308,6 +326,12 @@ export function AnalyticsCenterView({
                     <div className="flex justify-between">
                       <span className="text-[var(--text-secondary)]">{t('مساعده و وام پرسنل', 'Staff advances & loans')}</span>
                       <span>{formatMoney(overview.bs.assets.staffReceivableRial ?? 0)}</span>
+                    </div>
+                  ) : null}
+                  {overview.bs.assets.fixedAssetsRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('دارایی‌های ثابت (بهای خرید)', 'Fixed assets (at cost)')}</span>
+                      <span>{formatMoney(overview.bs.assets.fixedAssetsRial ?? 0)}</span>
                     </div>
                   ) : null}
                   <div className="flex justify-between pt-2 border-t border-[var(--border-hairline)] font-bold">
@@ -330,6 +354,12 @@ export function AnalyticsCenterView({
                     <span className="text-[var(--text-secondary)]">{t('مالیات ارزش افزوده', 'VAT Payable')}</span>
                     <span>{formatMoney(overview.bs.liabilities.vatPayableRial)}</span>
                   </div>
+                  {overview.bs.liabilities.loansPayableRial ? (
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">{t('ماندهٔ اصل وام‌ها', 'Loans payable')}</span>
+                      <span>{formatMoney(overview.bs.liabilities.loansPayableRial ?? 0)}</span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between">
                     <span className="text-[var(--text-secondary)]">{t('سود انباشته عملیاتی', 'Operating Retained Earnings')}</span>
                     <span>{formatMoney(overview.bs.equity.retainedOperatingEarningsRial)}</span>
@@ -375,6 +405,18 @@ export function AnalyticsCenterView({
                   <span className="font-semibold text-[var(--brand-primary)]">{t('خالص جریان نقد عملیاتی', 'Net Operating Cash Flow')}</span>
                   <span className="font-bold text-[var(--brand-primary)]">{formatMoney(overview.cfStmt.netOperatingCashFlowRial)}</span>
                 </div>
+                {overview.cfStmt.loanFinancingRial ? (
+                  <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)]">{t('دریافت وام پس از بازپرداخت اصل', 'Loans received less principal repaid')}</span>
+                    <span className="font-bold">{formatMoney(overview.cfStmt.loanFinancingRial ?? 0)}</span>
+                  </div>
+                ) : null}
+                {overview.cfStmt.fixedAssetsCashRial ? (
+                  <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)]">{t('خرید دارایی ثابت', 'Fixed asset purchases')}</span>
+                    <span className="font-bold">{formatMoney(overview.cfStmt.fixedAssetsCashRial ?? 0)}</span>
+                  </div>
+                ) : null}
                 <div className="p-3 rounded-xl bg-[var(--bg-canvas)] flex items-center justify-between">
                   <span className="text-[var(--text-secondary)]">{t('مانده نقد و بانک', 'Cash & Bank Balance')}</span>
                   <span className="font-bold">{formatMoney(overview.cfStmt.endingCashAndBankRial)}</span>
@@ -403,7 +445,7 @@ export function AnalyticsCenterView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
-                {overview.invAnalytics.rows.map((r) => (
+                {pagedProducts.items.map((r) => (
                   <tr key={r.productId}>
                     <td className="py-2.5 font-medium">{r.productName}</td>
                     <td className="py-2.5">{formatNum(r.stockQty)}</td>
@@ -424,6 +466,7 @@ export function AnalyticsCenterView({
                 ))}
               </tbody>
             </table>
+            <ListPager paged={pagedProducts} />
           </section>
         </div>
       )}
@@ -560,9 +603,10 @@ export function AnalyticsCenterView({
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               {t(
-                'قاعده خود را به فارسی یا انگلیسی بنویسید تا سیستم به قانون اجرایی و قابل پایش تبدیلش کند.',
-                'Describe a rule in plain language to monitor overdue invoices, low stock, or expiring batches.'
-              )}
+                'بنویسید چه چیزی بررسی شود: مشتریان معوق، کالاهای کم‌موجود، بچ‌های نزدیک انقضا یا خلاصهٔ روز. قانون چیزی ثبت یا پرداخت نمی‌کند.',
+                'Write what to check: overdue customers, low stock, expiring batches or the day in short. A rule records and pays nothing.'
+              )}{' '}
+              <strong className="font-semibold text-[var(--text-primary)]">{t(RUNS_ON_BUTTON_FA, RUNS_ON_BUTTON_EN)}</strong>
             </p>
           </div>
 
@@ -572,10 +616,10 @@ export function AnalyticsCenterView({
               value={autoPrompt}
               onChange={(e) => setAutoPrompt(e.target.value)}
               placeholder={t(
-                'مثلاً: هر صبح مشتریان معوق یا بچ‌های نزدیک انقضا را بررسی و گزارش کن',
-                'e.g. Check overdue customers and expiring medical batches every morning'
+                'مثلاً: مشتریان معوق را نشان بده',
+                'e.g. Show overdue customers'
               )}
-              className="flex-1 h-11 px-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
+              className="h-11 shrink-0 sm:flex-1 sm:shrink px-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
             />
             <button
               type="submit"
@@ -583,10 +627,15 @@ export function AnalyticsCenterView({
               className="h-11 px-5 rounded-2xl bg-[var(--brand-primary)] text-white text-sm font-medium flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{t('ساخت قانون خودکار', 'Create Automation')}</span>
+              <span>{t('ساخت قانون', 'Create rule')}</span>
             </button>
           </form>
 
+          {autoNotice && (
+            <div role="status" className="text-xs text-[var(--status-success)]">
+              {autoNotice}
+            </div>
+          )}
           {autoError && (
             <div role="alert" className="text-xs text-[var(--status-danger)]">
               {autoError}
@@ -594,7 +643,9 @@ export function AnalyticsCenterView({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {workspace.automations.map((rule) => (
+            {workspace.automations.map((rule) => {
+              const reading = readAutomationRule(rule.promptText);
+              return (
               <div
                 key={rule.id}
                 className="p-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-2.5"
@@ -602,23 +653,27 @@ export function AnalyticsCenterView({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-sm font-bold">{rule.title}</div>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">{rule.actionSummary}</div>
+                    <div className={`text-xs mt-0.5 leading-relaxed ${reading.ok ? 'text-[var(--text-secondary)]' : 'text-[var(--status-warning)]'}`}>
+                      {reading.ok ? reading.actionSummary : reading.reason}
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleToggleAutomation(rule.id)}
                     disabled={busyAutomationId !== null}
-                    className={`px-2.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer ${
-                      rule.enabled
+                    aria-pressed={rule.enabled}
+                    title={rule.enabled ? t('کنار گذاشتن این قانون', 'Set this rule aside') : t('برگرداندن این قانون', 'Bring this rule back')}
+                    className={`px-2.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer whitespace-nowrap ${
+                      rule.enabled && reading.ok
                         ? 'bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
                         : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {rule.enabled ? t('فعال', 'Active') : t('متوقف', 'Paused')}
+                    {!rule.enabled ? t('کنار گذاشته', 'Set aside') : reading.ok ? t('آمادهٔ اجرا', 'Ready') : t('اجرا نمی‌شود', 'Cannot run')}
                   </button>
                 </div>
 
-                {rule.lastResultSummary && (
+                {reading.ok && rule.lastResultSummary && (
                   <div className="text-xs p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
                     <span className="font-semibold">{t('آخرین خروجی:', 'Last run:')}</span> {rule.lastResultSummary}
                     {rule.lastRunAt && (
@@ -631,15 +686,16 @@ export function AnalyticsCenterView({
                   <button
                     type="button"
                     onClick={() => handleRunAutomation(rule.id)}
-                    disabled={busyAutomationId !== null}
+                    disabled={busyAutomationId !== null || !rule.enabled || !reading.ok}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--brand-primary)] text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                    <span>{t('اجرای فوری', 'Run Now')}</span>
+                    <span>{t('اجرای بررسی', 'Run the check')}</span>
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

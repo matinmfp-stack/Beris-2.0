@@ -345,9 +345,10 @@ describe('Phase 2C: Work Center Backend Service, Lifecycle, Security & Aggregati
       decideAiMissionTx(db, warehouse, { missionId: 'm_fin', decision: 'approve' })
     ).toThrow(/فقط برای مدیر/);
 
-    // Owner approves sensitive mission
-    const decided = decideAiMissionTx(db, owner, { missionId: 'm_fin', decision: 'approve' });
-    expect(decided.mission.status).toBe('completed');
+    // WRK-59: it has nothing to run, so approving must not call it completed; it can only be set aside.
+    expect(() => decideAiMissionTx(db, owner, { missionId: 'm_fin', decision: 'approve' })).toThrow(/کاری برای اجرا ندارد/);
+    const decided = decideAiMissionTx(db, owner, { missionId: 'm_fin', decision: 'reject', reason: 'لازم نیست' });
+    expect(decided.mission.status).toBe('cancelled');
   });
 
   it('aggregates unified inbox with partial-failure resilience, pagination, deduplicated notifications, and shift-aware SLA', () => {

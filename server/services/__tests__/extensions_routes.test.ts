@@ -7,6 +7,7 @@ import {
   createBusinessMemoryTx,
   createManualJournalTx,
   mergePartiesTx,
+  previewPartyMerge,
   recallBatchTx,
   SHARED_REPORT_MAX_JOURNALS,
   stocktakeTx,
@@ -152,6 +153,83 @@ describe('stocktake', () => {
   });
 });
 
+describe('a count corrects stock by the difference found at the moment of counting (STK-01, STK-02)', () => {
+  const stockOf = (db: DatabaseSync) =>
+    (db.prepare("SELECT stock_qty FROM products WHERE id = 'prd_1'").get() as { stock_qty: number }).stock_qty;
+  const sell = (db: DatabaseSync, qty: number, atIso: string) => {
+    db.prepare("UPDATE products SET stock_qty = stock_qty - ? WHERE id = 'prd_1'").run(qty);
+    db.prepare(
+      `INSERT INTO inventory_movements (id, business_id, product_id, warehouse_id, movement_type, qty_delta, unit_cost_rial, created_by, created_at)
+       VALUES (?, 'biz_a', 'prd_1', 'wh_main', 'sale', ?, 100, 'u1', ?)`
+    ).run(`mv_${qty}_${atIso}`, -qty, atIso);
+  };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  it('leaves a sale made between counting and submitting alone', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 10, countedAt: ago(5) }],
+      sentAt: new Date().toISOString(),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0]).toMatchObject({ oldQty: 10, countedQty: 10, delta: 0, newQty: 6 });
+    expect(stockOf(db)).toBe(6);
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(0);
+  });
+
+  it('adds the difference to the stock of the moment it is posted', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 9, countedAt: ago(5) }],
+      sentAt: new Date().toISOString(),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0]).toMatchObject({ oldQty: 10, countedQty: 9, delta: -1, newQty: 5 });
+    expect(stockOf(db)).toBe(5);
+  });
+
+  it('does not depend on the clock of the device that counted', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    // The phone is three hours ahead; it counted five of its own minutes before sending.
+    const phone = (minutesAgo: number) => new Date(Date.now() + 180 * 60_000 - minutesAgo * 60_000).toISOString();
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 10, countedAt: phone(5) }],
+      sentAt: phone(0),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0].delta).toBe(0);
+    expect(stockOf(db)).toBe(6);
+  });
+
+  it('refuses a count that would leave less than nothing and changes no other row', () => {
+    const db = makeDb();
+    sell(db, 9, ago(2));
+    expect(() =>
+      stocktakeTx(db, actor, {
+        warehouseId: 'wh_main',
+        counts: [{ productId: 'prd_1', countedQty: 5, countedAt: ago(5) }],
+        sentAt: new Date().toISOString(),
+        notes: 'n',
+      })
+    ).toThrow(/دوباره بشمارید/);
+    expect(stockOf(db)).toBe(1);
+  });
+
+  it('refuses an unreadable time and the same item twice', () => {
+    const db = makeDb();
+    const row = { productId: 'prd_1', countedQty: 5 };
+    expect(() => stocktakeTx(db, actor, { warehouseId: 'wh_main', counts: [{ ...row, countedAt: 'دیروز' }], notes: 'n' })).toThrow(/زمان/);
+    expect(() => stocktakeTx(db, actor, { warehouseId: 'wh_main', counts: [row, row], notes: 'n' })).toThrow(/دو بار/);
+    expect(stockOf(db)).toBe(10);
+  });
+});
+
 describe('manual journal and memories are atomic', () => {
   const lines = (partyId?: string) => [
     { accountCode: '1010', debitRial: 100, creditRial: 0, partyId },
@@ -178,6 +256,26 @@ describe('manual journal and memories are atomic', () => {
     const entry = createManualJournalTx(db, actor, { dateIso: '2026-12-22', description: 'سند آزمایشی', lines: lines('pty_a') });
     expect(entry.referenceType).toBe('manual');
     expect(db.prepare('SELECT reference_type FROM journal_entries WHERE id = ?').get(entry.id)).toEqual({ reference_type: 'manual' });
+  });
+
+  it('FIN-03: refuses an amount it would have to change, and a date that is not one', () => {
+    const db = makeDb();
+    const entry = (debitRial: unknown, creditRial: unknown, dateIso = '2026-12-22') => () =>
+      createManualJournalTx(db, actor, {
+        dateIso,
+        description: 'سند آزمایشی',
+        // Balanced whenever an unreadable amount is read as zero.
+        lines: [
+          { accountCode: '1010', debitRial, creditRial: 500 },
+          { accountCode: '1020', debitRial: 500, creditRial },
+        ],
+      });
+    for (const bad of ['abc', '12,5', '125', null, Number.NaN, true]) expect(entry(bad, 0), String(bad)).toThrow();
+    expect(entry(0, 0, '1405/10/01')).toThrow();
+    expect(entry(0, 0, '2026-02-31')).toThrow();
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(0);
+    entry(0, 0)();
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(1);
   });
 
   it('rolls back the journal row when the audit log insert fails', () => {
@@ -211,6 +309,44 @@ describe('party merge', () => {
     expect(JSON.parse(j1.lines_json)[0].partyId).toBe('pty_dup');
     expect(db.prepare('SELECT merged_party_id AS m, primary_party_id AS p FROM party_merges').all()).toEqual([{ m: 'pty_dup', p: 'pty_a' }]);
     expect(count(db, "SELECT COUNT(*) c FROM parties WHERE id='pty_dup'")).toBe(0);
+  });
+
+  const invoice = (db: DatabaseSync, id: string, partyId: string, partyName: string, status: string) =>
+    db.prepare(
+      `INSERT INTO invoices (id, business_id, number, type, status, party_id, party_name, issue_date_iso, due_date_iso, data_json, created_by, created_at)
+       VALUES (?, 'biz_a', ?, 'sale', ?, ?, ?, '2026-12-01', '2026-12-01', ?, 'u1', ?)`
+    ).run(id, id.toUpperCase(), status, partyId, partyName, JSON.stringify({ id, status, partyId, partyName }), NOW);
+
+  it('SAL-03: a posted invoice moves to the other file but keeps the name it was printed with', () => {
+    const db = makeDb();
+    for (const status of ['confirmed', 'reversed', 'draft']) invoice(db, `f_${status}`, 'pty_dup', 'مشتری تکراری', status);
+    mergePartiesTx(db, actor, { id: 'pty_a', name: 'مشتری الف' }, { id: 'pty_dup', name: 'مشتری تکراری' });
+    const rows = db.prepare("SELECT id, party_id, party_name, json_extract(data_json, '$.partyId') AS file, json_extract(data_json, '$.partyName') AS printed FROM invoices ORDER BY id").all();
+    expect(rows).toEqual([
+      { id: 'f_confirmed', party_id: 'pty_a', party_name: 'مشتری تکراری', file: 'pty_a', printed: 'مشتری تکراری' },
+      { id: 'f_draft', party_id: 'pty_a', party_name: 'مشتری الف', file: 'pty_a', printed: 'مشتری الف' },
+      { id: 'f_reversed', party_id: 'pty_a', party_name: 'مشتری تکراری', file: 'pty_a', printed: 'مشتری تکراری' },
+    ]);
+  });
+
+  it('SAL-03: the preview counts what each file holds and proposes to keep the fuller one, then the older one', () => {
+    const db = makeDb();
+    db.exec("UPDATE parties SET created_at = '2026-01-01' WHERE id = 'pty_dup'");
+    expect(previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_dup')).toEqual({
+      suggestedPrimaryId: 'pty_dup',
+      files: [
+        { id: 'pty_a', name: 'مشتری الف', createdAt: NOW, documents: [] },
+        { id: 'pty_dup', name: 'مشتری تکراری', createdAt: '2026-01-01', documents: [] },
+      ],
+    });
+    invoice(db, 'f1', 'pty_a', 'مشتری الف', 'confirmed');
+    invoice(db, 'f2', 'pty_a', 'مشتری الف', 'draft');
+    db.exec(`INSERT INTO payment_promises (id, business_id, party_id, party_name, promised_date_iso, amount_rial, status, notes, created_at)
+      VALUES ('pr1', 'biz_a', 'pty_a', 'مشتری الف', '2026-12-30', 10, 'open', '', '${NOW}')`);
+    const preview = previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_dup');
+    expect(preview.suggestedPrimaryId).toBe('pty_a');
+    expect(preview.files[0].documents).toEqual([{ kindFa: 'فاکتور', count: 2 }, { kindFa: 'قول پرداخت', count: 1 }]);
+    expect(() => previewPartyMerge(db, 'biz_a', 'pty_a', 'pty_foreign')).toThrow(/یافت نشد/);
   });
 });
 
@@ -246,15 +382,20 @@ describe('public shared accountant report', () => {
     expect(p3.journalsTotal).toBe(SHARED_REPORT_MAX_JOURNALS + 25);
   });
 
-  it('excludes payroll journal entries', () => {
+  it('FIN-02: counts payroll in every figure and shows it without its details', () => {
     clearSharedAccountantReportCache();
     const db = makeDb();
     addEntries(db, 2, 'فروش');
-    addEntries(db, 3, 'پرداخت حقوق آذر');
+    addEntries(db, 3, 'پرداخت حقوق آذر علی نمونه');
+    addEntries(db, 1, 'هزینه مشاوره حقوقی');
     const p = buildSharedAccountantReport(db, 'tok_payroll_1234567', share, '2026-12-28', 1) as {
-      journals: Array<{ description: string }>; journalsTotal: number;
+      journals: Array<{ description: string; lines: Array<{ accountName: string }> }>; journalsTotal: number;
+      trialBalance: Array<{ accountCode: string; debitTotalRial: number }>;
     };
-    expect(p.journalsTotal).toBe(2);
-    expect(p.journals.some((j) => /حقوق/.test(j.description))).toBe(false);
+    expect(p.journalsTotal).toBe(6);
+    expect(p.trialBalance.find((r) => r.accountCode === '1010')?.debitTotalRial).toBe(60);
+    expect(p.journals.map((j) => j.description).sort()).toEqual(
+      ['سند با جزئیات محدود', 'سند با جزئیات محدود', 'سند با جزئیات محدود', 'فروش', 'فروش', 'هزینه مشاوره حقوقی'].sort()
+    );
   });
 });

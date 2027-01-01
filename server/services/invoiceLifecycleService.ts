@@ -13,7 +13,11 @@ import {
   serviceSaleRial,
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
-import { todayIsoDate } from '../../src/engine/jalali.ts';
+import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
+import { freeOfChargeLines } from '../../src/engine/approvals.ts';
+import { overCreditFa, saleCredit, type SaleCredit } from '../../src/engine/saleCredit.ts';
+import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
+import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import type {
   BatchAllocationRecord,
@@ -33,6 +37,7 @@ import type {
 } from '../../src/engine/types.ts';
 import { buildOcrDocumentDraft, ocrFieldsChangedByReviewer } from '../../src/engine/policies.ts';
 import { insertAuditLogRow } from '../db.ts';
+import { partyAccountBalances } from './partyAccounts.ts';
 import {
   assertActorPermission,
   assertActorPolicy,
@@ -45,17 +50,23 @@ import {
 } from './actorAuthorization.ts';
 import { addToBatchTx, requireLot, takeFromBatchesTx, warehouseStockQty } from './batchStockService.ts';
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
+import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
+import { parsePurchaseDifference, purchaseCheckedPerson } from './purchaseDifferenceService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
-import { assertMatchesOwnReceipt, assertNoReceiptConflict } from './receiptLinkService.ts';
+import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
+import { afterQualityControl, assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced, type ReceiptLine } from './receiptLinkService.ts';
 import {
   assertNoReturnConflict,
+  assertReturnsAtPurchasePrice,
   assertReturnSource,
   assertCreditWithinSale,
   creditOfWarehouseReturn,
+  findPurchaseOfReturn,
   hasConfirmedReturns,
   resolveReturnSource,
 } from './returnLinkService.ts';
+import { assertInvoiceDates } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 import { docKindLabelFa } from '../../src/engine/auditText.ts';
 
@@ -373,7 +384,23 @@ export function selectEngineValuationPool(
   );
 }
 
-/** Outbound stock movements (sale, purchase return) must never silently clamp stock at zero, nor push one warehouse below it. */
+/** Orders that hold this product in the warehouse, and how much they hold together. */
+function heldForOrders(db: DatabaseSync, businessId: string, productId: string, warehouseId: string): { qty: number; orders: string[] } {
+  const rows = db
+    .prepare(
+      `SELECT so.number AS number, SUM(r.reserved_qty - r.released_qty) AS qty
+       FROM inventory_reservations r JOIN sales_orders so ON so.id = r.sales_order_id AND so.business_id = r.business_id
+       WHERE r.business_id = ? AND r.product_id = ? AND r.warehouse_id = ? AND r.status = 'active' AND r.reserved_qty > r.released_qty
+       GROUP BY so.id ORDER BY so.created_at_iso, so.id`
+    )
+    .all(businessId, productId, warehouseId) as Array<{ number: string; qty: number }>;
+  return { qty: rows.reduce((sum, r) => sum + Number(r.qty), 0), orders: rows.map((r) => r.number) };
+}
+
+/**
+ * Outbound stock movements (sale, purchase return) must never silently clamp stock at zero, nor push one warehouse
+ * below it, nor take the goods an order holds: that order could then not be sent.
+ */
 function assertStockAvailable(db: DatabaseSync, prod: ProductRow, qty: number, warehouseId: string, defaultWarehouseId: string): void {
   const inWarehouse = warehouseStockQty(db, prod.business_id, prod.id, warehouseId, defaultWarehouseId, prod.stock_qty);
   const available = Math.max(0, Math.min(prod.stock_qty, inWarehouse));
@@ -390,6 +417,16 @@ function assertStockAvailable(db: DatabaseSync, prod: ProductRow, qty: number, w
           : 'ابتدا موجودی را اصلاح یا مقدار را کم کنید.'
       }`,
       { productId: prod.id, availableQty: available, requestedQty: qty }
+    );
+  }
+  const held = heldForOrders(db, prod.business_id, prod.id, warehouseId);
+  const free = Math.max(0, available - held.qty);
+  if (free < qty) {
+    const orders = held.orders.slice(0, 3).join('، ') + (held.orders.length > 3 ? ` و ${held.orders.length - 3} سفارش دیگر` : '');
+    throw new HttpServiceError(
+      409,
+      `از ${available} عدد موجودی «${prod.name}»، ${Math.min(held.qty, available)} عدد برای سفارش ${orders} نگه داشته شده است و ${free} عدد آزاد است (درخواستی: ${qty}). مقدار را کم کنید، یا اگر آن سفارش دیگر لازم نیست، نخست آن را لغو کنید.`,
+      { productId: prod.id, availableQty: free, requestedQty: qty }
     );
   }
 }
@@ -616,18 +653,21 @@ interface SalesOrderInvoiceSource {
   deliveryLines: Array<Record<string, unknown>>;
 }
 
+/**
+ * The deliveries an invoice of a sales order stands for: those already on `invoiceId`, or else the ones that
+ * arrived and are on no invoice yet. Deliveries on the road, failed or returned are not among them and do not wait.
+ * `orderLines` come back with the delivered quantity, at the price of the order.
+ */
 function loadSalesOrderInvoiceSource(
   db: DatabaseSync,
   businessId: string,
-  salesOrderId: string
+  salesOrderId: string,
+  invoiceId?: string
 ): SalesOrderInvoiceSource {
   const order = db.prepare(
     'SELECT id, number, status, party_id, warehouse_id, lines_json FROM sales_orders WHERE id = ? AND business_id = ?'
   ).get(salesOrderId, businessId) as SalesOrderInvoiceSource['order'] | undefined;
   if (!order) throw new HttpServiceError(404, 'سفارش فروش متصل به فاکتور یافت نشد.');
-  if (order.status !== 'delivered') {
-    throw new HttpServiceError(409, 'تا زمانی که تمام مقدار سفارش ارسال نشده باشد، صدور فاکتور از سفارش ممکن نیست.');
-  }
 
   let orderLines: SalesOrderInvoiceSource['orderLines'];
   try {
@@ -642,16 +682,20 @@ function loadSalesOrderInvoiceSource(
   if (new Set(orderProductIds).size !== orderProductIds.length) {
     throw new HttpServiceError(409, 'سفارش دارای کالای تکراری است؛ صدور فاکتور خودکار ممکن نیست.');
   }
-  if (orderLines.some((line) => !Number.isSafeInteger(line.qty) || line.qty <= 0 || (line.deliveredQty ?? 0) !== line.qty)) {
-    throw new HttpServiceError(409, 'مقدار تحویل‌شده با مقدار سفارش یکسان نیست.');
-  }
 
-  // A returned delivery is back in the warehouse; its replacement is the one that counts.
-  const deliveries = db.prepare(
-    "SELECT id, status, lines_json FROM delivery_orders WHERE business_id = ? AND sales_order_id = ? AND status != 'returned' ORDER BY created_at_iso ASC, id ASC"
-  ).all(businessId, salesOrderId) as SalesOrderInvoiceSource['deliveries'];
-  if (deliveries.length === 0 || deliveries.some((delivery) => delivery.status !== 'delivered')) {
-    throw new HttpServiceError(409, 'تمام حواله‌های سفارش باید دارای رسید تحویل قطعی باشند.');
+  const delivered = db.prepare(
+    `SELECT d.id, d.status, d.lines_json, i.id AS invoice_id FROM delivery_orders d
+     LEFT JOIN invoices i ON i.id = d.invoice_id AND i.business_id = d.business_id
+     WHERE d.business_id = ? AND d.sales_order_id = ? AND d.status = 'delivered' ORDER BY d.created_at_iso ASC, d.id ASC`
+  ).all(businessId, salesOrderId) as Array<SalesOrderInvoiceSource['deliveries'][number] & { invoice_id: string | null }>;
+  const deliveries = delivered.filter((d) => d.invoice_id === (invoiceId ?? null));
+  if (deliveries.length === 0) {
+    throw new HttpServiceError(
+      409,
+      delivered.length > 0 && !invoiceId
+        ? 'برای کالای تحویل‌شدهٔ این سفارش قبلاً فاکتور ایجاد شده است.'
+        : 'این سفارش هنوز حوالهٔ تحویل‌شده‌ای ندارد که فاکتور شود؛ نخست تحویل کالا را ثبت کنید.'
+    );
   }
 
   const deliveryLines: Array<Record<string, unknown>> = [];
@@ -702,27 +746,31 @@ function loadSalesOrderInvoiceSource(
     }
   }
 
-  for (const line of orderLines) {
-    if (dispatchedQtyByProduct.get(line.productId) !== line.qty) {
-      throw new HttpServiceError(409, `مقدار ارسال‌شده کالای «${line.productName}» با سفارش تطابق ندارد.`);
-    }
-  }
-  if (dispatchedQtyByProduct.size !== orderLines.length) {
+  const arrivedLines = orderLines
+    .filter((line) => dispatchedQtyByProduct.has(line.productId))
+    .map((line) => {
+      const qty = dispatchedQtyByProduct.get(line.productId)!;
+      if (!Number.isSafeInteger(line.qty) || qty > Math.min(line.qty, line.deliveredQty ?? 0)) {
+        throw new HttpServiceError(409, `مقدار ارسال‌شده کالای «${line.productName}» با سفارش تطابق ندارد.`);
+      }
+      return { ...line, qty, lineTotalRial: qty * line.unitPriceRial };
+    });
+  if (dispatchedQtyByProduct.size !== arrivedLines.length) {
     throw new HttpServiceError(409, 'اقلام حواله با اقلام سفارش فروش تطابق ندارند.');
   }
   if (valuationMethods.size !== 1) {
     throw new HttpServiceError(409, 'روش ارزش‌گذاری حواله‌ها یکسان نیست؛ فاکتور متصل قابل صدور نیست.');
   }
 
-  return { order, deliveries, orderLines, deliveryLines };
+  return { order, deliveries, orderLines: arrivedLines, deliveryLines };
 }
 
 function buildSalesOrderInvoiceInventoryEffects(
   db: DatabaseSync,
   inv: InvoiceRecord
-): Pick<InvoiceRecord, 'batchAllocations' | 'costAllocations' | 'cogsTotalRial' | 'valuationMethod'> {
+): Pick<InvoiceRecord, 'batchAllocations' | 'costAllocations' | 'cogsTotalRial' | 'deliveredCostRial' | 'valuationMethod'> {
   if (!inv.salesOrderId) throw new HttpServiceError(400, 'شناسه سفارش فروش برای این فاکتور ثبت نشده است.');
-  const source = loadSalesOrderInvoiceSource(db, inv.businessId, inv.salesOrderId);
+  const source = loadSalesOrderInvoiceSource(db, inv.businessId, inv.salesOrderId, inv.id);
   const costAllocations: CostAllocationRecord[] = [];
   const batchAllocations: BatchAllocationRecord[] = [];
   let cogsTotalRial = 0;
@@ -780,6 +828,7 @@ function buildSalesOrderInvoiceInventoryEffects(
     batchAllocations,
     costAllocations,
     cogsTotalRial,
+    deliveredCostRial: source.deliveries.reduce((sum, d) => sum + deliveryWaitingCostRial(db, inv.businessId, d.id), 0) || undefined,
     valuationMethod: String(source.deliveryLines[0]?.valuationMethod) as InventoryValuationMethod,
   };
 }
@@ -1264,6 +1313,9 @@ function recordInvoiceChequeTx(db: DatabaseSync, actor: LifecycleActor, inv: Inv
   });
 }
 
+/** Each kind of invoice has its own number series. */
+const INVOICE_PREFIX: Record<InvoiceType, string> = { sale: 'F', purchase: 'P', sale_return: 'SR', purchase_return: 'BR' };
+
 export interface CreateInvoiceTxParams {
   actor: LifecycleActor;
   type?: InvoiceType;
@@ -1287,15 +1339,44 @@ export interface CreateInvoiceTxParams {
   goodsReceiptId?: string;
   /** A person confirmed that these goods are not the ones on an uninvoiced receipt. */
   separateFromReceipts?: boolean;
-  /** Sale return: the sale the goods come back from. */
+  /** Return: the sale the goods come back from, or the purchase they came with. */
   originalInvoiceId?: string;
-  /** Sale return: a person confirmed that no invoice of these goods exists here. */
+  /** Return: a person confirmed that no invoice of these goods exists here. */
   withoutOriginalInvoice?: boolean;
   /** Sale return: the credit of an existing warehouse return; stock stays with that return. */
   customerReturnId?: string;
   /** Sale return: a person confirmed that these goods are not the ones a warehouse return already took back. */
   separateFromReturns?: boolean;
+  /** Sale posted at once: a person said that the goods priced at zero are free. */
+  zeroPriceConfirmed?: boolean;
+  /** Sale posted at once: a person was told that it goes above the customer's credit limit, and posts it anyway. */
+  acceptOverCredit?: boolean;
 }
+
+/** A sale that takes the customer's debt above the limit in their file is posted only by someone who was told (WRK-06). */
+function assertCreditLimit(
+  db: DatabaseSync,
+  businessId: string,
+  inv: Pick<InvoiceRecord, 'type' | 'partyId' | 'partyName' | 'remainingCreditRial'>,
+  accepted: boolean | undefined
+): SaleCredit | null {
+  if (inv.type !== 'sale' || inv.remainingCreditRial <= 0) return null;
+  const party = db.prepare('SELECT credit_limit_rial FROM parties WHERE id = ? AND business_id = ?').get(inv.partyId, businessId) as
+    | { credit_limit_rial: number | null }
+    | undefined;
+  const limitRial = Number(party?.credit_limit_rial ?? 0);
+  if (limitRial <= 0) return null;
+  const owed = partyAccountBalances(db, businessId, inv.partyId);
+  const credit = saleCredit(inv, { creditLimitRial: limitRial }, owed['1100'] + owed['2100']);
+  if (!credit || credit.overByRial === 0) return null;
+  if (!accepted) {
+    throw new HttpServiceError(409, `${overCreditFa(credit, inv.partyName)} اگر باز هم ثبت شود، آن را تأیید کنید.`, { overCredit: credit });
+  }
+  return credit;
+}
+
+const overCreditNote = (credit: SaleCredit | null) =>
+  credit ? `؛ ${formatToman(credit.overByRial)} بالاتر از سقف نسیه، با آگاهی ثبت‌کننده` : '';
 
 export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1310,9 +1391,10 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     const finalConfirmNow = cleanDocKind === 'invoice' ? Boolean(params.confirmNow) : false;
     const issueDateIso = String(params.issueDateIso || todayIsoDate());
     const dueDateIso = String(params.dueDateIso || issueDateIso);
+    assertInvoiceDates(issueDateIso, dueDateIso);
 
-    const originalInvoiceId = type === 'sale_return' && params.originalInvoiceId ? String(params.originalInvoiceId) : undefined;
-    if (originalInvoiceId) assertReturnSource(db, actor.businessId, String(params.partyId), originalInvoiceId);
+    let originalInvoiceId = type.endsWith('_return') && params.originalInvoiceId ? String(params.originalInvoiceId) : undefined;
+    if (originalInvoiceId && type === 'sale_return') assertReturnSource(db, actor.businessId, String(params.partyId), originalInvoiceId);
 
     let linkedSalesOrder: SalesOrderInvoiceSource | undefined;
     if (params.salesOrderId) {
@@ -1325,12 +1407,6 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       }
       if (params.warehouseId && linkedSalesOrder.order.warehouse_id !== String(params.warehouseId)) {
         throw new HttpServiceError(400, 'انبار فاکتور با انبار سفارش فروش تطابق ندارد.');
-      }
-      const existingLinkedInvoice = db.prepare(
-        'SELECT id FROM invoices WHERE business_id = ? AND sales_order_id = ? LIMIT 1'
-      ).get(actor.businessId, params.salesOrderId);
-      if (existingLinkedInvoice) {
-        throw new HttpServiceError(409, 'برای این سفارش قبلاً فاکتور ایجاد شده است.');
       }
       const inputLines = params.lines;
       if (inputLines.length !== linkedSalesOrder.orderLines.length) {
@@ -1349,20 +1425,36 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     }
 
     const party = db
-      .prepare('SELECT id, name, national_or_economic_id, customer_group FROM parties WHERE id = ? AND business_id = ?')
+      .prepare('SELECT id, name, national_or_economic_id, customer_group, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
       .get(String(params.partyId), actor.businessId) as
-      | { id: string; name: string; national_or_economic_id: string; customer_group?: string | null }
+      | { id: string; name: string; national_or_economic_id: string; customer_group?: string | null; assigned_salesperson_id: string | null }
       | undefined;
 
     if (!party) {
       throw new HttpServiceError(400, 'طرف‌حساب انتخاب‌شده در این کسب‌وکار یافت نشد.');
     }
+    if ((type === 'sale' || type === 'sale_return') && !seesWholeBusiness(actorAuth) && party.assigned_salesperson_id !== actor.userId) {
+      throw new HttpServiceError(403, 'این مشتری به شما تخصیص داده نشده است و مجاز به ثبت سند فروش برای آن نیستید.');
+    }
 
     const lines = resolveLineProducts(db, actor.businessId, params.lines);
     assertPeriodNotLocked(issueDateIso, biz.settings.lockedUntilIso);
+    const free = type === 'sale' ? lines.filter((l) => l.unitPriceRial === 0).map((l) => l.description) : [];
+    if (finalConfirmNow && free.length > 0 && !params.zeroPriceConfirmed) {
+      throw new HttpServiceError(
+        409,
+        `فی واحد ${free.map((name) => `«${name}»`).join('، ')} صفر است. اگر رایگان نیست، مبلغ آن را بنویسید؛ اگر رایگان است، آن را تأیید کنید.`,
+        { zeroPriceLines: free }
+      );
+    }
     const id = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const isPurchaseReturn = type === 'purchase_return' && cleanDocKind === 'invoice';
+    const returnedPurchase = isPurchaseReturn
+      ? findPurchaseOfReturn(db, actor.businessId, { partyId: party.id, lines, originalInvoiceId }, params.withoutOriginalInvoice)
+      : null;
+    if (isPurchaseReturn) originalInvoiceId = returnedPurchase?.id;
     const effectiveTaxBps =
-      typeof params.taxRateBps === 'number' ? params.taxRateBps : biz.settings.defaultTaxRateBps;
+      typeof params.taxRateBps === 'number' ? params.taxRateBps : returnedPurchase?.taxRateBps ?? biz.settings.defaultTaxRateBps;
 
     const computed = computeInvoiceTotals(
       {
@@ -1382,6 +1474,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       },
       id
     );
+    if (isPurchaseReturn) assertReturnsAtPurchasePrice(db, actor.businessId, returnedPurchase, computed);
 
     const defaultWh = getDefaultWarehouseId(db, actor.businessId);
     const targetWhId = params.warehouseId ? String(params.warehouseId) : defaultWh;
@@ -1394,10 +1487,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
 
     const customerGroupId = type === 'sale' && party.customer_group ? party.customer_group : undefined;
     let sodException: SodException | null = null;
+    let overCredit: SaleCredit | null = null;
     if (finalConfirmNow) {
       sodException = authorizeInvoicePosting(db, actor, {
         type, amountRial: computed.grandTotalRial, warehouseId: targetWhId, customerGroupId, creatorUserId: actor.userId,
       });
+      overCredit = assertCreditLimit(
+        db, actor.businessId, { type, partyId: party.id, partyName: party.name, remainingCreditRial: computed.remainingCreditRial }, params.acceptOverCredit
+      );
     } else {
       assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, customerGroupId, action: 'create_draft' });
     }
@@ -1408,11 +1505,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
           ? 'PF'
           : cleanDocKind === 'order'
             ? 'ORD'
-            : type === 'purchase'
-              ? 'P'
-              : type === 'sale_return'
-                ? 'SR'
-                : 'F';
+            : INVOICE_PREFIX[type];
     const number =
       finalConfirmNow || cleanDocKind !== 'invoice'
         ? allocateInvoiceNumber(db, actor.businessId, prefix, 1001)
@@ -1440,6 +1533,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       updatedAt: nowIso,
       salesOrderId: params.salesOrderId,
       ...(originalInvoiceId ? { originalInvoiceId } : {}),
+      ...(isPurchaseReturn && !originalInvoiceId ? { withoutOriginalInvoice: true as const } : {}),
       ...(params.goodsReceiptId ? { goodsReceiptId: params.goodsReceiptId, inventoryReceiptManaged: true } : {}),
       ...(type === 'sale_return' && params.customerReturnId
         ? { customerReturnId: params.customerReturnId, inventoryReturnManaged: true }
@@ -1484,6 +1578,9 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       record.salesOrderId ?? null,
       nowIso
     );
+    // From here these deliveries belong to this invoice; discarding the draft frees them.
+    const putOnInvoice = db.prepare('UPDATE delivery_orders SET invoice_id = ? WHERE id = ? AND business_id = ?');
+    for (const delivery of linkedSalesOrder?.deliveries ?? []) putOnInvoice.run(record.id, delivery.id, actor.businessId);
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
@@ -1493,13 +1590,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       action: finalConfirmNow ? 'ثبت قطعی فاکتور' : `ایجاد پیش‌نویس ${docKindLabelFa(cleanDocKind)}`,
       targetType: 'invoice',
       targetId: record.id,
-      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}`,
+      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}${finalConfirmNow && free.length > 0 ? '؛ رایگان بودن کالای بی‌قیمت تأیید شد' : ''}${overCreditNote(overCredit)}`,
       afterJson: JSON.stringify({
         id: record.id,
         number: record.number,
         status: record.status,
         grandTotalRial: record.grandTotalRial,
         cogsTotalRial: record.cogsTotalRial ?? 0,
+        ...(overCredit ? { overCredit } : {}),
         ...sodAudit(sodException),
       }),
     });
@@ -1515,8 +1613,8 @@ export function createSalesOrderInvoiceDraftTx(
 ): { invoice: InvoiceRecord } {
   const source = loadSalesOrderInvoiceSource(db, actor.businessId, salesOrderId);
   const party = db.prepare(
-    'SELECT assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?'
-  ).get(source.order.party_id, actor.businessId) as { assigned_salesperson_id: string | null } | undefined;
+    'SELECT assigned_salesperson_id, payment_terms_days FROM parties WHERE id = ? AND business_id = ?'
+  ).get(source.order.party_id, actor.businessId) as { assigned_salesperson_id: string | null; payment_terms_days: number | null } | undefined;
   if (!party) throw new HttpServiceError(404, 'مشتری سفارش یافت نشد.');
   const auth = assertActorPermission(db, actor, ['sales.order.manage', 'finance.journal.create']);
   if (!seesWholeBusiness(auth) && party.assigned_salesperson_id !== actor.userId) {
@@ -1544,7 +1642,7 @@ export function createSalesOrderInvoiceDraftTx(
     partyId: source.order.party_id,
     warehouseId: source.order.warehouse_id,
     issueDateIso: todayIsoDate(),
-    dueDateIso: todayIsoDate(),
+    dueDateIso: addDaysIso(todayIsoDate(), party.payment_terms_days ?? 30),
     lines,
     notes: `پیش‌نویس فاکتور از سفارش فروش ${source.order.number}`,
     salesOrderId,
@@ -1581,6 +1679,12 @@ export function confirmDraftInvoiceTx(
     originalInvoiceId?: string;
     withoutOriginalInvoice?: boolean;
     separateFromReturns?: boolean;
+    /** Why a purchase bill is posted although it differs from its order or receipt. */
+    acceptedDifferenceReason?: string;
+    /** Why goods without a price are posted as free. */
+    freeGoodsReason?: string;
+    /** A person was told that this sale goes above the customer's credit limit, and posts it anyway. */
+    acceptOverCredit?: boolean;
   }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1594,6 +1698,12 @@ export function confirmDraftInvoiceTx(
       throw new HttpServiceError(404, 'فاکتور یافت نشد.');
     }
     const inv = JSON.parse(row.data_json) as InvoiceRecord;
+    if ((inv.status === 'draft' || inv.status === 'rejected') && inv.approval && inv.approval.status !== 'requested') {
+      throw new HttpServiceError(
+        409,
+        `${inv.approval.decidedByName} این سند را ${inv.approval.status === 'rejected' ? 'رد کرده' : 'برای اصلاح برگردانده'} است: «${inv.approval.reason}». تا دوباره برای تأیید فرستاده نشود، ثبت نمی‌شود.`
+      );
+    }
     if (inv.status !== 'draft') {
       throw new HttpServiceError(400, 'فقط فاکتورهای پیش‌نویس قابل تأیید هستند.');
     }
@@ -1616,11 +1726,22 @@ export function confirmDraftInvoiceTx(
     // The items may have been turned into services since the draft was made; then no receipt will ever come.
     if (inv.lines.every((line) => line.productKind === 'service')) delete inv.inventoryReceiptManaged;
     assertNoReceiptConflict(db, actor.businessId, inv, params.separateFromReceipts);
+    if (inv.type === 'purchase_return') {
+      const purchase = findPurchaseOfReturn(
+        db,
+        actor.businessId,
+        { ...inv, originalInvoiceId: params.originalInvoiceId ?? inv.originalInvoiceId },
+        params.withoutOriginalInvoice ?? inv.withoutOriginalInvoice
+      );
+      assertReturnsAtPurchasePrice(db, actor.businessId, purchase, inv);
+      if (purchase) inv.originalInvoiceId = purchase.id;
+    }
 
+    let acceptedDifference: InvoiceRecord['acceptedDifference'];
     if (inv.type === 'purchase' && inv.inventoryReceiptManaged && !assertMatchesOwnReceipt(db, actor.businessId, inv)) {
       const match = db
         .prepare(
-          `SELECT m.status, m.discrepancy_json, m.summary_json,
+          `SELECT m.status, m.grn_id, m.discrepancy_json, m.summary_json, grn.lines_json AS grn_lines_json,
                   po.updated_at_iso AS po_updated_at_iso,
                   grn.updated_at_iso AS grn_updated_at_iso
            FROM three_way_match_records m
@@ -1631,8 +1752,10 @@ export function confirmDraftInvoiceTx(
         .get(actor.businessId, inv.id) as
         | {
             status: string;
+            grn_id: string;
             discrepancy_json: string;
             summary_json: string;
+            grn_lines_json: string;
             po_updated_at_iso: string;
             grn_updated_at_iso: string;
           }
@@ -1641,15 +1764,22 @@ export function confirmDraftInvoiceTx(
         throw new HttpServiceError(409, 'پیش از تأیید مالی فاکتور خرید، کنترل سه‌طرفه PO/GRN/فاکتور را اجرا کنید.');
       }
       if (match.status !== 'matched') {
-        let discrepancyCount = 0;
-        try {
-          discrepancyCount = (JSON.parse(match.discrepancy_json) as unknown[]).length;
-        } catch {
-          discrepancyCount = 0;
+        const difference = parsePurchaseDifference(match.discrepancy_json);
+        const reason = String(params.acceptedDifferenceReason ?? '').trim().slice(0, 400);
+        if (!difference.acceptable || reason.length < 3) {
+          throw new HttpServiceError(
+            409,
+            `این فاکتور با سفارش یا رسید یکی نیست. ${difference.notes.join(' ')} ${
+              difference.acceptable
+                ? 'در صندوق تأییدها اختلاف را با نوشتن دلیل بپذیرید، تعداد و قیمت را اصلاح کنید، یا سند را رد کنید.'
+                : 'فاکتورِ کالایی که نرسیده پذیرفته نمی‌شود؛ در صندوق تأییدها تعداد را اصلاح کنید یا سند را رد کنید.'
+            }`,
+            { discrepancyCount: difference.notes.length, purchaseDifference: difference }
+          );
         }
-        throw new HttpServiceError(409, 'فاکتور خرید دارای مغایرت است و تا رفع مغایرت یا ثبت استثنای مجاز قابل تأیید نیست.', {
-          discrepancyCount,
-        });
+        acceptedDifference = {
+          reason, notes: difference.notes, byUserId: actor.userId, byName: actor.name, atIso: new Date().toISOString(),
+        };
       }
 
       let summary: Record<string, unknown> = {};
@@ -1659,7 +1789,12 @@ export function confirmDraftInvoiceTx(
         summary = {};
       }
       const currentFingerprint = buildPurchaseMatchFingerprint(inv);
+      const [receipt] = afterQualityControl(db, actor.businessId, [
+        { id: match.grn_id, lines: JSON.parse(match.grn_lines_json) as ReceiptLine[] },
+      ]);
       const snapshotIsCurrent =
+        // Matches made while damaged goods still counted as received do not say how many were damaged.
+        Number(summary.damagedQty ?? 0) === receipt.lines.reduce((sum, line) => sum + Number(line.damagedQty ?? 0), 0) &&
         summary.invoiceFingerprint === currentFingerprint &&
         summary.invoicePartyId === inv.partyId &&
         summary.poUpdatedAtIso === match.po_updated_at_iso &&
@@ -1667,23 +1802,36 @@ export function confirmDraftInvoiceTx(
       if (!snapshotIsCurrent) {
         throw new HttpServiceError(409, 'اسناد پس از آخرین تطبیق تغییر کرده‌اند؛ برای تأیید مالی، کنترل سه‌طرفه را دوباره اجرا کنید.');
       }
+      assertReceiptNotInvoiced(db, actor.businessId, match.grn_id);
     }
 
+    const freeLines = freeOfChargeLines(inv);
+    const freeGoodsReason = freeLines.length > 0 ? String(params.freeGoodsReason ?? '').trim().slice(0, 400) : undefined;
+    if (freeGoodsReason !== undefined && freeGoodsReason.length < 3) {
+      throw new HttpServiceError(
+        409,
+        `مبلغ ${freeLines.map((name) => `«${name}»`).join('، ')} در این پیش‌نویس صفر است. اگر رایگان است، در صندوق تأییدها علت آن را بنویسید؛ اگر نه، سند را برای نوشتن قیمت برگردانید.`,
+        { zeroPriceLines: freeLines }
+      );
+    }
+
+    assertInvoiceDates(inv.issueDateIso);
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
-    if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId);
+    if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId, inv.id);
 
     const sodException = authorizeInvoicePosting(db, actor, {
       type: inv.type,
       amountRial: inv.grandTotalRial,
       warehouseId: inv.warehouseId,
       customerGroupId: loadCustomerGroup(db, actor.businessId, inv.partyId),
-      creatorUserId: inv.createdBy,
+      creatorUserId: purchaseCheckedPerson(inv, actor.userId, Boolean(acceptedDifference)),
     });
+    const overCredit = assertCreditLimit(db, actor.businessId, inv, params.acceptOverCredit);
 
     const nowIso = new Date().toISOString();
     // A draft gets a fresh number from the confirmed-document sequence: reusing the draft's numeric
     // suffix (DRAFT-105 -> F-105) could collide with directly confirmed numbers.
-    const prefix = inv.type === 'purchase' ? 'P' : inv.type === 'sale_return' ? 'SR' : 'F';
+    const prefix = INVOICE_PREFIX[inv.type];
     const confirmedNumber = inv.number.startsWith('DRAFT-')
       ? allocateInvoiceNumber(db, actor.businessId, prefix, 1001)
       : inv.number;
@@ -1694,8 +1842,11 @@ export function confirmDraftInvoiceTx(
     let updated: InvoiceRecord = {
       ...inv,
       ...(inv.type === 'sale_return' && params.originalInvoiceId ? { originalInvoiceId: params.originalInvoiceId } : {}),
+      ...(acceptedDifference ? { acceptedDifference } : {}),
       status: 'confirmed',
+      approval: undefined,
       number: confirmedNumber,
+      ...(confirmedNumber !== inv.number ? { draftNumber: inv.number } : {}),
       confirmedAt: nowIso,
       confirmedBy: actor.userId,
       updatedAt: nowIso,
@@ -1703,8 +1854,10 @@ export function confirmDraftInvoiceTx(
     };
 
     // OCR supplier bills are financially posted after confirmation, but physical stock
-    // and valuation layers are managed only by the GRN workflow.
-    if (!(updated.type === 'purchase' && updated.inventoryReceiptManaged)) {
+    // and valuation layers are managed only by the GRN workflow. Only their cost follows the bill.
+    if (updated.type === 'purchase' && updated.inventoryReceiptManaged) {
+      updated = { ...updated, receiptCostDifference: applyReceiptCostDifferenceTx(db, actor, updated) };
+    } else {
       updated = applyConfirmedInventoryEffects(db, actor, biz, updated, nowIso, params);
     }
     postInvoiceJournalTx(db, updated, nowIso);
@@ -1724,14 +1877,20 @@ export function confirmDraftInvoiceTx(
       action: 'تأیید و ثبت فاکتور',
       targetType: 'invoice',
       targetId: updated.id,
-      summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}`,
+      summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}${
+        acceptedDifference ? ` — اختلاف با سفارش یا رسید پذیرفته شد: ${acceptedDifference.reason}` : ''
+      }${freeGoodsReason ? ` — رایگان بودن کالای بی‌قیمت: ${freeGoodsReason}` : ''}${overCreditNote(overCredit)}`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: updated.id,
         number: updated.number,
         status: updated.status,
         cogsTotalRial: updated.cogsTotalRial ?? 0,
+        receiptCostDifference: updated.receiptCostDifference,
         version: nextVersion,
+        ...(acceptedDifference ? { acceptedDifference } : {}),
+        ...(freeGoodsReason ? { freeGoodsReason, freeLines } : {}),
+        ...(overCredit ? { overCredit } : {}),
         ...sodAudit(sodException),
       }),
     });
@@ -1774,6 +1933,9 @@ export function convertDocumentToInvoiceTx(
     if (sourceDoc.status !== 'draft' && sourceDoc.status !== 'converted') {
       throw new HttpServiceError(409, 'این سند دیگر باز نیست و قابل تبدیل به فاکتور نیست.');
     }
+    if (sourceDoc.grandTotalRial === 0) {
+      throw new HttpServiceError(409, 'جمع این سند صفر است و به فاکتور تبدیل نمی‌شود. فاکتور را از فرم آن با قیمت درست بسازید.');
+    }
     const sodException = authorizeInvoicePosting(db, actor, {
       type: sourceDoc.type,
       amountRial: sourceDoc.grandTotalRial,
@@ -1786,7 +1948,7 @@ export function convertDocumentToInvoiceTx(
     assertPeriodNotLocked(today, biz.settings.lockedUntilIso);
 
     const invId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-    const prefix = sourceDoc.type === 'purchase' ? 'P' : sourceDoc.type === 'sale_return' ? 'SR' : 'F';
+    const prefix = INVOICE_PREFIX[sourceDoc.type];
     const number = allocateInvoiceNumber(db, actor.businessId, prefix, 1001);
 
     const computed = computeInvoiceTotals(
@@ -1913,10 +2075,11 @@ function releaseInvoiceAllocationsTx(db: DatabaseSync, businessId: string, invoi
 
 export function reverseConfirmedInvoiceTx(
   db: DatabaseSync,
-  params: { actor: LifecycleActor; invoiceId: string; reason?: string }
+  params: { actor: LifecycleActor; invoiceId: string; reason: string }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
-    const { actor, invoiceId, reason } = params;
+    const { actor, invoiceId } = params;
+    const reason = String(params.reason ?? '').trim();
     const biz = getBusinessRecord(db, actor.businessId);
     const row = db
       .prepare('SELECT data_json, version FROM invoices WHERE id = ? AND business_id = ?')
@@ -1932,8 +2095,8 @@ export function reverseConfirmedInvoiceTx(
     assertActorPolicy(db, actor, auth, {
       amountRial: inv.grandTotalRial, warehouseId: inv.warehouseId, action: 'approve_posting',
     });
-    if (reason !== undefined && String(reason).trim().length < 3) {
-      throw new HttpServiceError(400, 'ثبت دلیل برگردان فاکتور الزامی است.');
+    if (reason.length < 3) {
+      throw new HttpServiceError(400, 'دلیل برگرداندن را بنویسید؛ در سابقهٔ فاکتور می‌ماند.');
     }
     if (inv.status !== 'confirmed') {
       throw new HttpServiceError(400, 'این فاکتور قابل برگردان نیست.');
@@ -1945,8 +2108,8 @@ export function reverseConfirmedInvoiceTx(
       );
     }
 
-    if (inv.type === 'sale' && hasConfirmedReturns(db, actor.businessId, inv.id)) {
-      throw new HttpServiceError(409, 'برای این فروش برگشت ثبت شده است؛ ابتدا فاکتور برگشت آن را برگردانید.');
+    if ((inv.type === 'sale' || inv.type === 'purchase') && hasConfirmedReturns(db, actor.businessId, inv.id)) {
+      throw new HttpServiceError(409, 'برای این فاکتور برگشت ثبت شده است؛ ابتدا فاکتور برگشت آن را برگردانید.');
     }
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
     assertPeriodNotLocked(todayIsoDate(), biz.settings.lockedUntilIso);
@@ -2001,7 +2164,7 @@ export function reverseConfirmedInvoiceTx(
           createdBy: origRow.created_by,
           createdAt: origRow.created_at,
         },
-        String(reason || 'برگردان کاربر'),
+        reason,
         actor.userId,
         todayIsoDate(),
         nowIso
@@ -2110,7 +2273,8 @@ export function reverseConfirmedInvoiceTx(
             sourceType: 'adjustment',
             sourceId: inv.id,
             qty: line.qty,
-            totalValueRial: restoredValue > 0 ? restoredValue : line.qty * prod.cost_price_rial,
+            // What the sale cost is what comes back, also when that was nothing. Only an old sale without a cost record is valued today.
+            totalValueRial: lineCosts.length > 0 ? restoredValue : line.qty * prod.cost_price_rial,
             acquiredDateIso: inv.issueDateIso,
             nowIso,
           });
@@ -2166,7 +2330,8 @@ export function reverseConfirmedInvoiceTx(
         }
       });
     } else if (inv.type === 'purchase' && inv.inventoryReceiptManaged) {
-      // GRNs own the physical stock; reversing this bill reverses only its journal.
+      // GRNs own the physical stock; reversing this bill reverses its journal and the cost it gave the goods.
+      undoReceiptCostDifferenceTx(db, actor, inv);
     } else if (inv.type === 'sale_return' && inv.inventoryReturnManaged) {
       // The warehouse return owns the goods; reversing its credit reverses only the journal.
     } else if (inv.type === 'purchase' || inv.type === 'sale_return') {
@@ -2334,6 +2499,7 @@ export function reverseConfirmedInvoiceTx(
       ...inv,
       status: 'reversed',
       reversedByEntryId: reversalId,
+      reversal: { reason, byUserId: actor.userId, byName: actor.name, atIso: nowIso },
       version: nextVersion,
       updatedAt: nowIso,
     };
@@ -2352,13 +2518,14 @@ export function reverseConfirmedInvoiceTx(
       action: 'برگردان سند فاکتور',
       targetType: 'invoice',
       targetId: inv.id,
-      summary: `برگردان ${inv.number}${reversalId ? ' با ثبت سند معکوس در دفتر روزنامه' : ' (سند حسابداری نداشت)'}${freedRial > 0 ? `؛ ${formatToman(freedRial)} تسویه به اعتبار آزاد طرف‌حساب برگشت` : ''}`,
+      summary: `برگردان ${inv.number}${reversalId ? ' با ثبت سند معکوس در دفتر روزنامه' : ' (سند حسابداری نداشت)'}${freedRial > 0 ? `؛ ${formatToman(freedRial)} تسویه به اعتبار آزاد طرف‌حساب برگشت` : ''}؛ دلیل: ${reason}`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: reversedInv.id,
         number: reversedInv.number,
         status: reversedInv.status,
         reversedByEntryId: reversalId,
+        reason,
         version: nextVersion,
         ...sodAudit(sodException),
       }),
@@ -2369,7 +2536,7 @@ export function reverseConfirmedInvoiceTx(
 }
 
 /** Who put the item in the queue. When that was never recorded, the approver counts as its maker. */
-function findReviewItemSubmitter(db: DatabaseSync, businessId: string, reviewId: string): string | undefined {
+export function findReviewItemSubmitter(db: DatabaseSync, businessId: string, reviewId: string): string | undefined {
   const row = db
     .prepare(
       `SELECT user_id FROM audit_logs
@@ -2391,7 +2558,7 @@ export function resolveReviewItemTx(
     editedIssueDateIso?: string;
     verifiedFieldKeys?: string[];
   }
-): { ok: true; status?: 'rejected' | 'draft' | 'confirmed'; invoice?: InvoiceRecord } {
+): { ok: true; status?: 'rejected' | 'draft'; invoice?: InvoiceRecord } {
   return runInTransaction(db, () => {
     const { actor, reviewId, decision, editedLines, editedPartyId, editedIssueDateIso, verifiedFieldKeys } = params;
     const biz = getBusinessRecord(db, actor.businessId);
@@ -2482,24 +2649,25 @@ export function resolveReviewItemTx(
 
     const finalIssueDate = String(editedIssueDateIso || item.issueDateIso || todayIsoDate());
     const finalLines = Array.isArray(editedLines) && editedLines.length > 0 ? editedLines : item.lines;
-    const isOcrPurchaseDraft = item.kind === 'invoice_photo' && item.invoiceType === 'purchase';
-    if (isOcrPurchaseDraft) {
-      if (finalLines.some((line) => !line.productId)) {
-        throw new HttpServiceError(400, 'برای هر ردیف فاکتور خرید، کالا را از فهرست بریس انتخاب کنید تا پیش‌نویس قابل تطبیق با سفارش و رسید انبار باشد.');
-      }
-      for (const line of finalLines) {
-        const catalogProduct = db
-          .prepare('SELECT id FROM products WHERE id = ? AND business_id = ?')
-          .get(String(line.productId), actor.businessId);
-        if (!catalogProduct) {
-          throw new HttpServiceError(400, 'یکی از کالاهای انتخاب‌شده در کاتالوگ این کسب‌وکار وجود ندارد.');
-        }
-      }
+    // What was read from a picture is never posted from here: it becomes a draft with known products, and
+    // posting it is a separate decision with its own ceiling, maker-checker and credit rules.
+    const isPurchase = item.invoiceType === 'purchase';
+    const unmatched = finalLines.findIndex((line) => !line.productId);
+    if (unmatched >= 0 || finalLines.length === 0) {
+      throw new HttpServiceError(
+        400,
+        finalLines.length === 0
+          ? 'این تصویر ردیفی ندارد؛ فاکتور را دستی ثبت کنید و تصویر را کنار بگذارید.'
+          : `کالای ردیف ${toPersianDigits(unmatched + 1)} («${finalLines[unmatched].description}») روشن نیست؛ کالا را از فهرست انتخاب کنید.`
+      );
     }
+    assertInvoiceDates(finalIssueDate);
     assertPeriodNotLocked(finalIssueDate, biz.settings.lockedUntilIso);
+    // A due date read before the (corrected) day of issue was misread; the bill is then due at once.
+    const dueDateIso = item.dueDateIso && item.dueDateIso >= finalIssueDate ? item.dueDateIso : finalIssueDate;
     const resolvedLines = resolveLineProducts(db, actor.businessId, finalLines);
     // A bill of services only brings in no goods, so there is no receipt it could wait for.
-    const waitsForReceipt = isOcrPurchaseDraft && resolvedLines.some((line) => line.productKind !== 'service');
+    const waitsForReceipt = isPurchase && item.kind === 'invoice_photo' && resolvedLines.some((line) => line.productKind !== 'service');
 
     const invId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const computed = computeInvoiceTotals(
@@ -2507,59 +2675,45 @@ export function resolveReviewItemTx(
         type: item.invoiceType,
         partyId: party.id,
         issueDateIso: finalIssueDate,
-        dueDateIso: item.dueDateIso || finalIssueDate,
+        dueDateIso,
         lines: resolvedLines,
       },
       invId
     );
+    const returnedPurchase = item.invoiceType === 'purchase_return'
+      ? findPurchaseOfReturn(db, actor.businessId, { partyId: party.id, lines: resolvedLines })
+      : null;
+    if (item.invoiceType === 'purchase_return') assertReturnsAtPurchasePrice(db, actor.businessId, returnedPurchase, computed);
     const targetWhId = getDefaultWarehouseId(db, actor.businessId);
     const customerGroupId = item.invoiceType === 'sale' ? loadCustomerGroup(db, actor.businessId, party.id) : undefined;
-    let sodException: SodException | null = null;
-    if (isOcrPurchaseDraft) {
-      assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, action: 'create_draft' });
-    } else {
-      sodException = authorizeInvoicePosting(db, actor, {
-        type: item.invoiceType,
-        amountRial: computed.grandTotalRial,
-        warehouseId: targetWhId,
-        customerGroupId,
-        creatorUserId: findReviewItemSubmitter(db, actor.businessId, item.id) ?? actor.userId,
-      });
-    }
+    assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, customerGroupId, action: 'create_draft' });
     const nowIso = new Date().toISOString();
-    const prefix = item.invoiceType === 'purchase' ? 'P' : 'F';
 
-    let inv: InvoiceRecord = {
+    const inv: InvoiceRecord = {
       id: invId,
       businessId: actor.businessId,
-      number: allocateInvoiceNumber(db, actor.businessId, isOcrPurchaseDraft ? 'DRAFT' : prefix, 1001),
+      number: allocateInvoiceNumber(db, actor.businessId, 'DRAFT', 1001),
       type: item.invoiceType,
       docKind: 'invoice',
-      warehouseId: getDefaultWarehouseId(db, actor.businessId),
-      status: isOcrPurchaseDraft ? 'draft' : 'confirmed',
+      warehouseId: targetWhId,
+      status: 'draft',
       partyId: party.id,
       partyName: party.name,
       issueDateIso: finalIssueDate,
-      dueDateIso: item.dueDateIso || finalIssueDate,
+      dueDateIso,
       notes: waitsForReceipt
         ? `پیش‌نویس OCR خرید؛ موجودی فقط از مسیر رسید کالا (GRN) تغییر می‌کند. منبع: ${item.title}`
-        : isOcrPurchaseDraft
+        : isPurchase
           ? `پیش‌نویس خرید خدمت از تصویر. منبع: ${item.title}`
-          : `ثبت‌شده از صف بررسی تصویر (${item.title})`,
+          : `پیش‌نویس از روی تصویر (${item.title})`,
       createdBy: actor.userId,
       createdAt: nowIso,
-      confirmedAt: isOcrPurchaseDraft ? undefined : nowIso,
-      confirmedBy: isOcrPurchaseDraft ? undefined : actor.userId,
       updatedAt: nowIso,
       version: 1,
       ...(waitsForReceipt ? { inventoryReceiptManaged: true } : {}),
+      ...(returnedPurchase ? { originalInvoiceId: returnedPurchase.id } : {}),
       ...computed,
     };
-
-    if (!isOcrPurchaseDraft) {
-      inv = applyConfirmedInventoryEffects(db, actor, biz, inv, nowIso);
-      postInvoiceJournalTx(db, inv, nowIso);
-    }
 
     db.prepare(
       `INSERT INTO invoices (
@@ -2579,7 +2733,7 @@ export function resolveReviewItemTx(
       JSON.stringify(inv),
       inv.createdBy,
       inv.createdAt,
-      inv.confirmedAt ?? null,
+      null,
       nowIso
     );
 
@@ -2593,21 +2747,33 @@ export function resolveReviewItemTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: isOcrPurchaseDraft ? 'ایجاد پیش‌نویس فاکتور خرید از تصویر' : 'تأیید و ثبت فاکتور از عکس',
+      action: isPurchase ? 'ایجاد پیش‌نویس فاکتور خرید از تصویر' : 'ایجاد پیش‌نویس فاکتور از تصویر',
       targetType: 'invoice',
       targetId: inv.id,
-      summary: isOcrPurchaseDraft
-        ? `پیش‌نویس خرید ${inv.number} برای «${party.name}» ایجاد شد؛ موجودی تغییر نکرد.`
-        : `تأیید «${item.title}» و صدور سند ${inv.number} به مبلغ ${formatToman(inv.grandTotalRial)}${noEntryNote(inv)}`,
+      summary: `پیش‌نویس ${isPurchase ? 'خرید ' : ''}${inv.number} برای «${party.name}» به مبلغ ${formatToman(inv.grandTotalRial)} ایجاد شد؛ دفتر و موجودی تغییر نکرد.`,
       beforeJson: JSON.stringify({ reviewId: item.id, status: row.status }),
-      afterJson: JSON.stringify({ invoiceId: inv.id, number: inv.number, cogsTotalRial: inv.cogsTotalRial ?? 0, ...sodAudit(sodException) }),
+      afterJson: JSON.stringify({ invoiceId: inv.id, number: inv.number, status: inv.status }),
     });
 
-    return { ok: true, status: isOcrPurchaseDraft ? 'draft' : 'confirmed', invoice: inv };
+    return { ok: true, status: 'draft', invoice: inv };
   });
 }
 
 /** Drops a draft. Posted documents are never deleted; they are reversed. */
+/** Whoever keeps the journal drops any draft; a seller only their own sales and their own customers'. */
+export function mayDiscardDraft(
+  auth: EffectivePermissionContext,
+  userId: string,
+  draft: { type: InvoiceType; createdBy: string; seller: string | null }
+): boolean {
+  if (auth.permissions.includes('finance.journal.create')) return true;
+  return (
+    auth.permissions.includes('sales.invoice.create') &&
+    (draft.type === 'sale' || draft.type === 'sale_return') &&
+    (draft.createdBy === userId || draft.seller === userId)
+  );
+}
+
 export function discardDraftInvoiceTx(db: DatabaseSync, actor: LifecycleActor, invoiceId: string): { ok: true } {
   return runInTransaction(db, () => {
     const row = db
@@ -2623,13 +2789,10 @@ export function discardDraftInvoiceTx(db: DatabaseSync, actor: LifecycleActor, i
     const auth = assertActorPermission(
       db, actor, ['finance.journal.create', 'sales.invoice.create'], {}, 'نقش شما مجوز لغو پیش‌نویس را ندارد.'
     );
-    const isOwnSale =
-      (row.type === 'sale' || row.type === 'sale_return') &&
-      (row.created_by === actor.userId || row.seller === actor.userId);
-    if (!auth.permissions.includes('finance.journal.create') && !isOwnSale) {
+    if (!mayDiscardDraft(auth, actor.userId, { type: row.type, createdBy: row.created_by, seller: row.seller })) {
       throw new HttpServiceError(403, 'فقط پیش‌نویس فروش خودتان یا مشتری تخصیص‌یافته به شما قابل لغو است.');
     }
-    if (row.status !== 'draft') {
+    if (row.status !== 'draft' && row.status !== 'rejected') {
       throw new HttpServiceError(400, 'اسناد ثبت‌قطعی را نمی‌توان حذف کرد؛ از گزینه «برگردان» استفاده کنید.');
     }
     db.prepare('DELETE FROM invoices WHERE id = ? AND business_id = ?').run(invoiceId, actor.businessId);

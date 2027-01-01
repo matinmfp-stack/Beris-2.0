@@ -68,7 +68,7 @@ describe.each(['fifo', 'weighted_avg'] as const)('returns keep the cost the good
     expect(refusal(() => post(db, 'sale_return', 1, 500, { originalInvoiceId: first.id, partyId: 'pty2' }))?.statusCode).toBe(400);
     const draft = post(db, 'sale_return', 7, 500, { originalInvoiceId: first.id, confirmNow: false });
     expect(confirmDraftInvoiceTx(db, { actor, invoiceId: draft.id }).invoice.cogsTotalRial).toBe(700);
-    expect(refusal(() => reverseConfirmedInvoiceTx(db, { actor, invoiceId: first.id }))?.statusCode).toBe(409);
+    expect(refusal(() => reverseConfirmedInvoiceTx(db, { actor, invoiceId: first.id, reason: 'ثبت اشتباه' }))?.statusCode).toBe(409);
     // Goods sold before the business used the app have no invoice here: a person can say so.
     expect(post(db, 'sale_return', 1, 500, { withoutOriginalInvoice: true }).originalInvoiceId).toBeUndefined();
   });
@@ -76,14 +76,14 @@ describe.each(['fifo', 'weighted_avg'] as const)('returns keep the cost the good
   it('a purchase return takes the cost of the goods out of 1200 and the price difference to 5300', () => {
     const db = makeDb(method);
     post(db, 'purchase', 10, 100);
-    post(db, 'purchase', 10, 200);
+    const second = post(db, 'purchase', 10, 200);
     const before = [balance(db, '1200'), layerValue(db), cost(db)];
-    const ret = post(db, 'purchase_return', 10, 200);
+    const ret = post(db, 'purchase_return', 10, 200, { originalInvoiceId: second.id });
     const left = method === 'fifo' ? 2000 : 1500;
     expect([layerValue(db), balance(db, '1200'), cost(db)]).toEqual([left, left, left / 10]);
     expect(balance(db, '5300')).toBe(3000 - left - 2000);
     expect(balance(db, '2100')).toBe(-1000);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '1200'), layerValue(db), cost(db)]).toEqual(before);
     expect(balance(db, '5300')).toBe(0);
   });

@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { computeLiquiditySummary, computePartyBalances, computeProfitAndLoss, getCheckReminderStage } from '../engine/accounting.ts';
+import { computeLiquiditySummary, computeProfitAndLoss, getCheckReminderStage, knownPartyBalances } from '../engine/accounting.ts';
 import { isService } from '../engine/inventory.ts';
 import { todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
@@ -196,13 +196,7 @@ export function AiAdvisorDrawer({
   const today = todayIsoDate();
   const liquidity = computeLiquiditySummary(workspace.journalEntries, workspace.invoices, workspace.checks, today);
   const pnl = computeProfitAndLoss(workspace.journalEntries);
-  const balances = computePartyBalances(
-    workspace.parties,
-    workspace.invoices,
-    workspace.checks,
-    workspace.journalEntries,
-    today
-  );
+  const balances = knownPartyBalances(workspace, today);
   const lowStock = workspace.products.filter((p) => !isService(p) && p.stockQty <= p.minStockThreshold);
   const dueChecks = workspace.checks.filter(
     (c) => (c.status === 'in_flow' || c.status === 'deposited') && getCheckReminderStage(c.dueDateIso, today) !== null

@@ -319,8 +319,8 @@ export const NAVIGATION_REGISTRY: readonly NavigationItem[] = [
     id: 'biz_receivables',
     labelFa: 'مطالبات و تسویه',
     labelEn: 'Receivables & Settlements',
-    descriptionFa: 'پیگیری بدهکاران، وعده پرداخت و یادآوری وصول',
-    descriptionEn: 'Aging receivables, payment promises, and reminders',
+    descriptionFa: 'پیگیری بدهکاران، وعده پرداخت، یادآوری وصول و فهرست دریافت‌ها و پرداخت‌ها',
+    descriptionEn: 'Aging receivables, payment promises, reminders, and recorded receipts and payments',
     icon: Wallet,
     route: '/finance/receivables',
     pillar: 'business_space',
@@ -430,8 +430,8 @@ export const NAVIGATION_REGISTRY: readonly NavigationItem[] = [
     id: 'intel_automations',
     labelFa: 'اتوماسیون‌های هوشمند',
     labelEn: 'Automations',
-    descriptionFa: 'قوانین و هشدارهای خودکار کسب‌وکار',
-    descriptionEn: 'Automated business rules and alerts',
+    descriptionFa: 'بررسی‌های آماده که با یک دکمه اجرا می‌شود',
+    descriptionEn: 'Ready checks you run with one button',
     icon: Activity,
     route: '/intelligence/automations',
     pillar: 'intelligence',
@@ -740,6 +740,20 @@ export function menuOffersItem(
       ? mapEffectiveAuthToNavPermissions(authContext)
       : getPermissionsForRole(role);
   return Boolean(item && canAccessNavItem(item, role, permissions, enabledModules));
+}
+
+const BUSINESS_PAGES = ['sales', 'purchases', 'inventory', 'parties', 'checks', 'receivables', 'accountant', 'hr_assets'] as const;
+export type BusinessPage = (typeof BUSINESS_PAGES)[number];
+
+/** The business pages the menu offers this person, and the one that opens when none is named (SHL-08). */
+export function businessPagesFor(
+  role: RoleId,
+  authContext: EffectivePermissionContext | null | undefined,
+  enabledModules: readonly ShellFeature[] = []
+): { offered: BusinessPage[]; start: BusinessPage } {
+  const offered = BUSINESS_PAGES.filter((page) => menuOffersItem(`biz_${page}`, role, authContext, enabledModules));
+  const start = role === 'warehouse' && offered.includes('inventory') ? 'inventory' : (offered[0] ?? 'sales');
+  return { offered, start };
 }
 
 export function getVisibleNavigationItems(

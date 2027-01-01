@@ -11,15 +11,14 @@ import {
   Package,
   Phone,
   Plus,
-  Send,
   ShieldAlert,
   Sparkles,
   User,
 } from 'lucide-react';
-import { analyzeSupplierPriceHistory, computeCustomerLtv, computePartyBalances, findDuplicateParties, invoiceOpenBalanceRial } from '../engine/accounting.ts';
+import { analyzeSupplierPriceHistory, BALANCE_NOT_SHOWN_FA, computeCustomerLtv, findDuplicateParties, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
 import { computeCustomerDossierMetrics, computeSupplierDossierMetrics } from '../engine/catalog.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
@@ -29,21 +28,31 @@ import type {
   Party,
   PartyActivity,
   PartyActivityType,
+  PartyBalanceSummary,
+  PartyMergePreview,
   PaymentPromise,
   Product,
   ProductSupplierLink,
   SourceTrace,
 } from '../engine/types.ts';
+import { DebtReminder } from './DebtReminder.tsx';
+import { DateInput } from './forms/DateInput.tsx';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
+import { PartyMergeChoice } from './PartyMergeChoice.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
-import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+
+const PROMISE_FIELD = 'w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]';
 
 interface PartiesViewProps {
   parties: Party[];
   invoices: InvoiceRecord[];
   checks: CheckRecord[];
   journalEntries: JournalEntry[];
+  /** Worked out by the server for somebody who does not see the journal; see `knownPartyBalances`. */
+  partyBalances?: PartyBalanceSummary[];
   messages: InteractionMessage[];
   paymentPromises?: PaymentPromise[];
   products?: Product[];
@@ -58,6 +67,7 @@ interface PartiesViewProps {
   onOpenSettlement: (partyId: string) => void;
   onSendMessage: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
   onMergeDuplicate?: (primaryPartyId: string, duplicatePartyId: string) => Promise<void>;
+  onPreviewMerge?: (firstPartyId: string, secondPartyId: string) => Promise<PartyMergePreview>;
   onCreatePromise?: (payload: {
     partyId: string;
     promisedDateIso: string;
@@ -89,6 +99,7 @@ const GROUP_LABELS: Record<string, string> = {
   retail: 'فروشگاه / خرد',
 };
 
+
 const TIER_LABELS: Record<string, string> = {
   standard: 'استاندارد',
   wholesale: 'عمده / همکار',
@@ -110,6 +121,7 @@ export function PartiesView({
   invoices,
   checks,
   journalEntries,
+  partyBalances,
   messages,
   paymentPromises = [],
   products = [],
@@ -124,6 +136,7 @@ export function PartiesView({
   onOpenSettlement,
   onSendMessage,
   onMergeDuplicate,
+  onPreviewMerge,
   onCreatePromise,
   onUpdatePromiseStatus,
   onLogActivity,
@@ -136,13 +149,10 @@ export function PartiesView({
   const [profileTab, setProfileTab] = useState<
     'summary' | 'activities' | 'invoices' | 'checks' | 'promises' | 'messages'
   >('summary');
-  const [tone, setTone] = useState<'ملایم' | 'رسمی' | 'قاطع'>('رسمی');
-  const [channel, setChannel] = useState<'sms' | 'bale' | 'eitaa'>('sms');
-  const [customBody, setCustomBody] = useState<string>('');
   const [promiseDate, setPromiseDate] = useState(todayIsoDate());
-  const [promiseAmountToman, setPromiseAmountToman] = useState('');
+  const [promiseAmountRial, setPromiseAmountRial] = useState<number | null>(null);
+  const [promiseError, setPromiseError] = useState<string | null>(null);
   const [promiseNotes, setPromiseNotes] = useState('');
-  const [mergeBusy, setMergeBusy] = useState(false);
 
   // Activity Log Form
   const [actType, setActType] = useState<PartyActivityType>('call');
@@ -166,8 +176,10 @@ export function PartiesView({
 
   const today = todayIsoDate();
   const summaryByPartyId = useMemo(
-    () => new Map(computePartyBalances(parties, invoices, checks, journalEntries, today).map((s) => [s.partyId, s])),
-    [parties, invoices, checks, journalEntries, today]
+    () => new Map(
+        knownPartyBalances({ partyBalances, parties, invoices, checks, journalEntries }, today).map((s) => [s.partyId, s])
+      ),
+    [partyBalances, parties, invoices, checks, journalEntries, today]
   );
   const duplicates = useMemo(() => findDuplicateParties(parties), [parties]);
   const ltvByPartyId = useMemo(
@@ -213,17 +225,6 @@ export function PartiesView({
   const customerMetrics = activeParty && isCustomerProfile ? computeCustomerDossierMetrics(activeParty.id, invoices) : null;
   const supplierMetrics =
     activeParty && isSupplierProfile ? computeSupplierDossierMetrics(activeParty.id, invoices, productSuppliers) : null;
-
-  const buildToneTemplate = (p: Party, balanceRial: number, selectedTone: 'ملایم' | 'رسمی' | 'قاطع') => {
-    const amt = formatToman(Math.abs(balanceRial));
-    if (selectedTone === 'ملایم') {
-      return `${p.name} عزیز، سلام و وقت بخیر. خواستم یادآوری کنم مانده حساب شما مبلغ ${amt} است. هر زمان امکان داشت هماهنگ بفرمایید. ممنون.`;
-    }
-    if (selectedTone === 'قاطع') {
-      return `${p.name} محترم، با توجه به سررسید گذشته مانده حساب به مبلغ ${amt}، خواهشمند است حداکثر ظرف ۴۸ ساعت نسبت به تسویه یا اعلام وضعیت چک اقدام فرمایید.`;
-    }
-    return `${p.name} گرامی، با سلام. بدین‌وسیله یادآوری می‌گردد مانده حساب فعلی شما مبلغ ${amt} می‌باشد. لطفاً جهت هماهنگی تسویه اطلاع دهید.`;
-  };
 
   const partyInvoices = activeParty ? invoices.filter((i) => i.partyId === activeParty.id) : [];
   const partyChecks = activeParty ? checks.filter((c) => c.partyId === activeParty.id) : [];
@@ -329,23 +330,8 @@ export function PartiesView({
                   <span>
                     <strong>{d.primaryPartyName}</strong> و <strong>{d.duplicatePartyName}</strong> ({d.reason})
                   </span>
-                  {onMergeDuplicate && (
-                    <ConfirmAction
-                      disabled={mergeBusy}
-                      question={`پروندهٔ «${d.duplicatePartyName}» در «${d.primaryPartyName}» ادغام و حذف می‌شود و برگشت ندارد. ادغام شود؟`}
-                      confirmLabel="بله، ادغام شود"
-                      onConfirm={async () => {
-                        setMergeBusy(true);
-                        try {
-                          await onMergeDuplicate(d.primaryPartyId, d.duplicatePartyId);
-                        } finally {
-                          setMergeBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1 rounded-full bg-[var(--brand-primary)] text-white font-medium cursor-pointer"
-                    >
-                      ادغام در یک پرونده
-                    </ConfirmAction>
+                  {onMergeDuplicate && onPreviewMerge && (
+                    <PartyMergeChoice partyIds={[d.primaryPartyId, d.duplicatePartyId]} onPreview={onPreviewMerge} onMerge={onMergeDuplicate} />
                   )}
                 </div>
               )}</PagedItems>
@@ -353,7 +339,7 @@ export function PartiesView({
           </div>
         )}
         <p className="page-note">
-          تراز دقیق حساب، مصرف کالاها، سوابق تماس و پیگیری، شرایط تسویه تأمین‌کنندگان و ارسال یادآوری
+          تراز دقیق حساب، مصرف کالاها، سوابق تماس و پیگیری، شرایط تسویه تأمین‌کنندگان و متن یادآوری
         </p>
       </MoreDetails>
 
@@ -373,7 +359,6 @@ export function PartiesView({
                   type="button"
                   onClick={() => {
                     setSelectedPartyId(p.id);
-                    setCustomBody('');
                   }}
                   className={`w-full text-start px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                     isSelected ? 'bg-[var(--brand-primary-soft)]/50' : 'hover:bg-[var(--bg-canvas)]/50'
@@ -404,26 +389,30 @@ export function PartiesView({
                       </div>
                     </div>
                   </div>
+                  {s ? (
                   <div className="text-left shrink-0">
                     <div
                       className={`text-sm font-bold tabular-nums ${
-                        (s?.netReceivableRial ?? 0) > 0
+                        s.netReceivableRial > 0
                           ? 'text-[var(--status-warning)]'
-                          : (s?.netReceivableRial ?? 0) < 0
+                          : s.netReceivableRial < 0
                             ? 'text-[var(--brand-primary)]'
                             : 'text-[var(--text-secondary)]'
                       }`}
                     >
-                      {formatToman(Math.abs(s?.netReceivableRial ?? 0))}
+                      {formatToman(Math.abs(s.netReceivableRial))}
                     </div>
                     <div className="text-[12px] text-[var(--text-secondary)]">
-                      {(s?.netReceivableRial ?? 0) > 0
+                      {s.netReceivableRial > 0
                         ? 'بدهکار به شما'
-                        : (s?.netReceivableRial ?? 0) < 0
+                        : s.netReceivableRial < 0
                           ? 'طلبکار از شما'
                           : 'تسویه'}
                     </div>
                   </div>
+                  ) : (
+                    <div className="text-[12px] text-[var(--text-secondary)] text-left max-w-28">{BALANCE_NOT_SHOWN_FA}</div>
+                  )}
                 </button>
               );
             })
@@ -432,7 +421,7 @@ export function PartiesView({
         </div>
 
         {/* Full Profile Dossier */}
-        {activeParty && activeSummary && (
+        {activeParty && (
           <div className="lg:col-span-7 space-y-4">
             <div className="soft-card p-5 space-y-4">
               {/* Header */}
@@ -468,6 +457,8 @@ export function PartiesView({
                 </div>
 
                 <div className="text-left space-y-2">
+                  {activeSummary ? (
+                  <>
                   <div className="flex items-center gap-2 justify-end">
                     <SourceTraceButton trace={activeSummary.trace} onInspect={onInspectTrace} />
                     <span className="text-lg font-bold tabular-nums text-[var(--brand-primary)]">
@@ -487,6 +478,10 @@ export function PartiesView({
                       امتیاز ریسک: {activeSummary.riskLevel} ({toPersianDigits(activeSummary.riskScore)} از ۱۰۰)
                     </span>
                   </div>
+                  </>
+                  ) : (
+                    <div className="text-xs text-[var(--text-secondary)]">{BALANCE_NOT_SHOWN_FA}</div>
+                  )}
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     {onEditParty && (
                       <button
@@ -531,9 +526,11 @@ export function PartiesView({
                   <div>
                     <div className="text-[var(--text-secondary)]">سقف و مانده اعتبار</div>
                     <div className="font-semibold mt-0.5">{formatToman(activeParty.creditLimitRial)}</div>
-                    <div className="text-[12px] text-[var(--status-success)]">
-                      باقی‌مانده: {formatToman(remainingCreditRial)}
-                    </div>
+                    {activeSummary && (
+                      <div className="text-[12px] text-[var(--status-success)]">
+                        باقی‌مانده: {formatToman(remainingCreditRial)}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <div className="text-[var(--text-secondary)]">تعرفه و تسویه</div>
@@ -543,7 +540,7 @@ export function PartiesView({
                     </div>
                     {(activeParty.contractDiscountBps ?? 0) > 0 && (
                       <div className="text-[12px] text-[var(--brand-primary)]">
-                        تخفیف قراردادی: {toPersianDigits(Math.round((activeParty.contractDiscountBps ?? 0) / 100))}٪
+                        تخفیف قراردادی: {toPersianDigits((activeParty.contractDiscountBps ?? 0) / 100)}٪
                       </div>
                     )}
                   </div>
@@ -569,7 +566,7 @@ export function PartiesView({
                   </div>
                 </div>
                 {/* Aging Bars (30/60/90) */}
-                {activeSummary.netReceivableRial > 0 && (
+                {activeSummary && activeSummary.netReceivableRial > 0 && (
                   <div className="p-3.5 rounded-2xl bg-[var(--bg-canvas)] space-y-2">
                     <div className="text-xs font-semibold text-[var(--text-secondary)]">مرور سررسید بدهی (Aging)</div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
@@ -734,7 +731,7 @@ export function PartiesView({
                                   <span>{prod?.name ?? link.productId}</span>
                                 </button>
                                 <span className="text-[var(--text-secondary)] shrink-0">
-                                  {formatToman(link.lastQuotedPriceRial)} · MOQ {toPersianDigits(link.minOrderQty)} ·{' '}
+                                  {link.lastQuotedPriceRial ? formatToman(link.lastQuotedPriceRial) : '—'} · حداقل سفارش {toPersianDigits(link.minOrderQty)} ·{' '}
                                   {toPersianDigits(link.leadTimeDays)} روز
                                 </span>
                               </div>
@@ -770,7 +767,7 @@ export function PartiesView({
                       </>
                     ),
                   },
-                  {
+                  activeSummary && {
                     id: 'guide',
                     label: 'راهنمای دستیار',
                     content: () => (
@@ -781,9 +778,9 @@ export function PartiesView({
                   <span>
                     <strong>راهنمای دستیار:</strong>{' '}
                     {activeSummary.bouncedChecksCount > 0
-                      ? `به دلیل ${toPersianDigits(activeSummary.bouncedChecksCount)} چک برگشتی، فروش نسیه جدید بدون تسویه قبلی توصیه نمی‌شود؛ یادآوری «قاطع» ارسال کنید.`
+                      ? `به دلیل ${toPersianDigits(activeSummary.bouncedChecksCount)} چک برگشتی، فروش نسیه جدید بدون تسویه قبلی توصیه نمی‌شود؛ یادآوری بفرستید.`
                       : activeSummary.maxOverdueDays > 7
-                        ? `فاکتور معوق با ${toPersianDigits(activeSummary.maxOverdueDays)} روز تأخیر وجود دارد؛ ارسال پیام یادآوری «رسمی» توصیه می‌شود.`
+                        ? `فاکتور معوق با ${toPersianDigits(activeSummary.maxOverdueDays)} روز تأخیر وجود دارد؛ یادآوری بدهی توصیه می‌شود.`
                         : activeSummary.netReceivableRial > 0
                           ? 'وضعیت خوش‌حسابی مناسب است؛ برای تسویه حساب می‌توانید دریافت وجه را ثبت کنید.'
                           : activeSummary.netReceivableRial < 0
@@ -822,76 +819,21 @@ export function PartiesView({
                 ))}
               </div>
 
-              {profileTab === 'summary' && (
-                <div className="space-y-3 pt-1">
-                  <div className="text-sm font-semibold">ارسال یادآوری بدهی یا سررسید</div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-[var(--text-secondary)]">لحن پیام:</span>
-                      {(['ملایم', 'رسمی', 'قاطع'] as const).map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => {
-                            setTone(t);
-                            setCustomBody(buildToneTemplate(activeParty, activeSummary.netReceivableRial, t));
-                          }}
-                          className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
-                            tone === t
-                              ? 'bg-[var(--brand-primary)] text-white border-[var(--brand-primary)]'
-                              : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-[var(--text-secondary)]">مسیر ارسال:</span>
-                      {[
-                        { id: 'sms' as const, label: 'پیامک' },
-                        { id: 'bale' as const, label: 'بله' },
-                        { id: 'eitaa' as const, label: 'ایتا' },
-                      ].map((ch) => (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          onClick={() => setChannel(ch.id)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
-                            channel === ch.id
-                              ? 'bg-[var(--brand-gold-soft)] text-[var(--brand-gold)] border-[var(--brand-gold)]'
-                              : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {ch.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <textarea
-                    rows={3}
-                    value={customBody || buildToneTemplate(activeParty, activeSummary.netReceivableRial, tone)}
-                    onChange={(e) => setCustomBody(e.target.value)}
-                    className="w-full p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const body =
-                        customBody || buildToneTemplate(activeParty, activeSummary.netReceivableRial, tone);
-                      await onSendMessage(activeParty.id, channel, tone, body);
-                      setCustomBody('');
-                      setProfileTab('messages');
-                    }}
-                    className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-medium cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>ثبت و ارسال یادآوری</span>
-                  </button>
+              {profileTab === 'summary' && !activeSummary && (
+                <div className="text-xs text-[var(--text-secondary)] pt-1">
+                  {BALANCE_NOT_SHOWN_FA}؛ یادآوری بدهی را کسی می‌فرستد که مانده را می‌بیند.
                 </div>
+              )}
+
+              {profileTab === 'summary' && activeSummary && (
+                <DebtReminder
+                  party={activeParty}
+                  balance={activeSummary}
+                  onSave={async (channel, tone, body) => {
+                    await onSendMessage(activeParty.id, channel, tone, body);
+                    setProfileTab('messages');
+                  }}
+                />
               )}
 
               {profileTab === 'activities' && (
@@ -938,12 +880,12 @@ export function PartiesView({
                         placeholder="خلاصه تماس، ویزیت یا یادداشت..."
                         className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
                       />
-                      <input
-                        type="date"
+                      <DateInput
+                        ariaLabel="تاریخ پیگیری بعدی"
+                        placeholder="پیگیری بعدی"
                         value={actNextDate}
-                        onChange={(e) => setActNextDate(e.target.value)}
-                        title="تاریخ پیگیری بعدی"
-                        className="px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                        onChange={setActNextDate}
+                        className="w-full px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
                       />
                       <input
                         type="text"
@@ -1038,34 +980,42 @@ export function PartiesView({
                 <div className="space-y-3">
                   {onCreatePromise && (
                     <form
+                      noValidate
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        const tom = parseInt(promiseAmountToman, 10) || 0;
-                        if (tom <= 0) return;
-                        await onCreatePromise({
-                          partyId: activeParty.id,
-                          promisedDateIso: promiseDate,
-                          amountRial: tomanToRial(tom),
-                          notes: promiseNotes,
-                        });
-                        setPromiseAmountToman('');
-                        setPromiseNotes('');
+                        setPromiseError(null);
+                        if (goToUnreadNumber(e.currentTarget)) return;
+                        if (!promiseDate || promiseDate < today) {
+                          setPromiseError('تاریخ قول پرداخت باید امروز یا پس از آن باشد.');
+                          return;
+                        }
+                        if (!promiseAmountRial) {
+                          setPromiseError('مبلغ قول پرداخت را بنویسید.');
+                          return;
+                        }
+                        try {
+                          await onCreatePromise({
+                            partyId: activeParty.id,
+                            promisedDateIso: promiseDate,
+                            amountRial: promiseAmountRial,
+                            notes: promiseNotes,
+                          });
+                          setPromiseAmountRial(null);
+                          setPromiseNotes('');
+                        } catch (err) {
+                          setPromiseError(err instanceof Error && err.message ? err.message : 'قول پرداخت ثبت نشد.');
+                        }
                       }}
-                      className="p-3 rounded-2xl bg-[var(--bg-canvas)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs"
+                      className="p-3 rounded-2xl bg-[var(--bg-canvas)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end"
                     >
-                      <input
-                        type="date"
+                      <DateInput
+                        label="تاریخ قول پرداخت"
+                        min={today}
                         value={promiseDate}
-                        onChange={(e) => setPromiseDate(e.target.value)}
-                        className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                        onChange={setPromiseDate}
+                        className={`${PROMISE_FIELD} text-[var(--text-primary)]`}
                       />
-                      <input
-                        type="number"
-                        value={promiseAmountToman}
-                        onChange={(e) => setPromiseAmountToman(e.target.value)}
-                        placeholder="مبلغ قول پرداخت (تومان)"
-                        className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                      />
+                      <MoneyInput label="مبلغ قول پرداخت" valueRial={promiseAmountRial} onChange={setPromiseAmountRial} className={`${PROMISE_FIELD} text-[var(--text-primary)]`} />
                       <input
                         type="text"
                         value={promiseNotes}
@@ -1079,6 +1029,11 @@ export function PartiesView({
                       >
                         ثبت قول پرداخت
                       </button>
+                      {promiseError && (
+                        <p role="alert" className="sm:col-span-4 text-[var(--status-danger)]">
+                          {promiseError}
+                        </p>
+                      )}
                     </form>
                   )}
 

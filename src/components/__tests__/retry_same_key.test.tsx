@@ -94,6 +94,7 @@ describe('a retry after a lost connection repeats the same request', () => {
     render(sales());
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
     const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'p_1' } });
     fireEvent.change(within(dialog).getAllByLabelText('کالا')[0], { target: { value: 'prd_1' } });
     await twice(keys, () => within(dialog).getByRole('button', { name: 'ثبت پیش‌نویس سفارش' }));
   });
@@ -106,7 +107,7 @@ describe('a retry after a lost connection repeats the same request', () => {
           id: 'so_1', number: 'SO-1', partyId: 'p_1', partyName: 'فروشگاه امید', warehouseId: 'wh_1', status: 'reserved',
           lines: [{ productId: 'prd_1', productName: 'چای', qty: 2, unitPriceRial: 1000, deliveredQty: 0 }],
           totalAmountRial: 2000, expectedDeliveryIso: null, notes: '', createdAtIso: '2026-12-01T00:00:00.000Z',
-          invoiceId: null, invoiceNumber: null, invoiceReady: false,
+          invoiceId: null, invoiceNumber: null, toInvoiceQty: 0, invoiceReady: false,
         }],
       })
     );

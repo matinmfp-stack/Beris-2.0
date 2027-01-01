@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
-  ArrowLeftRight,
   BarChart2,
   Building2,
   ClipboardCheck,
@@ -21,7 +20,7 @@ import {
   type RecallTraceReport,
 } from '../engine/inventory.ts';
 import { addDaysIso, todayIsoDate } from '../engine/jalali.ts';
-import { createPersianMatcher } from '../engine/persian.ts';
+import { createPersianMatcher, formatBpsFa, parsePersianInteger } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { RoleId } from '../engine/osContracts.ts';
@@ -30,9 +29,26 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ContractForm } from './ContractForm.tsx';
+import { LotForm, TransferForm } from './StockForms.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
+
+/** One counted item: what was typed, when, and the stock on the screen at that moment. */
+interface CountedRow {
+  text: string;
+  /** Null while the text is not a whole number. */
+  qty: number | null;
+  countedAt: string;
+  systemQty: number;
+}
+
+/** A whole, non-negative quantity in Persian or Latin digits; null for anything else, never a guess. */
+function readCount(text: string): number | null {
+  const qty = parsePersianInteger(text);
+  return qty !== null && qty >= 0 ? qty : null;
+}
 
 interface WarehouseAndMedicalViewProps {
   workspace: WorkspaceSnapshot;
@@ -87,40 +103,21 @@ export function WarehouseAndMedicalView({
   const [whName, setWhName] = useState('');
   const [whLocation, setWhLocation] = useState('');
 
-  // Transfer form
-  const [trProductId, setTrProductId] = useState(workspace.products[0]?.id ?? '');
-  const [trFromWh, setTrFromWh] = useState(workspace.warehouses[0]?.id ?? '');
-  const [trToWh, setTrToWh] = useState(workspace.warehouses[1]?.id ?? workspace.warehouses[0]?.id ?? '');
-  const [trQty, setTrQty] = useState(5);
 
   // Stocktake state: user-entered counts only (productId -> counted qty); untouched rows default to system stock.
-  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, number>>({});
+  /** What was counted so far, per warehouse: a count belongs to the place it was made in. */
+  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, Record<string, CountedRow>>>({});
   const [stocktakeWhId, setStocktakeWhId] = useState('');
   const [stocktakeNotes, setStocktakeNotes] = useState('انبارگردانی دوره‌ای');
   const [stocktakeBusy, setStocktakeBusy] = useState(false);
 
-  // Batch receipt form
-  const [batProductId, setBatProductId] = useState(workspace.products[0]?.id ?? '');
-  const [batWhId, setBatWhId] = useState(workspace.warehouses[0]?.id ?? '');
-  const [batLot, setBatLot] = useState('');
-  const [batExpiry, setBatExpiry] = useState(addDaysIso(today, 180));
-  const [batQty, setBatQty] = useState(20);
-  const [batExisting, setBatExisting] = useState(false);
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
 
-  // Contract form
-  const [ctrPartyId, setCtrPartyId] = useState(
-    workspace.parties.find((p) => p.type === 'customer')?.id ?? workspace.parties[0]?.id ?? ''
-  );
-  const [ctrTitle, setCtrTitle] = useState('');
-  const [ctrDiscountPct, setCtrDiscountPct] = useState(5);
-  const [ctrTermsDays, setCtrTermsDays] = useState(30);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const seesAllWarehouses = (workspace.authContext?.scopes.warehouseScope ?? 'all') === 'all';
   const stockMap = useMemo(
-    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.inventoryMovements, seesAllWarehouses),
-    [workspace.products, workspace.warehouses, workspace.inventoryMovements, seesAllWarehouses]
+    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.warehouseStock),
+    [workspace.products, workspace.warehouses, workspace.warehouseStock]
   );
   const expiring = useMemo(
     () => findExpiringBatches(workspace.batches, workspace.products, workspace.warehouses, today, 60),
@@ -153,9 +150,17 @@ export function WarehouseAndMedicalView({
     ? stocktakeWhId
     : defaultWarehouseId;
   const multiWarehouse = workspace.warehouses.length > 1;
-  /** System quantity for the stocktake: the chosen warehouse's stock (global stock when single-warehouse, like the server). */
-  const systemQtyFor = (p: Product): number =>
-    multiWarehouse ? (stockMap[p.id]?.[effectiveStocktakeWhId] ?? 0) : p.stockQty;
+  /** System quantity for the stocktake: the chosen warehouse's stock. */
+  const systemQtyFor = (p: Product): number => stockMap[p.id]?.[effectiveStocktakeWhId] ?? 0;
+  const counted = stocktakeCounts[effectiveStocktakeWhId] ?? {};
+  const setCount = (p: Product, text: string) =>
+    setStocktakeCounts((prev) => {
+      const own = { ...prev[effectiveStocktakeWhId] };
+      // An emptied box means "not counted", which is not the same as zero.
+      if (text.trim() === '') delete own[p.id];
+      else own[p.id] = { text, qty: readCount(text), countedAt: new Date().toISOString(), systemQty: systemQtyFor(p) };
+      return { ...prev, [effectiveStocktakeWhId]: own };
+    });
 
   // The count and the stock-by-warehouse table list every item, so an item is found by name, not by paging to it.
   const [stockFilter, setStockFilter] = useState('');
@@ -169,10 +174,10 @@ export function WarehouseAndMedicalView({
   const stocktakePages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stocktake|${effectiveStocktakeWhId}|${stockFilter}`);
   const stockPages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stock|${stockFilter}`);
   const batchPages = usePagedList(workspace.batches, TABLE_PAGE_SIZE, 'batches');
-  /** Counted over the whole list: a difference typed on another page still posts with the form. */
-  const stocktakeDiffCount = workspace.products.filter(
-    (p) => stocktakeCounts[p.id] !== undefined && stocktakeCounts[p.id] !== systemQtyFor(p)
-  ).length;
+  /** Over the whole list: what was counted on another page still posts with the form. */
+  const countedRows = Object.entries(counted);
+  const stocktakeDiffCount = countedRows.filter(([, row]) => row.qty !== null && row.qty !== row.systemQty).length;
+  const canPostCount = countedRows.length > 0 && countedRows.every(([, row]) => row.qty !== null);
   const stockFilterInput = workspace.products.length > TABLE_PAGE_SIZE && (
     <input
       type="search"
@@ -241,35 +246,27 @@ export function WarehouseAndMedicalView({
     );
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await runMutation(
-      'transfer',
-      '/api/inventory/transfer',
-      { productId: trProductId, fromWarehouseId: trFromWh, toWarehouseId: trToWh, qty: trQty },
-      async () => {
-        setStatusMsg(t('انتقال بین انبارها در دفتر کل کالا ثبت شد.', 'Transfer recorded in inventory ledger.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت انتقال انجام نشد.'
-    );
-  };
-
   const handleSubmitStocktake = async (e: React.FormEvent) => {
     e.preventDefault();
-    const counts = workspace.products.map((p) => ({
-      productId: p.id,
-      countedQty: stocktakeCounts[p.id] ?? systemQtyFor(p),
-    }));
+    if (!canPostCount) return;
+    // Only what was counted. The server compares each row with the stock of the moment it was counted.
+    const counts = countedRows.map(([productId, row]) => ({ productId, countedQty: row.qty, countedAt: row.countedAt }));
     setStocktakeBusy(true);
     try {
       await runMutation(
         `stocktake:${effectiveStocktakeWhId}`,
         '/api/inventory/stocktake',
-        { warehouseId: effectiveStocktakeWhId || undefined, counts, notes: stocktakeNotes },
+        { warehouseId: effectiveStocktakeWhId || undefined, counts, sentAt: new Date().toISOString(), notes: stocktakeNotes },
         async () => {
-          setStatusMsg(t('انبارگردانی ثبت و مغایرت‌ها در دفترچه گردش کالا درج شد ✓', 'Stocktake posted to movement ledger ✓'));
-          setStocktakeCounts({});
+          setStatusMsg(
+            stocktakeDiffCount > 0
+              ? t(
+                  `شمارش ${formatNum(countedRows.length)} کالا ثبت شد و ${formatNum(stocktakeDiffCount)} مغایرت اصلاح شد ✓`,
+                  `${countedRows.length} items counted, ${stocktakeDiffCount} differences corrected ✓`
+                )
+              : t(`شمارش ${formatNum(countedRows.length)} کالا ثبت شد؛ مغایرتی نبود ✓`, `${countedRows.length} items counted, no difference ✓`)
+          );
+          setStocktakeCounts((prev) => ({ ...prev, [effectiveStocktakeWhId]: {} }));
           await onRefreshWorkspace();
         },
         'خطا در ثبت انبارگردانی'
@@ -279,28 +276,9 @@ export function WarehouseAndMedicalView({
     }
   };
 
-  const handleReceiveBatch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!batLot.trim()) return;
-    await runMutation(
-      'batch',
-      '/api/inventory/batches',
-      {
-        productId: batProductId,
-        warehouseId: batWhId,
-        lotNumber: batLot.trim(),
-        mfgDateIso: today,
-        expiryDateIso: batExpiry,
-        qty: batQty,
-        existingStock: batExisting,
-      },
-      async () => {
-        setBatLot('');
-        setStatusMsg(t('بچ جدید با شماره لات و تاریخ انقضا ثبت شد.', 'Batch received and tracked.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت بچ انجام نشد.'
-    );
+  const handleSaved = async (message: string) => {
+    setStatusMsg(message);
+    await onRefreshWorkspace();
   };
 
   const handleRecallBatch = async (batchId: string, nextStatus: 'recalled' | 'active') => {
@@ -316,29 +294,6 @@ export function WarehouseAndMedicalView({
         await onRefreshWorkspace();
       },
       'تغییر وضعیت بچ انجام نشد.'
-    );
-  };
-
-  const handleCreateContract = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ctrTitle.trim() || !ctrPartyId) return;
-    await runMutation(
-      'contract',
-      '/api/contracts',
-      {
-        partyId: ctrPartyId,
-        title: ctrTitle.trim(),
-        discountBps: Math.round(ctrDiscountPct * 100),
-        paymentTermsDays: ctrTermsDays,
-        startDateIso: today,
-        endDateIso: addDaysIso(today, 365),
-      },
-      async () => {
-        setCtrTitle('');
-        setStatusMsg(t('قرارداد سازمانی و تعرفه مشتری ثبت شد.', 'Institutional contract saved.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت قرارداد انجام نشد.'
     );
   };
 
@@ -601,10 +556,13 @@ export function WarehouseAndMedicalView({
             <div>
               <h2 className="text-sm font-bold flex items-center gap-2">
                 <ClipboardCheck className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>انبارگردانی سریع و شمارش دوره‌ای (Mobile Stocktake)</span>
+                <span>{t('انبارگردانی و شمارش دوره‌ای', 'Stock count')}</span>
               </h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                موجودی شمارش‌شده واقعی را وارد کنید؛ اختلاف‌ها به‌صورت خودکار با برچسب stocktake در گردش کالا ثبت می‌شوند.
+                {t(
+                  'هر کالا را که شمردید، تعدادش را بنویسید. کالایی که خالی بماند تغییری نمی‌کند و فروش هنگام شمارش هم سر جای خود می‌ماند.',
+                  'Write the quantity of each item you counted. Items left empty do not change, and sales made while counting stay as they are.'
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -612,10 +570,7 @@ export function WarehouseAndMedicalView({
               {multiWarehouse && (
                 <select
                   value={effectiveStocktakeWhId}
-                  onChange={(e) => {
-                    setStocktakeWhId(e.target.value);
-                    setStocktakeCounts({});
-                  }}
+                  onChange={(e) => setStocktakeWhId(e.target.value)}
                   aria-label="انبار شمارش‌شده"
                   className="px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
                 >
@@ -649,36 +604,42 @@ export function WarehouseAndMedicalView({
               <tbody className="divide-y divide-[var(--border-hairline)]">
                 {stocktakePages.items.map((p) => {
                   const systemQty = systemQtyFor(p);
-                  const counted = stocktakeCounts[p.id] ?? systemQty;
-                  const diff = counted - systemQty;
+                  const row = counted[p.id];
+                  const diff = row && row.qty !== null ? row.qty - row.systemQty : null;
                   return (
                     <tr key={p.id}>
                       <td className="py-2.5 font-medium">{p.name} ({p.unit})</td>
                       <td className="py-2.5 text-[var(--text-secondary)]">{formatNum(systemQty)}</td>
                       <td className="py-2.5">
                         <input
-                          type="number"
-                          min={0}
-                          value={counted}
-                          onChange={(e) =>
-                            setStocktakeCounts((prev) => ({
-                              ...prev,
-                              [p.id]: Math.max(0, parseInt(e.target.value, 10) || 0),
-                            }))
-                          }
-                          className="w-24 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          value={row?.text ?? ''}
+                          onChange={(e) => setCount(p, e.target.value)}
+                          aria-label={t(`تعداد شمرده‌شدهٔ ${p.name}`, `Counted quantity of ${p.name}`)}
+                          aria-invalid={row ? row.qty === null : undefined}
+                          className="w-24 min-h-[36px] pointer-coarse:min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] aria-[invalid=true]:border-[var(--status-danger)] tabular-nums"
                         />
                       </td>
                       <td
                         className={`py-2.5 font-semibold ${
-                          diff > 0
+                          diff !== null && diff > 0
                             ? 'text-[var(--status-success)]'
-                            : diff < 0
+                            : (diff !== null && diff < 0) || (row && diff === null)
                               ? 'text-[var(--status-danger)]'
                               : 'text-[var(--text-secondary)]'
                         }`}
                       >
-                        {diff > 0 ? `+${formatNum(diff)}` : diff < 0 ? formatNum(diff) : 'تطبیق ✓'}
+                        {!row
+                          ? '—'
+                          : diff === null
+                            ? t('عدد درست نیست', 'Not a valid number')
+                            : diff > 0
+                              ? `+${formatNum(diff)}`
+                              : diff < 0
+                                ? formatNum(diff)
+                                : t('تطبیق ✓', 'Matches ✓')}
                       </td>
                     </tr>
                   );
@@ -689,15 +650,18 @@ export function WarehouseAndMedicalView({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {stocktakeDiffCount > 0 && (
-              <span role="status" className="text-xs text-[var(--text-secondary)] tabular-nums">
-                {t(`${formatNum(stocktakeDiffCount)} کالا مغایرت دارد`, `${stocktakeDiffCount} items differ`)}
-              </span>
-            )}
+            <span role="status" className="text-xs text-[var(--text-secondary)] tabular-nums">
+              {countedRows.length === 0
+                ? t('هنوز کالایی شمرده نشده است.', 'Nothing counted yet.')
+                : t(
+                    `${formatNum(countedRows.length)} کالا شمرده شده، ${stocktakeDiffCount > 0 ? `${formatNum(stocktakeDiffCount)} مغایرت` : 'بی‌مغایرت'}`,
+                    `${countedRows.length} counted, ${stocktakeDiffCount > 0 ? `${stocktakeDiffCount} differ` : 'no difference'}`
+                  )}
+            </span>
             <button
               type="submit"
-              disabled={stocktakeBusy}
-              className="min-h-[42px] px-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
+              disabled={stocktakeBusy || !canPostCount}
+              className="min-h-[42px] pointer-coarse:min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed px-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
             >
               {stocktakeBusy ? 'در حال ثبت...' : 'ثبت نهایی انبارگردانی'}
             </button>
@@ -709,61 +673,7 @@ export function WarehouseAndMedicalView({
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* Warehouse Transfer */}
-            <form onSubmit={handleTransfer} className="soft-card p-5 space-y-3">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <ArrowLeftRight className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>{t('انتقال موجودی بین انبارها', 'Transfer Between Warehouses')}</span>
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <select
-                  value={trProductId}
-                  onChange={(e) => setTrProductId(e.target.value)}
-                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({formatNum(p.stockQty)} {p.unit})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={trFromWh}
-                  onChange={(e) => setTrFromWh(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {t('از:', 'From:')} {w.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={trToWh}
-                  onChange={(e) => setTrToWh(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {t('به:', 'To:')} {w.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  value={trQty}
-                  onChange={(e) => setTrQty(Number(e.target.value) || 1)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت انتقال', 'Record Transfer')}
-                </button>
-              </div>
-            </form>
+            <TransferForm workspace={workspace} token={token} onSaved={handleSaved} />
 
             {/* Add Warehouse */}
             <form onSubmit={handleAddWarehouse} className="soft-card p-5 space-y-3">
@@ -871,69 +781,7 @@ export function WarehouseAndMedicalView({
       {tab === 'batches' && isMedicalEnabled && (
         <div className="space-y-5">
           {/* Receive new batch */}
-          <form onSubmit={handleReceiveBatch} className="soft-card p-5 space-y-3">
-            <h2 className="text-sm font-bold">{t('ثبت بچ / لات جدید و تاریخ انقضا', 'Receive New Batch / Lot')}</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
-              <select
-                value={batProductId}
-                onChange={(e) => setBatProductId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={batWhId}
-                onChange={(e) => setBatWhId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.warehouses.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={batLot}
-                onChange={(e) => setBatLot(e.target.value)}
-                placeholder={t('شماره لات (مثلاً LOT-2605)', 'Lot number')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <input
-                type="date"
-                value={batExpiry}
-                onChange={(e) => setBatExpiry(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  value={batQty}
-                  onChange={(e) => setBatQty(Number(e.target.value) || 1)}
-                  className="w-20 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت بچ', 'Receive')}
-                </button>
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
-              <input type="checkbox" checked={batExisting} onChange={(e) => setBatExisting(e.target.checked)} />
-              {t(
-                'این کالا از قبل در انبار است و فقط شماره لات ندارد (موجودی اضافه نمی‌شود)',
-                'These goods are already in stock and only lack a lot (stock is not increased)'
-              )}
-            </label>
-          </form>
+          <LotForm workspace={workspace} token={token} onSaved={handleSaved} />
 
           {/* Recall Trace Report Banner */}
           {recallTrace && (
@@ -1023,55 +871,7 @@ export function WarehouseAndMedicalView({
 
       {tab === 'contracts' && isMedicalEnabled && (
         <div className="space-y-5">
-          <form onSubmit={handleCreateContract} className="soft-card p-5 space-y-3">
-            <h2 className="text-sm font-bold">{t('ثبت قرارداد قیمت‌گذاری بیمارستانی و کلینیکی', 'Institutional Contract & Pricing')}</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              <select
-                value={ctrPartyId}
-                onChange={(e) => setCtrPartyId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={ctrTitle}
-                onChange={(e) => setCtrTitle(e.target.value)}
-                placeholder={t('عنوان قرارداد', 'Contract title')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <input
-                type="number"
-                min={0}
-                max={40}
-                value={ctrDiscountPct}
-                onChange={(e) => setCtrDiscountPct(Number(e.target.value) || 0)}
-                placeholder={t('درصد تخفیف', 'Discount %')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  value={ctrTermsDays}
-                  onChange={(e) => setCtrTermsDays(Number(e.target.value) || 30)}
-                  placeholder={t('سررسید (روز)', 'Terms (days)')}
-                  className="w-24 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت قرارداد', 'Save')}
-                </button>
-              </div>
-            </div>
-          </form>
+          <ContractForm workspace={workspace} token={token} onSaved={handleSaved} />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <PagedItems items={workspace.contracts} pageSize={8} pagerClassName="md:col-span-2">{(c) => (
@@ -1079,7 +879,7 @@ export function WarehouseAndMedicalView({
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-sm">{c.title}</div>
                   <span className="text-xs font-semibold text-[var(--status-success)]">
-                    {formatNum(Math.round(c.discountBps / 100))}% {t('تخفیف سازمانی', 'Contract Discount')}
+                    {t(`${formatBpsFa(c.discountBps)} تخفیف سازمانی`, `${c.discountBps / 100}% Contract Discount`)}
                   </span>
                 </div>
                 <div className="text-xs text-[var(--text-secondary)]">

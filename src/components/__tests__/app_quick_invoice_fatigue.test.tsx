@@ -49,6 +49,7 @@ const fillForm = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'new sale' }));
   const product = (await screen.findByRole('option', { name: 'چای' })).closest('select')!;
   fireEvent.change(product, { target: { value: 'prd_1' } });
+  fireEvent.change(screen.getByLabelText('طرف‌حساب'), { target: { value: 'p_1' } });
   await waitFor(() => expect((screen.getByRole('button', { name: POST }) as HTMLButtonElement).disabled).toBe(false));
 };
 

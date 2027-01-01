@@ -1920,6 +1920,78 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: 50,
+    name: '050_cheque_bounce_reason',
+    run: (db) => {
+      db.exec('ALTER TABLE checks ADD COLUMN bounce_reason TEXT');
+      db.exec('ALTER TABLE checks ADD COLUMN bounced_date_iso TEXT');
+    },
+  },
+  {
+    id: 51,
+    name: '051_employee_end_date',
+    run: (db) => {
+      db.exec('ALTER TABLE employees ADD COLUMN end_date_iso TEXT');
+    },
+  },
+  {
+    id: 52,
+    name: '052_cheque_returned_reason',
+    run: (db) => {
+      db.exec('ALTER TABLE checks ADD COLUMN returned_reason TEXT');
+      db.exec('ALTER TABLE checks ADD COLUMN returned_date_iso TEXT');
+    },
+  },
+  {
+    id: 53,
+    name: '053_payroll_reversal_reason',
+    run: (db) => {
+      db.exec('ALTER TABLE payroll_runs ADD COLUMN reversal_reason TEXT');
+    },
+  },
+  {
+    // An order was invoiced once, after everything had arrived. Now each delivery says which invoice it is on,
+    // so what has arrived can be invoiced and the rest later. Existing invoices covered every delivery of their order.
+    id: 57,
+    name: '057_delivery_invoice_link',
+    run: (db) => {
+      addColumnIfMissing(db, 'delivery_orders', 'invoice_id', 'TEXT');
+      db.exec(`
+        UPDATE delivery_orders SET invoice_id = (
+          SELECT i.id FROM invoices i
+          WHERE i.business_id = delivery_orders.business_id AND i.sales_order_id = delivery_orders.sales_order_id)
+        WHERE invoice_id IS NULL AND sales_order_id IS NOT NULL AND status != 'returned';
+        DROP INDEX IF EXISTS idx_invoices_unique_sales_order;
+        CREATE INDEX IF NOT EXISTS idx_invoices_sales_order ON invoices(business_id, sales_order_id) WHERE sales_order_id IS NOT NULL;
+      `);
+    },
+  },
+  {
+    id: 60,
+    name: '060_free_bank_lines_of_reversed_settlements',
+    run: (db) => {
+      // Reversing a settlement used to leave its bank line matched with it. No journal entry changes here.
+      const rows = db
+        .prepare(
+          `SELECT s.id, s.business_id, s.matched_payment_id AS payment_id FROM bank_statements s
+           JOIN settlement_payments p ON p.id = s.matched_payment_id AND p.business_id = s.business_id
+           WHERE s.status = 'matched' AND p.status = 'reversed'`
+        )
+        .all() as Array<{ id: string; business_id: string; payment_id: string }>;
+      const now = new Date().toISOString();
+      for (const s of rows) {
+        db.prepare(
+          `UPDATE bank_statements SET status = 'unmatched', matched_payment_id = NULL, match_score = 0,
+             match_explanation_json = '[]', reconciled_by_user_id = NULL, reconciled_at_iso = NULL WHERE id = ?`
+        ).run(s.id);
+        db.prepare(
+          `INSERT INTO audit_logs (id, business_id, user_id, user_name, user_role, action, target_type, target_id, summary, timestamp_iso)
+           VALUES (?, ?, 'system', 'سیستم', 'system', 'لغو تطبیق صورت‌حساب بانکی', 'bank_statement', ?, ?, ?)`
+        ).run(`aud_mig060_${s.id}`, s.business_id, s.id, `سند تسویهٔ این ردیف (${s.payment_id}) پیش‌تر برگردانده شده بود؛ ردیف بانکی دوباره آمادهٔ تطبیق است.`, now);
+      }
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

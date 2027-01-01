@@ -10,6 +10,7 @@ import {
   createPodHandoffTx,
   createWorkPodTx,
   handoffOcrReviewToPodTx,
+  reversePayrollRunTx,
   transitionPayrollRunTx,
   upsertUserPolicyTx,
   verifyOcrReviewFieldsTx,
@@ -108,7 +109,7 @@ export function registerOsCoreRoutes(app: Express): void {
   app.post('/api/os/pods/:podId/handoffs', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { kind, titleFa, assignedToUserId, amountRial, lowConfidenceFields, stage } = req.body ?? {};
+    const { kind, titleFa, assignedToUserId, amountRial, lowConfidenceFields } = req.body ?? {};
     try {
       const result = executeIdempotentMutation(db, {
         businessId: s.businessId,
@@ -127,7 +128,6 @@ export function registerOsCoreRoutes(app: Express): void {
               assignedToUserId: typeof assignedToUserId === 'string' ? assignedToUserId : undefined,
               amountRial: typeof amountRial === 'number' ? amountRial : undefined,
               lowConfidenceFields: Array.isArray(lowConfidenceFields) ? lowConfidenceFields.map(String) : undefined,
-              stage,
             }
           ),
         }),
@@ -267,7 +267,7 @@ export function registerOsCoreRoutes(app: Express): void {
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
       const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-      const { nextStatus } = req.body ?? {};
+      const { nextStatus, expectedStatus } = req.body ?? {};
       try {
         const result = executeIdempotentMutation(db, {
           businessId: s.businessId,
@@ -279,13 +279,42 @@ export function registerOsCoreRoutes(app: Express): void {
             body: transitionPayrollRunTx(
               db,
               { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-              { runId: String(req.params.id), nextStatus }
+              { runId: String(req.params.id), nextStatus, expectedStatus: expectedStatus === undefined ? undefined : String(expectedStatus) }
             ),
           }),
         });
         res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleRouteError(res, err, 'خطا در تغییر وضعیت لیست حقوق.');
+      }
+    }
+  );
+
+  // Take back a PayrollRun that was approved, paid or posted
+  app.post(
+    '/api/hr/payroll-runs/:id/reverse',
+    requireAuth,
+    requirePermission('finance.payroll.approve'),
+    (req: AuthenticatedRequest, res) => {
+      const s = req.session!;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: reversePayrollRunTx(
+              db,
+              { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+              { runId: String(req.params.id), expectedStatus: req.body?.expectedStatus, reason: req.body?.reason }
+            ),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        handleRouteError(res, err, 'لیست حقوق برگردانده نشد.');
       }
     }
   );

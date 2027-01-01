@@ -5,14 +5,15 @@ import type {
   AbcInventoryItem,
   BatchAllocationRecord,
   CashFlowForecast,
-  InventoryMovement,
   InventoryValuationMethod,
   InvoiceRecord,
   Product,
   ProductBatch,
   ProfitAndLossSummary,
+  StockClaimRow,
   StockValuationLayer,
   Warehouse,
+  WarehouseStockRow,
 } from './types.ts';
 
 /** A service is in the catalogue but keeps no stock, so stock lists and stock figures leave it out. */
@@ -195,46 +196,23 @@ export function traceBatchRecallImpact(
 }
 
 /**
- * Stock of each product per warehouse. As on the server (`warehouseStockQty`), a quantity no movement
- * explains, such as opening stock, belongs to the default warehouse.
- * Pass `seesAllWarehouses: false` for a viewer who is sent the movements of some warehouses only:
- * what is missing then may lie in a warehouse they cannot see, so it is not credited to any.
+ * Stock of each product per warehouse the viewer sees, from the figures the server worked out of every
+ * movement (`listWarehouseStock`). No figures means the business has one warehouse, which holds the
+ * catalogue quantity.
  */
 export function computeWarehouseStockMap(
   products: Product[],
   warehouses: Warehouse[],
-  movements: InventoryMovement[],
-  seesAllWarehouses = true
+  stock: readonly WarehouseStockRow[] | undefined
 ): Record<string, Record<string, number>> {
   const map: Record<string, Record<string, number>> = {};
-  const defaultWhId = warehouses.find((w) => w.isDefault)?.id ?? warehouses[0]?.id ?? 'wh_default';
-
+  const only = !stock && warehouses.length === 1 ? warehouses[0].id : null;
   for (const p of products) {
-    map[p.id] = {};
-    for (const w of warehouses) {
-      map[p.id][w.id] = 0;
-    }
+    map[p.id] = Object.fromEntries(warehouses.map((w) => [w.id, w.id === only ? p.stockQty : 0]));
   }
-
-  if (movements.length === 0) {
-    for (const p of products) {
-      map[p.id][defaultWhId] = p.stockQty;
-    }
-    return map;
+  for (const row of stock ?? []) {
+    if (map[row.productId]?.[row.warehouseId] !== undefined) map[row.productId][row.warehouseId] = row.qty;
   }
-
-  for (const m of movements) {
-    if (!map[m.productId]) map[m.productId] = {};
-    map[m.productId][m.warehouseId] = (map[m.productId][m.warehouseId] ?? 0) + m.qtyDelta;
-  }
-
-  if (seesAllWarehouses) {
-    for (const p of products) {
-      const explained = Object.values(map[p.id]).reduce((sum, qty) => sum + qty, 0);
-      map[p.id][defaultWhId] = (map[p.id][defaultWhId] ?? 0) + p.stockQty - explained;
-    }
-  }
-
   return map;
 }
 
@@ -670,6 +648,7 @@ export interface FourBucketStockRow {
   onHandQty: number;
   reservedQty: number;
   quarantinedQty: number;
+  unsellableQty: number;
   inTransitQty: number;
   availableToSellQty: number;
   reorderPoint: number;
@@ -680,6 +659,7 @@ export interface FourBucketStockSummary {
   totalOnHandQty: number;
   totalReservedQty: number;
   totalQuarantinedQty: number;
+  totalUnsellableQty: number;
   totalInTransitQty: number;
   totalAvailableToSellQty: number;
   constrainedCount: number;
@@ -687,76 +667,54 @@ export interface FourBucketStockSummary {
 }
 
 /**
- * Deterministic 4-bucket inventory visibility derived strictly from live records:
- * - onHandQty: physical recorded stock (product.stockQty)
- * - reservedQty: quantities committed in open draft/quote/proforma/order sales documents
- * - quarantinedQty: quantities in recalled or quarantined batches
- * - inTransitQty: quantities in open draft purchase orders/invoices awaiting receipt
- * - availableToSellQty: max(0, onHandQty - reservedQty - quarantinedQty)
+ * Where the goods stand, by the rules the server holds a sale to:
+ * - onHandQty: what the books say is in the warehouses the viewer sees
+ * - unsellableQty: the part of it in recalled, blocked or expired lots
+ * - reservedQty: held for sales orders; a draft or a quote holds nothing
+ * - availableToSellQty: onHandQty - unsellableQty - reservedQty
+ * - quarantinedQty and inTransitQty are not in stock yet: waiting for inspection, and ordered from a supplier
  */
 export function computeFourBucketStock(
   products: Product[],
-  invoices: InvoiceRecord[],
-  batches: ProductBatch[]
+  batches: ProductBatch[],
+  claims: StockClaimRow[],
+  asOfIso: string,
+  /** Stock by warehouse; absent in a business with one warehouse. */
+  warehouseStock?: WarehouseStockRow[]
 ): FourBucketStockSummary {
-  const reservedByProduct = new Map<string, number>();
-  const inTransitByProduct = new Map<string, number>();
-  const quarantinedByProduct = new Map<string, number>();
-
-  for (const inv of invoices) {
-    if (inv.status === 'reversed' || inv.status === 'converted') continue;
-    const isOpenSaleCommit =
-      inv.type === 'sale' &&
-      (inv.status === 'draft' ||
-        inv.docKind === 'quote' ||
-        inv.docKind === 'proforma' ||
-        inv.docKind === 'order');
-    const isOpenPurchaseTransit =
-      inv.type === 'purchase' && (inv.status === 'draft' || inv.docKind === 'order');
-
-    if (!isOpenSaleCommit && !isOpenPurchaseTransit) continue;
-    // Skip confirmed pure invoices for reserved/transit buckets
-    if (inv.status === 'confirmed' && (!inv.docKind || inv.docKind === 'invoice')) continue;
-
-    for (const line of inv.lines) {
-      if (!line.productId || line.qty <= 0) continue;
-      if (isOpenSaleCommit) {
-        reservedByProduct.set(line.productId, (reservedByProduct.get(line.productId) ?? 0) + line.qty);
-      } else if (isOpenPurchaseTransit) {
-        inTransitByProduct.set(line.productId, (inTransitByProduct.get(line.productId) ?? 0) + line.qty);
-      }
-    }
-  }
-
-  for (const batch of batches) {
-    if (batch.qtyOnHand <= 0) continue;
-    if (batch.recallStatus === 'quarantined' || batch.recallStatus === 'recalled') {
-      quarantinedByProduct.set(
-        batch.productId,
-        (quarantinedByProduct.get(batch.productId) ?? 0) + batch.qtyOnHand
-      );
-    }
-  }
+  const sumBy = <T extends { productId: string }>(rows: T[], qty: (row: T) => number) => {
+    const total = new Map<string, number>();
+    for (const row of rows) if (qty(row) > 0) total.set(row.productId, (total.get(row.productId) ?? 0) + qty(row));
+    return total;
+  };
+  const reservedByProduct = sumBy(claims, (c) => c.reservedQty);
+  const quarantinedByProduct = sumBy(claims, (c) => c.quarantinedQty);
+  const inTransitByProduct = sumBy(claims, (c) => c.onTheWayQty);
+  const unsellableByProduct = sumBy(batches, (b) => (b.recallStatus !== 'active' || b.expiryDateIso < asOfIso ? b.qtyOnHand : 0));
+  const stockByProduct = warehouseStock && sumBy(warehouseStock, (w) => w.qty);
 
   let totalOnHandQty = 0;
   let totalReservedQty = 0;
   let totalQuarantinedQty = 0;
+  let totalUnsellableQty = 0;
   let totalInTransitQty = 0;
   let totalAvailableToSellQty = 0;
   let constrainedCount = 0;
 
   const rows: FourBucketStockRow[] = products.filter((p) => !isService(p)).map((p) => {
-    const onHandQty = Math.max(0, p.stockQty);
+    const onHandQty = Math.max(0, stockByProduct ? (stockByProduct.get(p.id) ?? 0) : p.stockQty);
+    const unsellableQty = unsellableByProduct.get(p.id) ?? 0;
     const reservedQty = reservedByProduct.get(p.id) ?? 0;
     const quarantinedQty = quarantinedByProduct.get(p.id) ?? 0;
     const inTransitQty = inTransitByProduct.get(p.id) ?? 0;
-    const availableToSellQty = Math.max(0, onHandQty - reservedQty - quarantinedQty);
+    const availableToSellQty = Math.max(0, onHandQty - unsellableQty - reservedQty);
     const reorderPoint = p.reorderPoint ?? p.minStockThreshold;
     const needsRestock = availableToSellQty <= reorderPoint;
 
     totalOnHandQty += onHandQty;
     totalReservedQty += reservedQty;
     totalQuarantinedQty += quarantinedQty;
+    totalUnsellableQty += unsellableQty;
     totalInTransitQty += inTransitQty;
     totalAvailableToSellQty += availableToSellQty;
     if (needsRestock) constrainedCount++;
@@ -768,6 +726,7 @@ export function computeFourBucketStock(
       onHandQty,
       reservedQty,
       quarantinedQty,
+      unsellableQty,
       inTransitQty,
       availableToSellQty,
       reorderPoint,
@@ -779,6 +738,7 @@ export function computeFourBucketStock(
     totalOnHandQty,
     totalReservedQty,
     totalQuarantinedQty,
+    totalUnsellableQty,
     totalInTransitQty,
     totalAvailableToSellQty,
     constrainedCount,

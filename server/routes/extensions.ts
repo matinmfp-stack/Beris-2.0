@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Response } from 'express';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import {
   ACCOUNT_NAMES,
   assertJournalBalanced,
@@ -9,26 +10,19 @@ import {
   computeBalanceSheet,
   computeProfitAndLoss,
 } from '../../src/engine/accounting.ts';
-import {
-  findExpiringBatches,
-  isLowStock,
-  traceBatchRecallImpact,
-} from '../../src/engine/inventory.ts';
-import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
+import { traceBatchRecallImpact } from '../../src/engine/inventory.ts';
+import { addDaysIso, isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import type {
   AccountCode,
   AiMemoryItem,
   AppLanguage,
-  AutomationRule,
-  EmployeeRecord,
-  FixedAssetRecord,
   InstitutionalContract,
   InvoiceRecord,
   JournalEntry,
   JournalLine,
-  LoanObligation,
+  PartyMergePreview,
   PaymentPromise,
   Product,
   ProductBatch,
@@ -37,10 +31,8 @@ import type {
   PartyType,
 } from '../../src/engine/types.ts';
 import {
-  anomalyRunSummary,
   generateMorningBriefing,
   runBusinessAgent,
-  scanAllBusinessAnomalies,
 } from '../ai/agent.ts';
 import { localAiFor, noteAiFailure } from '../ai/sources.ts';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
@@ -48,7 +40,9 @@ import { requirePermission, requireRole } from '../services/authorizationService
 import {
   assertActorHolds,
   assertActorPermission,
-  enforceSegregationOfDuties,
+  assertAdjustmentValue,
+  assertUnpurchasedStockValue,
+  sodAudit,
   sodAuditJson,
   type SodException,
   assertActorAmountLimit,
@@ -68,13 +62,48 @@ import {
   postInventoryLedgerCorrectionTx,
   postStockValueJournalTx,
 } from '../services/inventoryAdjustmentService.ts';
+import {
+  createFixedAssetTx,
+  createLoanTx,
+  payLoanInstalmentTx,
+  postAssetOpeningTx,
+  postLoanOpeningTx,
+} from '../services/assetLoanService.ts';
+import { createEmployeeTx, setEmployeeStatusTx, updateEmployeeTx } from '../services/employeeService.ts';
+import { stepBackCheckTx } from '../services/checkService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
+import { reverseEntryTx } from '../services/journalReversalService.ts';
+import { optionalComingDay } from '../services/periodLock.ts';
+import { withoutPayrollDetail } from '../services/recordVisibility.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
-import { recordAutomationMissionTx } from '../services/workCenterService.ts';
+import { createAutomationTx, runAutomation, setAutomationEnabled } from '../services/automationService.ts';
 import { getUserScopedWorkspaceSnapshot } from '../services/workspaceScopeService.ts';
 
 type Actor = { userId: string; businessId: string; name: string; role: UserRole };
+
+type MutationRoute = [path: string, failFa: string, run: (actor: Actor, id: string, body: Record<string, unknown>) => unknown];
+
+/** A route that hands the request to one service: the same request sent again gets the first answer. */
+function serviceMutation(failFa: string, run: MutationRoute[2]) {
+  return (req: AuthenticatedRequest, res: Response) => {
+    const s = req.session!;
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: run({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id ?? ''), req.body ?? {}),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : failFa });
+    }
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Transactional helpers (exported so they can be tested against an in-memory database)
@@ -162,21 +191,6 @@ export function resolveAdjustmentWarehouse(
   if (!warehouseId && auth.scopes.warehouseScope === 'all') warehouseId = defaultWarehouseId;
   assertActorPermission(database, actor, 'inventory.adjustment.create', { warehouseId });
   return { auth, warehouseId, defaultWarehouseId, perWarehouse };
-}
-
-/** A correction is recorded and applied by one person, so above the rule's threshold only the owner may do it. */
-export function assertAdjustmentValue(
-  database: DatabaseSync,
-  actor: Actor,
-  auth: EffectivePermissionContext,
-  amountRial: number
-): SodException | null {
-  return enforceSegregationOfDuties(database, actor, auth, {
-    action: 'inventory.adjustment.approve',
-    creatorUserId: actor.userId,
-    amountRial,
-    refusalFa: 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.',
-  });
 }
 
 export function transferStockTx(
@@ -353,25 +367,43 @@ export function recallBatchTx(
       action: 'فراخوان / قرنطینه بچ',
       targetType: 'batch',
       targetId: batch.id,
-      summary: `تغییر وضعیت لات ${batch.lotNumber} به ${nextStatus} (${trace.affectedInvoices.length} فاکتور متأثر)`,
+      summary: `تغییر وضعیت لات ${batch.lotNumber} به «${statusLabelFa(nextStatus)}» (${trace.affectedInvoices.length} فاکتور متأثر)`,
     });
     return { batch, trace };
   });
 }
 
+const readInstant = (value: unknown): number => {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(ms)) throw new HttpServiceError(400, 'زمان شمارش خوانا نیست. صفحه را تازه کنید و دوباره بفرستید.');
+  return ms;
+};
+
+/**
+ * Corrects stock by what a count found. A row is compared with the book stock of the moment it was
+ * counted (`countedAt`), and the difference is added to the stock of now: goods sold or received while
+ * the count was going on stay sold or received. `sentAt` is the same device's clock when it sent the
+ * rows, so a wrong clock on a phone does not move the moment of counting.
+ */
 export function stocktakeTx(
   database: DatabaseSync,
   actor: Actor,
-  input: { warehouseId?: unknown; counts: unknown[]; notes: string }
-): { updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number }> } {
+  input: { warehouseId?: unknown; counts: unknown[]; sentAt?: unknown; notes: string }
+): { updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number; newQty: number }> } {
+  const nowMs = Date.now();
+  const clockOffsetMs = input.sentAt === undefined ? 0 : nowMs - readInstant(input.sentAt);
+  const seen = new Set<string>();
   const rows = input.counts.map((raw) => {
-    const row = (raw ?? {}) as { productId?: unknown; countedQty?: unknown };
+    const row = (raw ?? {}) as { productId?: unknown; countedQty?: unknown; countedAt?: unknown };
     const productId = String(row.productId || '');
     const countedQty = Number(row.countedQty);
     if (!productId || row.countedQty === null || row.countedQty === '' || !Number.isSafeInteger(countedQty) || countedQty < 0) {
       throw new HttpServiceError(400, 'تعداد شمارش‌شده باید عدد صحیح نامنفی باشد.');
     }
-    return { productId, countedQty };
+    if (seen.has(productId)) throw new HttpServiceError(400, 'یک کالا دو بار در برگهٔ شمارش آمده است؛ جمع آن را در یک ردیف بنویسید.');
+    seen.add(productId);
+    const countedMs = row.countedAt === undefined ? nowMs : Math.min(nowMs, readInstant(row.countedAt) + clockOffsetMs);
+    return { productId, countedQty, countedAtIso: new Date(countedMs).toISOString() };
   });
 
   return runInTransaction(database, () => {
@@ -392,8 +424,12 @@ export function stocktakeTx(
     let correctedValueRial = 0;
 
     const stocktakeId = `stk_${crypto.randomUUID()}`;
-    const updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number }> = [];
-    for (const { productId, countedQty } of rows) {
+    const updatedItems: ReturnType<typeof stocktakeTx>['updatedItems'] = [];
+    const movedSince = database.prepare(
+      `SELECT COALESCE(SUM(qty_delta), 0) AS qty FROM inventory_movements
+       WHERE business_id = ? AND product_id = ? AND created_at > ? AND (? = 0 OR warehouse_id = ?)`
+    );
+    for (const { productId, countedQty, countedAtIso } of rows) {
       const prod = database
         .prepare('SELECT id, name, stock_qty, cost_price_rial, kind FROM products WHERE id = ? AND business_id = ?')
         .get(productId, actor.businessId) as
@@ -405,10 +441,19 @@ export function stocktakeTx(
       assertKeepsStock(prod);
 
       // With several warehouses the count is compared with (and adjusts) that warehouse only.
-      const oldQty = multiWarehouse
+      const currentQty = multiWarehouse
         ? warehouseStockQty(database, actor.businessId, prod.id, targetWhId, defaultWhId, prod.stock_qty)
         : prod.stock_qty;
+      const since = movedSince.get(actor.businessId, prod.id, countedAtIso, multiWarehouse ? 1 : 0, targetWhId) as { qty: number };
+      const oldQty = currentQty - since.qty;
       const delta = countedQty - oldQty;
+      const newQty = currentQty + delta;
+      if (newQty < 0) {
+        throw new HttpServiceError(
+          409,
+          `پس از شمارش «${prod.name}» بیشتر از تعداد شمرده‌شده از انبار بیرون رفته است؛ این کالا را دوباره بشمارید.`
+        );
+      }
       correctedValueRial += Math.abs(delta) * prod.cost_price_rial;
       if (delta !== 0) {
         adjustStockTx(database, actor, {
@@ -422,7 +467,7 @@ export function stocktakeTx(
           allowOtherWarehouses: !multiWarehouse,
         });
       }
-      updatedItems.push({ productId: prod.id, name: prod.name, oldQty, countedQty, delta });
+      updatedItems.push({ productId: prod.id, name: prod.name, oldQty, countedQty, delta, newQty });
     }
 
     const sodException = assertAdjustmentValue(database, actor, auth, correctedValueRial);
@@ -447,18 +492,24 @@ export function createManualJournalTx(
   actor: Actor,
   input: { dateIso: string; description: string; lines: Array<Record<string, unknown>>; lockedUntilIso?: string | null }
 ): JournalEntry {
+  if (!isIsoDate(input.dateIso)) throw new Error('تاریخ سند خوانا نیست.');
   assertPeriodNotLocked(input.dateIso, input.lockedUntilIso ?? null);
   const partyExists = database.prepare('SELECT 1 FROM parties WHERE id = ? AND business_id = ?');
+  // A side that was left out is zero; one that was sent is taken exactly as it is or refused.
+  const amount = (value: unknown): number => {
+    if (value === undefined) return 0;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error('مبالغ بدهکار و بستانکار باید عدد صحیح نامنفی (ریال) باشند.');
+    }
+    return value;
+  };
   const cleanLines: JournalLine[] = input.lines.map((l) => {
     const code = String(l.accountCode) as AccountCode;
     if (!ACCOUNT_NAMES[code]) {
       throw new Error(`کد حساب نامعتبر است: ${code}`);
     }
-    const debitRial = Number(l.debitRial) || 0;
-    const creditRial = Number(l.creditRial) || 0;
-    if (!Number.isSafeInteger(debitRial) || !Number.isSafeInteger(creditRial) || debitRial < 0 || creditRial < 0) {
-      throw new Error('مبالغ بدهکار و بستانکار باید عدد صحیح نامنفی (ریال) باشند.');
-    }
+    const debitRial = amount(l.debitRial);
+    const creditRial = amount(l.creditRial);
     if ((debitRial > 0 && creditRial > 0) || (debitRial === 0 && creditRial === 0)) {
       throw new Error('هر ردیف سند باید فقط بدهکار یا فقط بستانکار غیرصفر باشد.');
     }
@@ -516,24 +567,45 @@ export function createManualJournalTx(
   });
 }
 
-/** Every table column (besides invoices and journals) that points at a party, with its copy of the name. */
-const PARTY_REFERENCES: ReadonlyArray<readonly [table: string, idColumn: string, nameColumn?: string]> = [
-  ['checks', 'party_id', 'party_name'],
-  ['checks', 'endorsed_to_party_id', 'endorsed_to_party_name'],
-  ['messages', 'party_id'],
-  ['institutional_contracts', 'party_id', 'party_name'],
-  ['payment_promises', 'party_id', 'party_name'],
-  ['party_activities', 'party_id'],
-  ['settlement_payments', 'party_id', 'party_name'],
-  ['sales_orders', 'party_id', 'party_name'],
-  ['delivery_orders', 'party_id', 'party_name'],
-  ['support_tickets', 'party_id', 'party_name'],
-  ['customer_returns', 'party_id', 'party_name'],
-  ['product_batches', 'supplier_id'],
-  ['product_suppliers', 'supplier_id', 'supplier_name'],
-  ['purchase_orders', 'supplier_id', 'supplier_name'],
-  ['goods_receipt_notes', 'supplier_id', 'supplier_name'],
+/** Every table column (besides invoices and journals) that points at a party, with what it holds and its copy of the name. */
+const PARTY_REFERENCES: ReadonlyArray<readonly [table: string, idColumn: string, kindFa: string, nameColumn?: string]> = [
+  ['checks', 'party_id', 'چک', 'party_name'],
+  ['checks', 'endorsed_to_party_id', 'چک واگذارشده', 'endorsed_to_party_name'],
+  ['messages', 'party_id', 'پیام'],
+  ['institutional_contracts', 'party_id', 'قرارداد', 'party_name'],
+  ['payment_promises', 'party_id', 'قول پرداخت', 'party_name'],
+  ['party_activities', 'party_id', 'فعالیت'],
+  ['settlement_payments', 'party_id', 'دریافت و پرداخت', 'party_name'],
+  ['sales_orders', 'party_id', 'سفارش فروش', 'party_name'],
+  ['delivery_orders', 'party_id', 'حوالهٔ تحویل', 'party_name'],
+  ['support_tickets', 'party_id', 'درخواست پشتیبانی', 'party_name'],
+  ['customer_returns', 'party_id', 'مرجوعی', 'party_name'],
+  ['product_batches', 'supplier_id', 'سری ساخت'],
+  ['product_suppliers', 'supplier_id', 'قیمت خرید', 'supplier_name'],
+  ['purchase_orders', 'supplier_id', 'سفارش خرید', 'supplier_name'],
+  ['goods_receipt_notes', 'supplier_id', 'رسید کالا', 'supplier_name'],
 ];
+
+/** What a merge of two files would move, and which one to keep: the fuller one, then the older one. */
+export function previewPartyMerge(database: DatabaseSync, businessId: string, firstId: string, secondId: string): PartyMergePreview {
+  const files = [firstId, secondId].map((id) => {
+    const party = database
+      .prepare('SELECT id, name, created_at AS createdAt FROM parties WHERE id = ? AND business_id = ?')
+      .get(id, businessId) as { id: string; name: string; createdAt: string } | undefined;
+    if (!party) throw new HttpServiceError(404, 'یکی از طرف‌حساب‌ها یافت نشد.');
+    const documents = ([['invoices', 'party_id', 'فاکتور'], ...PARTY_REFERENCES] as typeof PARTY_REFERENCES)
+      .map(([table, idColumn, kindFa]) => ({
+        kindFa,
+        count: Number((database.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE business_id = ? AND ${idColumn} = ?`).get(businessId, id) as { c: number }).c),
+      }))
+      .filter((d) => d.count > 0);
+    return { ...party, documents };
+  });
+  const total = (file: (typeof files)[number]) => file.documents.reduce((sum, d) => sum + d.count, 0);
+  const [first, second] = files;
+  const keepSecond = total(second) > total(first) || (total(second) === total(first) && second.createdAt < first.createdAt);
+  return { suggestedPrimaryId: (keepSecond ? second : first).id, files };
+}
 
 export function mergePartiesTx(
   database: DatabaseSync,
@@ -544,20 +616,22 @@ export function mergePartiesTx(
   const nowIso = new Date().toISOString();
   runInTransaction(database, () => {
     const invRows = database
-      .prepare('SELECT id, data_json FROM invoices WHERE business_id = ? AND party_id = ?')
-      .all(actor.businessId, duplicate.id) as Array<{ id: string; data_json: string }>;
+      .prepare('SELECT id, party_name, data_json FROM invoices WHERE business_id = ? AND party_id = ?')
+      .all(actor.businessId, duplicate.id) as Array<{ id: string; party_name: string; data_json: string }>;
     const updateInvoice = database.prepare(
       'UPDATE invoices SET party_id = ?, party_name = ?, data_json = ?, updated_at = ? WHERE id = ? AND business_id = ?'
     );
     for (const r of invRows) {
       const inv = JSON.parse(r.data_json) as InvoiceRecord;
       inv.partyId = primary.id;
-      inv.partyName = primary.name;
+      // A posted invoice keeps the name it was printed with; only the file it belongs to changes.
+      const name = inv.status === 'draft' ? primary.name : r.party_name;
+      if (inv.status === 'draft') inv.partyName = name;
       inv.updatedAt = nowIso;
-      updateInvoice.run(primary.id, primary.name, JSON.stringify(inv), nowIso, r.id, actor.businessId);
+      updateInvoice.run(primary.id, name, JSON.stringify(inv), nowIso, r.id, actor.businessId);
     }
 
-    for (const [table, idColumn, nameColumn] of PARTY_REFERENCES) {
+    for (const [table, idColumn, , nameColumn] of PARTY_REFERENCES) {
       database
         .prepare(
           `UPDATE ${table} SET ${idColumn} = ?${nameColumn ? `, ${nameColumn} = ?` : ''} WHERE business_id = ? AND ${idColumn} = ?`
@@ -592,14 +666,6 @@ export function mergePartiesTx(
       summary: `ادغام «${duplicate.name}» در پرونده «${primary.name}» با انتقال فاکتورها، چک‌ها، تسویه‌ها، سفارش‌ها و رسیدها؛ اسناد حسابداری ثبت‌شده تغییر نکردند`,
     });
   });
-}
-
-// Same payroll detection as the scoped workspace snapshot (accountants without payroll access).
-const SHARED_PAYROLL_TEXT_RE = /حقوق|دستمزد|payroll|فیش\s*حقوق|مساعده|بیمه\s*تامین/i;
-function isPayrollJournalEntry(entry: JournalEntry): boolean {
-  if (SHARED_PAYROLL_TEXT_RE.test(entry.description)) return true;
-  if (entry.referenceId && entry.referenceId.startsWith('pr_')) return true;
-  return entry.lines.some((l) => l.accountCode === '6100' && /حقوق|دستمزد/.test(l.accountName));
 }
 
 export const SHARED_REPORT_MAX_JOURNALS = 500;
@@ -660,8 +726,8 @@ export function buildSharedAccountantReport(
         reversesEntryId: r.reverses_entry_id ?? undefined,
       })
     )
-    // The external accountant has no payroll access: same exclusion as the scoped snapshot.
-    .filter((e) => !isPayrollJournalEntry(e));
+    // The external accountant has no payroll access: every amount, without the details, as in the scoped snapshot.
+    .map((e) => withoutPayrollDetail(e));
 
   const productRows = database
     .prepare('SELECT stock_qty, cost_price_rial FROM products WHERE business_id = ?')
@@ -879,148 +945,44 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
-  // 4. Natural Language Automations
-  app.post(
-    '/api/automations',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { promptText, title } = req.body ?? {};
-      if (!promptText || String(promptText).trim().length < 4) {
-        res.status(400).json({ error: 'توضیح قانون اتوماسیون را وارد کنید.' });
-        return;
-      }
-
-      const txt = String(promptText).trim();
-      const lower = txt.toLowerCase();
-      let triggerType: AutomationRule['triggerType'] = 'daily_briefing';
-      let actionSummary = 'تولید گزارش خلاصه مدیریتی و شناسایی اولویت‌ها';
-      if (txt.includes('معوق') || txt.includes('بده') || lower.includes('overdue')) {
-        triggerType = 'overdue_check';
-        actionSummary = 'شناسایی مشتریان با تأخیر سررسید و آماده‌سازی لیست پیگیری';
-      } else if (txt.includes('انقضا') || txt.includes('بچ') || lower.includes('expir')) {
-        triggerType = 'expiry_watch';
-        actionSummary = 'بررسی لات‌های نزدیک به انقضا و پیشنهاد خروج FEFO';
-      } else if (txt.includes('موجودی') || txt.includes('انبار') || lower.includes('stock')) {
-        triggerType = 'low_stock';
-        actionSummary = 'بررسی کالاهای زیر نقطه سفارش و پیشنهاد خرید';
-      }
-
-      const rule: AutomationRule = {
-        id: `auto_${crypto.randomUUID()}`,
-        businessId: s.businessId,
-        title: String(title || txt.slice(0, 46)).trim(),
-        promptText: txt,
-        triggerType,
-        actionSummary,
-        enabled: true,
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO automations (id, business_id, title, prompt_text, trigger_type, action_summary, enabled, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
-      ).run(rule.id, rule.businessId, rule.title, rule.promptText, rule.triggerType, rule.actionSummary, rule.createdAt);
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ساخت اتوماسیون هوشمند',
-        targetType: 'automation',
-        targetId: rule.id,
-        summary: `اتوماسیون «${rule.title}» فعال شد`,
-      });
-
-      res.json({ automation: rule });
-    }
-  );
-
-  app.post('/api/automations/:id/run', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+  // 4. Rules that check the records when somebody presses the button; nothing runs them by itself yet.
+  const automationActor = (req: AuthenticatedRequest): Actor => {
     const s = req.session!;
-    const row = db
-      .prepare('SELECT * FROM automations WHERE id = ? AND business_id = ?')
-      .get(String(req.params.id), s.businessId) as
-      | { id: string; trigger_type: AutomationRule['triggerType']; title: string }
-      | undefined;
-    if (!row) {
-      res.status(404).json({ error: 'اتوماسیون یافت نشد.' });
-      return;
-    }
-
-    let snapshot;
+    return { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role };
+  };
+  const answerAutomation = (res: Response, work: () => unknown) => {
     try {
-      snapshot = getUserScopedWorkspaceSnapshot(
-        db,
-        { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-        { includeWorkTasks: false }
-      );
+      res.json(work());
     } catch (err) {
-      if (err instanceof HttpServiceError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
+      if (err instanceof HttpServiceError) res.status(err.statusCode).json({ error: err.message });
+      else {
+        console.error('[automations]', err);
+        res.status(500).json({ error: 'خطا در قانون بررسی. دوباره تلاش کنید.' });
       }
-      res.status(404).json({ error: 'کسب‌وکار یافت نشد.' });
-      return;
     }
-    const today = todayIsoDate();
-    let resultSummary = '';
-
-    if (row.trigger_type === 'expiry_watch') {
-      const expiring = findExpiringBatches(snapshot.batches, snapshot.products, snapshot.warehouses, today, 60);
-      resultSummary =
-        expiring.length === 0
-          ? 'هیچ بچی در ۶۰ روز آینده منقضی نمی‌شود.'
-          : `${expiring.length} بچ نیازمند توجه (اولویت اول: ${expiring[0].productName} - ${expiring[0].batch.lotNumber}).`;
-    } else if (row.trigger_type === 'low_stock') {
-      const low = snapshot.products.filter(isLowStock);
-      resultSummary =
-        low.length === 0 ? 'موجودی تمام کالاها کافی است.' : `${low.length} قلم زیر نقطه سفارش: ${low.map((p) => p.name).slice(0, 3).join('، ')}.`;
-    } else {
-      resultSummary = anomalyRunSummary(scanAllBusinessAnomalies(snapshot, today));
-    }
-
-    const nowIso = new Date().toISOString();
-    db.prepare('UPDATE automations SET last_run_at = ?, last_result_summary = ? WHERE id = ? AND business_id = ?').run(
-      nowIso,
-      resultSummary,
-      row.id,
-      s.businessId
+  };
+  app.post('/api/automations', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+    const { promptText, title } = req.body ?? {};
+    const actor = automationActor(req);
+    answerAutomation(res, () =>
+      executeIdempotentMutation(db, {
+        businessId: actor.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: createAutomationTx(db, actor, { promptText: String(promptText ?? ''), title: typeof title === 'string' ? title : undefined }),
+        }),
+      }).body
     );
-    try {
-      recordAutomationMissionTx(
-        db,
-        { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-        row.id,
-        resultSummary,
-        'completed'
-      );
-    } catch {
-      // Non-blocking mission log
-    }
-
-    res.json({ ok: true, lastRunAt: nowIso, lastResultSummary: resultSummary });
   });
-
-  app.post('/api/automations/:id/toggle', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
-    const s = req.session!;
-    const row = db
-      .prepare('SELECT enabled FROM automations WHERE id = ? AND business_id = ?')
-      .get(String(req.params.id), s.businessId) as { enabled: number } | undefined;
-    if (!row) {
-      res.status(404).json({ error: 'اتوماسیون یافت نشد.' });
-      return;
-    }
-    const next = row.enabled === 1 ? 0 : 1;
-    db.prepare('UPDATE automations SET enabled = ? WHERE id = ? AND business_id = ?').run(
-      next,
-      String(req.params.id),
-      s.businessId
-    );
-    res.json({ ok: true, enabled: next === 1 });
-  });
+  app.post('/api/automations/:id/run', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) =>
+    answerAutomation(res, () => runAutomation(db, automationActor(req), String(req.params.id)))
+  );
+  app.post('/api/automations/:id/toggle', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) =>
+    answerAutomation(res, () => setAutomationEnabled(db, automationActor(req), String(req.params.id)))
+  );
 
   // 5. Warehouses, Batch/FEFO, Transfers & Recall Traceability
   app.post(
@@ -1065,6 +1027,15 @@ export function registerExtensionRoutes(app: Express): void {
         res.status(400).json({ error: 'اطلاعات بچ (کالا، انبار، شماره لات، تاریخ انقضا و تعداد صحیح) کامل نیست.' });
         return;
       }
+      if (!isIsoDate(expiryDateIso)) {
+        res.status(400).json({ error: 'تاریخ انقضای بچ خوانا نیست.' });
+        return;
+      }
+      // Goods that are out of date are not received. Ones that are already in stock still get their lot, so they can be found.
+      if (req.body?.existingStock !== true && expiryDateIso < todayIsoDate()) {
+        res.status(400).json({ error: 'تاریخ انقضای این کالا گذشته است و به انبار وارد نمی‌شود.' });
+        return;
+      }
 
       try {
         if (req.body?.existingStock === true) {
@@ -1103,6 +1074,7 @@ export function registerExtensionRoutes(app: Express): void {
             Number.isSafeInteger(Number(costPriceRial)) && Number(costPriceRial) >= 0
               ? Number(costPriceRial)
               : prod.cost_price_rial;
+          const sodException = assertUnpurchasedStockValue(db, s, qtyInt * unitCost);
           const batchObj: ProductBatch = {
             id: `bat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             businessId: s.businessId,
@@ -1203,7 +1175,7 @@ export function registerExtensionRoutes(app: Express): void {
             targetType: 'batch',
             targetId: batchObj.id,
             summary: `ورود ${qtyInt} واحد ${prod.name} (لات ${batchObj.lotNumber})`,
-            afterJson: JSON.stringify(batchObj),
+            afterJson: JSON.stringify({ ...batchObj, ...sodAudit(sodException) }),
           });
 
           return batchObj;
@@ -1287,6 +1259,14 @@ export function registerExtensionRoutes(app: Express): void {
         res.status(400).json({ error: 'طرف‌حساب و عنوان قرارداد الزامی است.' });
         return;
       }
+      if (!Number.isInteger(discountBps) || discountBps < 0 || discountBps > 5000) {
+        res.status(400).json({ error: 'تخفیف قرارداد باید عددی از صفر تا ۵۰ درصد باشد.' });
+        return;
+      }
+      if (!Number.isInteger(paymentTermsDays) || paymentTermsDays < 0 || paymentTermsDays > 3650) {
+        res.status(400).json({ error: 'مهلت تسویهٔ قرارداد باید عدد صحیح روز باشد؛ برای فروش نقدی صفر.' });
+        return;
+      }
 
       const contract: InstitutionalContract = {
         id: `ctr_${crypto.randomUUID()}`,
@@ -1294,8 +1274,8 @@ export function registerExtensionRoutes(app: Express): void {
         partyId: party.id,
         partyName: party.name,
         title: String(title).trim(),
-        discountBps: Math.max(0, Math.min(5000, Number(discountBps) || 0)),
-        paymentTermsDays: Math.max(0, Number(paymentTermsDays) || 30),
+        discountBps,
+        paymentTermsDays,
         startDateIso: String(startDateIso || todayIsoDate()),
         endDateIso: String(endDateIso || todayIsoDate()),
         status: 'active',
@@ -1303,26 +1283,29 @@ export function registerExtensionRoutes(app: Express): void {
         createdAt: new Date().toISOString(),
       };
 
-      db.prepare(
-        `INSERT INTO institutional_contracts (id, business_id, party_id, party_name, title, discount_bps, payment_terms_days, start_date_iso, end_date_iso, status, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
-      ).run(
-        contract.id,
-        contract.businessId,
-        contract.partyId,
-        contract.partyName,
-        contract.title,
-        contract.discountBps,
-        contract.paymentTermsDays,
-        contract.startDateIso,
-        contract.endDateIso,
-        contract.notes ?? '',
-        contract.createdAt
-      );
+      runInTransaction(db, () => {
+        db.prepare(
+          `INSERT INTO institutional_contracts (id, business_id, party_id, party_name, title, discount_bps, payment_terms_days, start_date_iso, end_date_iso, status, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        ).run(
+          contract.id,
+          contract.businessId,
+          contract.partyId,
+          contract.partyName,
+          contract.title,
+          contract.discountBps,
+          contract.paymentTermsDays,
+          contract.startDateIso,
+          contract.endDateIso,
+          contract.notes ?? '',
+          contract.createdAt
+        );
 
-      db.prepare(
-        'UPDATE parties SET pricing_tier = ?, contract_discount_bps = ? WHERE id = ? AND business_id = ?'
-      ).run('institutional', contract.discountBps, party.id, s.businessId);
+        // The sale form offers what the file of the customer says, so the days go there beside the discount.
+        db.prepare(
+          'UPDATE parties SET pricing_tier = ?, contract_discount_bps = ?, payment_terms_days = COALESCE(?, payment_terms_days) WHERE id = ? AND business_id = ?'
+        ).run('institutional', contract.discountBps, req.body?.paymentTermsDays ?? null, party.id, s.businessId);
+      });
 
       appendAuditLog({
         businessId: s.businessId,
@@ -1420,6 +1403,24 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
+  // Takes back the last step of a cheque that was pressed by mistake; before any step, its registration
+  app.post(
+    '/api/checks/:id/step-back',
+    requireAuth,
+    requirePermission('finance.check.manage'),
+    serviceMutation('این اصلاح انجام نشد.', (actor, id, body) =>
+      stepBackCheckTx(db, actor, { checkId: id, expectedStatus: body.expectedStatus, reason: body.reason })
+    )
+  );
+
+  // Takes back a manual entry or an expense with a mirror entry
+  for (const [path, failFa, run] of [
+    ['/api/journal/:id/reverse', 'برگرداندن سند انجام نشد.', (actor, id, body) => reverseEntryTx(db, actor, { entryId: id }, body.reason)],
+    ['/api/expenses/:id/reverse', 'برگرداندن هزینه انجام نشد.', (actor, id, body) => reverseEntryTx(db, actor, { expenseId: id }, body.reason)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requirePermission('finance.journal.reverse'), serviceMutation(failFa, run));
+  }
+
   // Cheque payments posted by older versions without a cheque record, and recording their cheque
   app.get('/api/checks/missing', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
     res.json({ missing: findChequePaymentsWithoutCheque(db, req.session!.businessId) });
@@ -1500,133 +1501,95 @@ export function registerExtensionRoutes(app: Express): void {
 
   // 9. Payment Promises Tracking
   type PromiseParty = { id: string; name: string; type: PartyType; assigned_salesperson_id: string | null };
-  /** Answers 403 when the party is outside this person's work. */
-  const refusedParty = (
-    s: NonNullable<AuthenticatedRequest['session']>,
-    party: Pick<PromiseParty, 'type' | 'assigned_salesperson_id'>,
-    res: Response
-  ): boolean => {
-    try {
-      assertCanEditParty(db, s, { type: party.type, assignedSalespersonId: party.assigned_salesperson_id });
-      return false;
-    } catch (err) {
-      if (!(err instanceof HttpServiceError)) throw err;
-      res.status(err.statusCode).json({ error: err.message });
-      return true;
+  const createPromiseTx = (actor: Actor, body: Record<string, unknown>) => {
+    const { partyId, checkId, amountRial, notes = '' } = body;
+    const party = db
+      .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
+      .get(String(partyId), actor.businessId) as PromiseParty | undefined;
+    if (!party) throw new HttpServiceError(400, 'طرف‌حساب انتخاب‌شده یافت نشد.');
+    assertCanEditParty(db, actor, { type: party.type, assignedSalespersonId: party.assigned_salesperson_id });
+    if (checkId && !db.prepare('SELECT 1 FROM checks WHERE id = ? AND business_id = ?').get(String(checkId), actor.businessId)) {
+      throw new HttpServiceError(400, 'چک انتخاب‌شده یافت نشد.');
     }
+    const amt = Number(amountRial);
+    if (!Number.isSafeInteger(amt) || amt <= 0) {
+      throw new HttpServiceError(400, 'مبلغ قول پرداخت باید عدد صحیح مثبت (ریال) باشد.');
+    }
+    const promisedDateIso = optionalComingDay(body.promisedDateIso, 'تاریخ قول پرداخت') ?? todayIsoDate();
+
+    const promise: PaymentPromise = {
+      id: `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      businessId: actor.businessId,
+      partyId: party.id,
+      partyName: party.name,
+      checkId: checkId ? String(checkId) : undefined,
+      promisedDateIso,
+      amountRial: amt,
+      status: 'open',
+      notes: String(notes).trim(),
+      createdAt: new Date().toISOString(),
+    };
+    db.prepare(
+      `INSERT INTO payment_promises (id, business_id, party_id, party_name, check_id, promised_date_iso, amount_rial, status, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
+    ).run(
+      promise.id,
+      promise.businessId,
+      promise.partyId,
+      promise.partyName,
+      promise.checkId ?? null,
+      promise.promisedDateIso,
+      promise.amountRial,
+      promise.notes ?? '',
+      promise.createdAt
+    );
+    appendAuditLog({
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'ثبت قول پرداخت',
+      targetType: 'promise',
+      targetId: promise.id,
+      summary: `قول پرداخت ${party.name} به مبلغ ${formatToman(amt)} تا ${promise.promisedDateIso}`,
+    });
+    return { promise };
   };
-  app.post(
-    '/api/checks/promises',
-    requireAuth,
-    requireRole(['owner', 'accountant', 'salesperson']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { partyId, checkId, promisedDateIso = todayIsoDate(), amountRial, notes = '' } = req.body ?? {};
-      const party = db
-        .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
-        .get(String(partyId), s.businessId) as PromiseParty | undefined;
-      if (!party) {
-        res.status(400).json({ error: 'طرف‌حساب انتخاب‌شده یافت نشد.' });
-        return;
-      }
-      if (refusedParty(s, party, res)) return;
-      if (checkId && !db.prepare('SELECT 1 FROM checks WHERE id = ? AND business_id = ?').get(String(checkId), s.businessId)) {
-        res.status(400).json({ error: 'چک انتخاب‌شده یافت نشد.' });
-        return;
-      }
-      const amt = Number(amountRial);
-      if (!Number.isSafeInteger(amt) || amt <= 0) {
-        res.status(400).json({ error: 'مبلغ قول پرداخت باید عدد صحیح مثبت (ریال) باشد.' });
-        return;
-      }
 
-      const promise: PaymentPromise = {
-        id: `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        partyId: party.id,
-        partyName: party.name,
-        checkId: checkId ? String(checkId) : undefined,
-        promisedDateIso: String(promisedDateIso),
-        amountRial: amt,
-        status: 'open',
-        notes: String(notes).trim(),
-        createdAt: new Date().toISOString(),
-      };
+  const setPromiseStatusTx = (actor: Actor, promiseId: string, status: unknown) => {
+    const nextStatus: PaymentPromise['status'] = status === 'kept' ? 'kept' : status === 'broken' ? 'broken' : 'open';
+    const existing = db
+      .prepare(
+        `SELECT pp.id, pp.party_name, p.type, p.assigned_salesperson_id
+         FROM payment_promises pp LEFT JOIN parties p ON p.id = pp.party_id AND p.business_id = pp.business_id
+         WHERE pp.id = ? AND pp.business_id = ?`
+      )
+      .get(promiseId, actor.businessId) as
+      | (Pick<PromiseParty, 'id' | 'assigned_salesperson_id'> & { party_name: string; type: PartyType | null })
+      | undefined;
+    if (!existing) throw new HttpServiceError(404, 'قول پرداخت یافت نشد.');
+    assertCanEditParty(db, actor, { type: existing.type ?? 'customer', assignedSalespersonId: existing.assigned_salesperson_id });
 
-      db.prepare(
-        `INSERT INTO payment_promises (id, business_id, party_id, party_name, check_id, promised_date_iso, amount_rial, status, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
-      ).run(
-        promise.id,
-        promise.businessId,
-        promise.partyId,
-        promise.partyName,
-        promise.checkId ?? null,
-        promise.promisedDateIso,
-        promise.amountRial,
-        promise.notes ?? '',
-        promise.createdAt
-      );
+    db.prepare('UPDATE payment_promises SET status = ? WHERE id = ? AND business_id = ?').run(nextStatus, existing.id, actor.businessId);
+    appendAuditLog({
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'به‌روزرسانی قول پرداخت',
+      targetType: 'promise',
+      targetId: existing.id,
+      summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به «${statusLabelFa(nextStatus)}»`,
+    });
+    return { ok: true, status: nextStatus };
+  };
 
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت قول پرداخت',
-        targetType: 'promise',
-        targetId: promise.id,
-        summary: `قول پرداخت ${party.name} به مبلغ ${formatToman(amt)} تا ${promise.promisedDateIso}`,
-      });
-
-      res.json({ promise });
-    }
-  );
-
-  app.post(
-    '/api/checks/promises/:id/status',
-    requireAuth,
-    requireRole(['owner', 'accountant', 'salesperson']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { status } = req.body ?? {};
-      const nextStatus: PaymentPromise['status'] =
-        status === 'kept' ? 'kept' : status === 'broken' ? 'broken' : 'open';
-      const existing = db
-        .prepare(
-          `SELECT pp.id, pp.party_name, p.type, p.assigned_salesperson_id
-           FROM payment_promises pp LEFT JOIN parties p ON p.id = pp.party_id AND p.business_id = pp.business_id
-           WHERE pp.id = ? AND pp.business_id = ?`
-        )
-        .get(String(req.params.id), s.businessId) as
-        | (Pick<PromiseParty, 'id' | 'assigned_salesperson_id'> & { party_name: string; type: PartyType | null })
-        | undefined;
-      if (!existing) {
-        res.status(404).json({ error: 'قول پرداخت یافت نشد.' });
-        return;
-      }
-      if (refusedParty(s, { type: existing.type ?? 'customer', assigned_salesperson_id: existing.assigned_salesperson_id }, res)) return;
-
-      db.prepare('UPDATE payment_promises SET status = ? WHERE id = ? AND business_id = ?').run(
-        nextStatus,
-        existing.id,
-        s.businessId
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'به‌روزرسانی قول پرداخت',
-        targetType: 'promise',
-        targetId: existing.id,
-        summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به ${nextStatus}`,
-      });
-
-      res.json({ ok: true, status: nextStatus });
-    }
-  );
+  for (const [path, failFa, run] of [
+    ['/api/checks/promises', 'خطا در ثبت قول پرداخت.', (actor, _id, body) => createPromiseTx(actor, body)],
+    ['/api/checks/promises/:id/status', 'خطا در تغییر وضعیت قول پرداخت.', (actor, id, body) => setPromiseStatusTx(actor, id, body.status)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requireRole(['owner', 'accountant', 'salesperson']), serviceMutation(failFa, run));
+  }
 
   // 10. Mobile Stocktake / Cycle Count
   app.post(
@@ -1635,15 +1598,32 @@ export function registerExtensionRoutes(app: Express): void {
     requireRole(['owner', 'warehouse', 'accountant']),
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
-      const { warehouseId, counts, notes = 'انبارگردانی دوره‌ای' } = req.body ?? {};
+      const { warehouseId, counts, sentAt, notes = 'انبارگردانی دوره‌ای' } = req.body ?? {};
       if (!Array.isArray(counts) || counts.length === 0) {
         res.status(400).json({ error: 'حداقل یک ردیف شمارش ارسال کنید.' });
         return;
       }
 
       try {
-        const { updatedItems } = stocktakeTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { warehouseId, counts, notes: String(notes) });
-        res.json({ ok: true, updatedItems });
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          // A retry is sent later than the first attempt; the rest of it must be the same.
+          requestBody: { warehouseId, counts, notes },
+          execute: () => ({
+            body: {
+              ok: true,
+              ...stocktakeTx(
+                db,
+                { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+                { warehouseId, counts, sentAt, notes: String(notes) }
+              ),
+            },
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         if (err instanceof HttpServiceError) {
           res.status(err.statusCode).json({ error: err.message });
@@ -1653,6 +1633,20 @@ export function registerExtensionRoutes(app: Express): void {
       }
     }
   );
+
+  app.get('/api/parties/merge-preview', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+    const [first, second] = [String(req.query.a ?? ''), String(req.query.b ?? '')];
+    if (!first || !second || first === second) {
+      res.status(400).json({ error: 'دو طرف‌حساب متفاوت برای ادغام انتخاب کنید.' });
+      return;
+    }
+    try {
+      res.json(previewPartyMerge(db, req.session!.businessId, first, second));
+    } catch (err) {
+      if (!(err instanceof HttpServiceError)) throw err;
+      res.status(err.statusCode).json({ error: err.message });
+    }
+  });
 
   // 11. Controlled Duplicate Party Merge (Atomic SQLite Transaction)
   app.post(
@@ -1691,67 +1685,13 @@ export function registerExtensionRoutes(app: Express): void {
   );
 
   // 12. HR & Payroll (Optional Module)
-  app.post(
-    '/api/hr/employees',
-    requireAuth,
-    requirePermission('hr.employee.manage'),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { fullName, roleTitle = 'کارمند', phone = '', baseSalaryRial, advancesRial = 0, hireDateIso = todayIsoDate() } =
-        req.body ?? {};
-      if (!fullName || String(fullName).trim().length < 2) {
-        res.status(400).json({ error: 'نام و نام خانوادگی همکار الزامی است.' });
-        return;
-      }
-      const salary = Number(baseSalaryRial);
-      const advances = Number(advancesRial) || 0;
-      if (!Number.isSafeInteger(salary) || salary < 0 || !Number.isSafeInteger(advances) || advances < 0) {
-        res.status(400).json({ error: 'مبلغ حقوق و مساعده باید عدد صحیح نامنفی (ریال) باشد.' });
-        return;
-      }
-
-      const emp: EmployeeRecord = {
-        id: `emp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        fullName: String(fullName).trim(),
-        roleTitle: String(roleTitle).trim(),
-        phone: String(phone).trim(),
-        baseSalaryRial: salary,
-        advancesRial: advances,
-        hireDateIso: String(hireDateIso),
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO employees (id, business_id, full_name, role_title, phone, base_salary_rial, advances_rial, hire_date_iso, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
-      ).run(
-        emp.id,
-        emp.businessId,
-        emp.fullName,
-        emp.roleTitle,
-        emp.phone,
-        emp.baseSalaryRial,
-        emp.advancesRial,
-        emp.hireDateIso,
-        emp.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت پرونده همکار',
-        targetType: 'employee',
-        targetId: emp.id,
-        summary: `افزودن ${emp.fullName} (${emp.roleTitle})`,
-      });
-
-      res.json({ employee: emp });
-    }
-  );
+  for (const [path, failFa, run] of [
+    ['/api/hr/employees', 'خطا در ثبت همکار.', (actor, _id, body) => createEmployeeTx(db, actor, body)],
+    ['/api/hr/employees/:id', 'خطا در ویرایش پرونده همکار.', (actor, id, body) => updateEmployeeTx(db, actor, id, body)],
+    ['/api/hr/employees/:id/status', 'خطا در تغییر وضعیت همکار.', (actor, id, body) => setEmployeeStatusTx(db, actor, id, body)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requirePermission('hr.employee.manage'), serviceMutation(failFa, run));
+  }
 
   app.post(
     '/api/hr/payslip-preview',
@@ -1806,157 +1746,16 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
-  // 13. Fixed Assets & Loan Obligations
-  app.post(
-    '/api/assets',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const {
-        assetCode,
-        name,
-        category = 'تجهیزات',
-        purchaseDateIso = todayIsoDate(),
-        purchaseCostRial,
-        usefulLifeMonths = 60,
-        salvageValueRial = 0,
-      } = req.body ?? {};
-      if (!name || String(name).trim().length < 2) {
-        res.status(400).json({ error: 'نام دارایی ثابت الزامی است.' });
-        return;
-      }
-      const cost = Number(purchaseCostRial);
-      const life = Number(usefulLifeMonths);
-      const salvage = Number(salvageValueRial) || 0;
-      if (!Number.isSafeInteger(cost) || cost <= 0 || !Number.isSafeInteger(life) || life <= 0 || salvage < 0 || salvage > cost) {
-        res.status(400).json({ error: 'بهای تمام‌شده، عمر مفید (ماه) و ارزش اسقاط معتبر وارد کنید.' });
-        return;
-      }
-
-      const countRow = db
-        .prepare('SELECT COUNT(*) as c FROM fixed_assets WHERE business_id = ?')
-        .get(s.businessId) as { c: number };
-
-      const asset: FixedAssetRecord = {
-        id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        assetCode: String(assetCode || `AST-${101 + countRow.c}`).trim(),
-        name: String(name).trim(),
-        category: String(category).trim(),
-        purchaseDateIso: String(purchaseDateIso),
-        purchaseCostRial: cost,
-        usefulLifeMonths: life,
-        salvageValueRial: salvage,
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO fixed_assets (id, business_id, asset_code, name, category, purchase_date_iso, purchase_cost_rial, useful_life_months, salvage_value_rial, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
-      ).run(
-        asset.id,
-        asset.businessId,
-        asset.assetCode,
-        asset.name,
-        asset.category,
-        asset.purchaseDateIso,
-        asset.purchaseCostRial,
-        asset.usefulLifeMonths,
-        asset.salvageValueRial,
-        asset.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت دارایی ثابت',
-        targetType: 'fixed_asset',
-        targetId: asset.id,
-        summary: `ثبت دارایی «${asset.name}» (${asset.assetCode}) به مبلغ ${formatToman(asset.purchaseCostRial)}`,
-      });
-
-      res.json({ asset });
-    }
-  );
-
-  app.post(
-    '/api/loans',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const {
-        lenderName,
-        principalRial,
-        monthlyInstallmentRial,
-        remainingInstallments,
-        nextDueDateIso = todayIsoDate(),
-        notes = '',
-      } = req.body ?? {};
-      if (!lenderName || String(lenderName).trim().length < 2) {
-        res.status(400).json({ error: 'نام بانک یا وام‌دهنده الزامی است.' });
-        return;
-      }
-      const principal = Number(principalRial);
-      const installment = Number(monthlyInstallmentRial);
-      const rem = Number(remainingInstallments);
-      if (
-        !Number.isSafeInteger(principal) ||
-        principal <= 0 ||
-        !Number.isSafeInteger(installment) ||
-        installment <= 0 ||
-        !Number.isSafeInteger(rem) ||
-        rem <= 0
-      ) {
-        res.status(400).json({ error: 'اصل وام، مبلغ قسط و تعداد اقساط باقی‌مانده باید عدد صحیح مثبت باشند.' });
-        return;
-      }
-
-      const loan: LoanObligation = {
-        id: `lon_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        businessId: s.businessId,
-        lenderName: String(lenderName).trim(),
-        principalRial: principal,
-        monthlyInstallmentRial: installment,
-        remainingInstallments: rem,
-        nextDueDateIso: String(nextDueDateIso),
-        notes: String(notes).trim(),
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO loans_obligations (id, business_id, lender_name, principal_rial, monthly_installment_rial, remaining_installments, next_due_date_iso, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        loan.id,
-        loan.businessId,
-        loan.lenderName,
-        loan.principalRial,
-        loan.monthlyInstallmentRial,
-        loan.remainingInstallments,
-        loan.nextDueDateIso,
-        loan.notes ?? '',
-        loan.createdAt
-      );
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ثبت تسهیلات و قسط',
-        targetType: 'loan',
-        targetId: loan.id,
-        summary: `ثبت تسهیلات «${loan.lenderName}» (${loan.remainingInstallments} قسط ${formatToman(loan.monthlyInstallmentRial)})`,
-      });
-
-      res.json({ loan });
-    }
-  );
+  // 13. Fixed Assets & Loan Obligations: each is saved together with its journal entry
+  for (const [path, failFa, run] of [
+    ['/api/assets', 'خطا در ثبت دارایی ثابت.', (actor, _id, body) => createFixedAssetTx(db, actor, body)],
+    ['/api/assets/:id/opening-entry', 'خطا در ثبت دارایی در دفتر.', (actor, id) => postAssetOpeningTx(db, actor, id)],
+    ['/api/loans', 'خطا در ثبت وام.', (actor, _id, body) => createLoanTx(db, actor, body)],
+    ['/api/loans/:id/opening-entry', 'خطا در ثبت وام در دفتر.', (actor, id, body) => postLoanOpeningTx(db, actor, id, body.balanceRial)],
+    ['/api/loans/:id/payments', 'خطا در ثبت قسط.', (actor, id, body) => payLoanInstalmentTx(db, actor, id, body)],
+  ] as MutationRoute[]) {
+    app.post(path, requireAuth, requireRole(['owner', 'accountant']), serviceMutation(failFa, run));
+  }
 
   // 14. Reads a text aloud on the local speech model
   app.post('/api/ai/tts', requireAuth, aiAgentLimiter, async (req: AuthenticatedRequest, res) => {
@@ -1985,6 +1784,16 @@ export function registerExtensionRoutes(app: Express): void {
     bucketPrefix: 'share_public',
   });
 
+  type ShareRow = { id: string; token: string; label: string; expires_at: string; revoked: number; created_at: string };
+  const shareOf = (r: ShareRow) => ({
+    id: r.id,
+    token: r.token,
+    label: r.label,
+    expiresAt: r.expires_at,
+    revoked: r.revoked === 1,
+    createdAt: r.created_at,
+  });
+
   app.get(
     '/api/accountant/shares',
     requireAuth,
@@ -1995,26 +1804,35 @@ export function registerExtensionRoutes(app: Express): void {
         .prepare(
           'SELECT id, token, label, expires_at, revoked, created_at FROM accountant_shares WHERE business_id = ? ORDER BY created_at DESC'
         )
-        .all(s.businessId) as Array<{
-        id: string;
-        token: string;
-        label: string;
-        expires_at: string;
-        revoked: number;
-        created_at: string;
-      }>;
-      res.json({
-        shares: rows.map((r) => ({
-          id: r.id,
-          token: r.token,
-          label: r.label,
-          expiresAt: r.expires_at,
-          revoked: r.revoked === 1,
-          createdAt: r.created_at,
-        })),
-      });
+        .all(s.businessId) as unknown as ShareRow[];
+      res.json({ shares: rows.map(shareOf) });
     }
   );
+
+  const createShareTx = (s: Actor, input: Record<string, unknown>): { shareId: string } => {
+    const { label = 'لینک گزارش برای حسابدار رسمی', expiresInDays = 30 } = input;
+    const days = Math.max(1, Math.min(90, Number(expiresInDays) || 30));
+    const expiresAt = addDaysIso(todayIsoDate(), days);
+    const id = `shr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    db.prepare(
+      `INSERT INTO accountant_shares (id, token, business_id, label, expires_at, revoked, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
+    ).run(
+      id, crypto.randomBytes(24).toString('hex'), s.businessId, String(label).trim().slice(0, 80) || 'گزارش حسابدار',
+      expiresAt, s.userId, new Date().toISOString()
+    );
+    appendAuditLog({
+      businessId: s.businessId,
+      userId: s.userId,
+      userName: s.name,
+      userRole: s.role,
+      action: 'ایجاد لینک اشتراک حسابدار',
+      targetType: 'accountant_share',
+      targetId: id,
+      summary: `ایجاد لینک فقط‌خواندنی برای حسابدار (${String(label).trim()}) تا ${expiresAt}`,
+    });
+    return { shareId: id };
+  };
 
   app.post(
     '/api/accountant/shares',
@@ -2022,39 +1840,24 @@ export function registerExtensionRoutes(app: Express): void {
     requireRole(['owner', 'accountant']),
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
-      const { label = 'لینک گزارش برای حسابدار رسمی', expiresInDays = 30 } = req.body ?? {};
-      const days = Math.max(1, Math.min(90, Number(expiresInDays) || 30));
-      const expiresAt = addDaysIso(todayIsoDate(), days);
-      const id = `shr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      const token = crypto.randomBytes(24).toString('hex');
-      const createdAt = new Date().toISOString();
-
-      db.prepare(
-        `INSERT INTO accountant_shares (id, token, business_id, label, expires_at, revoked, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
-      ).run(id, token, s.businessId, String(label).trim().slice(0, 80) || 'گزارش حسابدار', expiresAt, s.userId, createdAt);
-
-      appendAuditLog({
+      // The kept answer names the link only by its id, so its secret stays in one table.
+      const result = executeIdempotentMutation<{ shareId: string } | { error: string }>(db, {
         businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ایجاد لینک اشتراک حسابدار',
-        targetType: 'accountant_share',
-        targetId: id,
-        summary: `ایجاد لینک فقط‌خواندنی برای حسابدار (${String(label).trim()}) تا ${expiresAt}`,
+        idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: createShareTx({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, req.body ?? {}),
+        }),
       });
-
-      res.json({
-        share: {
-          id,
-          token,
-          label: String(label).trim(),
-          expiresAt,
-          revoked: false,
-          createdAt,
-        },
-      });
+      if (!('shareId' in result.body)) {
+        res.status(result.statusCode).json(result.body);
+        return;
+      }
+      const row = db
+        .prepare('SELECT id, token, label, expires_at, revoked, created_at FROM accountant_shares WHERE id = ? AND business_id = ?')
+        .get(result.body.shareId, s.businessId) as ShareRow;
+      res.json({ share: shareOf(row) });
     }
   );
 

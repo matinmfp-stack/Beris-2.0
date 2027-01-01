@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { downloadBackup, downloadFile, restoredNotice } from './lib/backup.ts';
 import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
+import { NoWarehouseNotice } from './components/NoWarehouseNotice.tsx';
 import { useSimpleSection } from './components/simple/useSimpleSection.ts';
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -46,9 +47,9 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { buildLedgerAggregate, computeLiquiditySummary, computePartyBalance } from './engine/accounting.ts';
+import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
+import { waitsForMe } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
-import { isLowStock } from './engine/inventory.ts';
 import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
 import {
@@ -62,9 +63,12 @@ import {
   type RoleId,
   type UserPolicy,
 } from './engine/policies.ts';
+import { invoicePreparePermissions, type GranularPermission } from './engine/authorization.ts';
 import type {
   EnabledModule,
+  InvoiceType,
   Party,
+  PartyMergePreview,
   Product,
   SourceTrace,
   UserAccount,
@@ -93,12 +97,16 @@ import type { SimpleRun, SimpleTabId } from './components/simple/simpleHubModel.
 import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
 import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
+import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
 import { TodayPulseView } from './components/TodayPulseView.tsx';
+import { QuestionDialog } from './components/os/QuestionDialog.tsx';
+import { postWithCreditQuestion, SaleCreditContext, type SaleCreditSource } from './components/os/SaleCreditLine.tsx';
+import { saleCredit } from './engine/saleCredit.ts';
 import { loadDarkMode, saveDarkMode } from './lib/darkMode.ts';
-import { menuOffersItem } from './navigation/navigationRegistry.ts';
+import { businessPagesFor, menuOffersItem } from './navigation/navigationRegistry.ts';
 import type {
   ImportBatchHistoryItem,
   ImportCommitResult,
@@ -107,86 +115,89 @@ import type {
 import { roleLabelFa } from './engine/auditText';
 import { SetupWizard } from './components/setup/SetupWizard.tsx';
 
-const AccountantView = lazy(() =>
+const AccountantView = lazyScreen(() =>
   import('./components/AccountantView.tsx').then((m) => ({ default: m.AccountantView }))
 );
-const ApprovalInboxView = lazy(() =>
+const ApprovalInboxView = lazyScreen(() =>
   import('./components/ApprovalInboxView.tsx').then((m) => ({ default: m.ApprovalInboxView }))
 );
-const AnalyticsCenterView = lazy(() =>
+const AnalyticsCenterView = lazyScreen(() =>
   import('./components/AnalyticsCenterView.tsx').then((m) => ({ default: m.AnalyticsCenterView }))
 );
-const AssistantWorkspaceView = lazy(() =>
+const AssistantWorkspaceView = lazyScreen(() =>
   import('./components/AssistantWorkspaceView.tsx').then((m) => ({ default: m.AssistantWorkspaceView }))
 );
-const ChecksView = lazy(() =>
+const ChecksView = lazyScreen(() =>
   import('./components/ChecksView.tsx').then((m) => ({ default: m.ChecksView }))
 );
-const CommandModulesBrowser = lazy(() =>
+const CommandModulesBrowser = lazyScreen(() =>
   import('./components/CommandModulesBrowser.tsx').then((m) => ({ default: m.CommandModulesBrowser }))
 );
-const EnterpriseOpsView = lazy(() =>
+const EnterpriseOpsView = lazyScreen(() =>
   import('./components/enterprise/EnterpriseOpsView.tsx').then((m) => ({ default: m.EnterpriseOpsView }))
 );
-const AiInlineConversationPanel = lazy(() =>
+const AiInlineConversationPanel = lazyScreen(() =>
   import('./components/os/AiInlineConversationPanel.tsx').then((m) => ({ default: m.AiInlineConversationPanel }))
 );
-const MyDeskView = lazy(() =>
+const MyDeskView = lazyScreen(() =>
   import('./components/MyDeskView.tsx').then((m) => ({ default: m.MyDeskView }))
 );
-const OperationsStockAndMatchPanel = lazy(() =>
+const OperationsStockAndMatchPanel = lazyScreen(() =>
   import('./components/OperationsStockAndMatchPanel.tsx').then((m) => ({ default: m.OperationsStockAndMatchPanel }))
 );
-const GovernanceIntelligencePanel = lazy(() =>
+const GovernanceIntelligencePanel = lazyScreen(() =>
   import('./components/GovernanceIntelligencePanel.tsx').then((m) => ({ default: m.GovernanceIntelligencePanel }))
 );
-const HrAndAssetsView = lazy(() =>
+const HrAndAssetsView = lazyScreen(() =>
   import('./components/HrAndAssetsView.tsx').then((m) => ({ default: m.HrAndAssetsView }))
 );
-const ImportWizardModal = lazy(() =>
-  import('./components/ImportWizardModal.tsx').then((m) => ({ default: m.ImportWizardModal }))
+const ImportWizardModal = lazyScreen(() =>
+  import('./components/ImportWizardModal.tsx').then((m) => ({ default: m.ImportWizardModal })), { dialog: true }
 );
-const HistoricalDocumentIntakeModal = lazy(() =>
-  import('./components/HistoricalDocumentIntakeModal.tsx').then((m) => ({ default: m.HistoricalDocumentIntakeModal }))
+const HistoricalDocumentIntakeModal = lazyScreen(() =>
+  import('./components/HistoricalDocumentIntakeModal.tsx').then((m) => ({ default: m.HistoricalDocumentIntakeModal })), { dialog: true }
 );
-const WorkbookIntelligenceModal = lazy(() =>
-  import('./components/WorkbookIntelligenceModal.tsx').then((m) => ({ default: m.WorkbookIntelligenceModal }))
+const WorkbookIntelligenceModal = lazyScreen(() =>
+  import('./components/WorkbookIntelligenceModal.tsx').then((m) => ({ default: m.WorkbookIntelligenceModal })), { dialog: true }
 );
-const InvoicesListView = lazy(() =>
+const InvoicesListView = lazyScreen(() =>
   import('./components/InvoicesAndInventoryView.tsx').then((m) => ({ default: m.InvoicesListView }))
 );
-const PartiesView = lazy(() =>
+const PartiesView = lazyScreen(() =>
   import('./components/PartiesView.tsx').then((m) => ({ default: m.PartiesView }))
 );
-const PhotoReviewView = lazy(() =>
+const RecordedSettlements = lazyScreen(() =>
+  import('./components/SettlementList.tsx').then((m) => ({ default: m.RecordedSettlements }))
+);
+const PhotoReviewView = lazyScreen(() =>
   import('./components/PhotoReviewView.tsx').then((m) => ({ default: m.PhotoReviewView }))
 );
-const PolicyManagerView = lazy(() =>
+const PolicyManagerView = lazyScreen(() =>
   import('./components/PolicyManagerView.tsx').then((m) => ({ default: m.PolicyManagerView }))
 );
-const PartyFormModal = lazy(() =>
-  import('./components/PartyFormModal.tsx').then((m) => ({ default: m.PartyFormModal }))
+const PartyFormModal = lazyScreen(() =>
+  import('./components/PartyFormModal.tsx').then((m) => ({ default: m.PartyFormModal })), { dialog: true }
 );
-const ProductFormModal = lazy(() =>
-  import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal }))
+const ProductFormModal = lazyScreen(() =>
+  import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal })), { dialog: true }
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyScreen(() =>
   import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
 );
-const SharedAccountantView = lazy(() =>
+const SharedAccountantView = lazyScreen(() =>
   import('./components/SharedAccountantView.tsx').then((m) => ({ default: m.SharedAccountantView }))
 );
-const WarehouseAndMedicalView = lazy(() =>
+const WarehouseAndMedicalView = lazyScreen(() =>
   import('./components/WarehouseAndMedicalView.tsx').then((m) => ({ default: m.WarehouseAndMedicalView }))
 );
-const WorkPodBoardView = lazy(() =>
+const WorkPodBoardView = lazyScreen(() =>
   import('./components/WorkPodBoardView.tsx').then((m) => ({ default: m.WorkPodBoardView }))
 );
-const WorkCenterView = lazy(() =>
+const WorkCenterView = lazyScreen(() =>
   import('./components/workcenter/WorkCenterView.tsx').then((m) => ({ default: m.WorkCenterView }))
 );
-const DailyClosingSheet = lazy(() =>
-  import('./components/experience/DailyClosingSheet.tsx').then((m) => ({ default: m.DailyClosingSheet }))
+const DailyClosingSheet = lazyScreen(() =>
+  import('./components/experience/DailyClosingSheet.tsx').then((m) => ({ default: m.DailyClosingSheet })), { dialog: true }
 );
 
 function ViewFallbackSkeleton() {
@@ -263,6 +274,7 @@ import { HttpJsonError, safeReadJson } from './lib/http.ts';
 import { watchWorkspace } from './lib/liveWorkspace.ts';
 import {
   createIdempotencyKey,
+  fetchApiJson,
   flushOfflineMutationQueue,
   mutateApiJson,
 } from './lib/apiClient.ts';
@@ -285,6 +297,8 @@ import {
   describeVoiceUnavailable,
 } from './lib/voiceInput.ts';
 import { createVoiceMeter, type VoiceMeter } from './lib/voiceLevel.ts';
+import { reorderDraftsMessage, type ReorderDraftsAnswer } from './lib/reorderDrafts.ts';
+import { loadWorkspace } from './lib/workspaceDelta.ts';
 import type {
   AnalyticsSubTab,
   BusinessSubTab,
@@ -359,6 +373,20 @@ export default function App() {
     setDarkMode(!darkMode);
   };
   const [activeRoleView, setActiveRoleView] = useState<RoleId | null>(null);
+  const [creditQuestion, setCreditQuestion] = useState<{ messageFa: string; answer: (yes: boolean) => void } | null>(null);
+  const askOverCredit = useCallback(
+    (messageFa: string) =>
+      new Promise<boolean>((resolve) => {
+        setCreditQuestion({
+          messageFa,
+          answer: (yes) => {
+            setCreditQuestion(null);
+            resolve(yes);
+          },
+        });
+      }),
+    []
+  );
   const [fatigueConfirm, setFatigueConfirm] = useState<{
     messageFa: string;
     onProceed: () => Promise<void>;
@@ -443,8 +471,8 @@ export default function App() {
   const [recentRiskyApprovals, setRecentRiskyApprovals] = useState<number[]>([]);
 
   const activeLang = workspace?.business.settings.language ?? 'fa';
-  const activeCurrency = workspace?.business.settings.currencyDisplay ?? 'toman';
-  const i18n = useMemo(() => buildI18nValue(activeLang, activeCurrency), [activeLang, activeCurrency]);
+  // Always toman: the forms ask in toman and most pages write toman, so a page in rial beside them is read ten times wrong.
+  const i18n = useMemo(() => buildI18nValue(activeLang, 'toman'), [activeLang]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -529,7 +557,9 @@ export default function App() {
     token: string | null;
     inFlight: Promise<WorkspaceSnapshot> | null;
     queued: { token: string; promise: Promise<WorkspaceSnapshot> } | null;
-  }>({ seq: 0, token: null, inFlight: null, queued: null });
+    /** The last load as the server sent it: later loads bring only what changed since. */
+    held: { token: string; snapshot: WorkspaceSnapshot } | null;
+  }>({ seq: 0, token: null, inFlight: null, queued: null, held: null });
 
   // Cache writes run off the critical path (idle time); last write wins.
   const pendingCacheWriteRef = useRef<{ scope: OfflineScope; snapshot: WorkspaceSnapshot } | null>(null);
@@ -599,12 +629,11 @@ export default function App() {
         // sequence number, so they can neither apply nor supersede live requests.
         const requestId = sessionRef.current?.token === authToken ? ++sync.seq : -1;
         const request = (async () => {
-          const res = await fetch('/api/workspace', {
-            headers: { Authorization: `Bearer ${authToken}` },
-          });
-          const snap = await safeReadJson<WorkspaceSnapshot>(res, 'خطا در بارگذاری اطلاعات کسب‌وکار');
+          const held = sync.held?.token === authToken ? sync.held.snapshot : null;
+          const snap = await loadWorkspace<WorkspaceSnapshot>(authToken, held);
           // Apply only the latest response for the live session token.
           if (requestId === sync.seq && sessionRef.current?.token === authToken) {
+            sync.held = { token: authToken, snapshot: snap };
             setWorkspace(snap);
             const user = sessionRef.current.user;
             scheduleWorkspaceCacheWrite({ businessId: snap.business.id, userId: user.id }, snap);
@@ -1047,18 +1076,38 @@ export default function App() {
     showToast(`غرفه «${payload.nameFa}» ایجاد شد ✓`);
   };
 
-  const handleConfirmDraft = async (invoiceId: string) => {
+  /** `false` when it was not posted, so the screen that asked stays open. */
+  const handleConfirmDraft = async (invoiceId: string): Promise<void | false> => {
     const targetInv = workspace?.invoices.find((i) => i.id === invoiceId);
     const isHighRisk = Boolean(targetInv && isHighValueDocument(targetInv.grandTotalRial));
-    await runWithFatigueGuard(isHighRisk, async () => {
-      try {
-        const res = await apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', {}, 'تأیید پیش‌نویس فاکتور');
-        setDetailItem(null);
-        showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
-      } catch (err) {
-        showFailure(err, 'خطا در تأیید');
-      }
+    return new Promise<void | false>((resolve) => {
+      const confirm = async () => {
+        try {
+          const res = await postWithCreditQuestion(
+            (extra) => apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', extra, 'تأیید پیش‌نویس فاکتور'),
+            askOverCredit
+          );
+          if (res === false) return resolve(false);
+          setDetailItem(null);
+          showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
+          resolve();
+        } catch (err) {
+          showFailure(err, 'خطا در تأیید');
+          resolve(false);
+        }
+      };
+      void runWithFatigueGuard(isHighRisk, confirm, () => resolve(false));
     });
+  };
+
+  const handleSendAgain = async (invoiceId: string) => {
+    try {
+      const res = await apiMutate(`/api/work-center/approvals/${invoiceId}/send-again`, 'POST', {}, 'فرستادن دوباره برای تأیید');
+      setDetailItem(null);
+      showToast(String(res?.statusMessage ?? '') || i18n.t('دوباره برای تأیید فرستاده شد.', 'Sent for approval again.'), { tone: 'success' });
+    } catch (err) {
+      showFailure(err, 'خطا در فرستادن دوباره');
+    }
   };
 
   const handleConvertToInvoice = async (invoiceId: string) => {
@@ -1079,14 +1128,21 @@ export default function App() {
     }
   };
 
-  const handleReverseInvoice = async (invoiceId: string) => {
+  const handleReverseInvoice = async (invoiceId: string, reason: string) => {
     try {
-      await apiMutate(`/api/invoices/${invoiceId}/reverse`, 'POST', { reason: 'برگردان کاربر' }, 'برگردان سند');
+      await apiMutate(`/api/invoices/${invoiceId}/reverse`, 'POST', { reason }, 'برگردان سند');
       setDetailItem(null);
       showToast(i18n.t('سند معکوس در دفتر روزنامه ثبت و فاکتور برگردان شد.', 'Invoice reversed with compensating journal entry.'), { tone: 'success' });
     } catch (err) {
       showFailure(err, 'خطا در برگردان');
     }
+  };
+
+  /** The island offers to take back what was just posted: that opens the document with the question, it does not do it. */
+  const askReverseInvoice = (invoiceId: string) => {
+    const invoice = workspace?.invoices.find((i) => i.id === invoiceId);
+    if (invoice) setDetailItem({ kind: 'invoice', invoice, askReverse: true });
+    else showRefusal(i18n.t('این سند هنوز در فهرست نیامده است؛ آن را از فهرست فاکتورها باز کنید.', 'This document is not listed yet; open it from the invoice list.'));
   };
 
   const applyCommandPayload = async (
@@ -1133,13 +1189,8 @@ export default function App() {
     } else if (parsed.action === 'query_customer' && parsed.partyId) {
       const party = workspace.parties.find((p) => p.id === parsed.partyId);
       const target = party
-        ? computePartyBalance(
-            party,
-            workspace.invoices,
-            workspace.checks,
-            workspace.journalEntries,
-            todayIsoDate(),
-            ledgerAggregate ?? undefined
+        ? knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
+            (b) => b.partyId === party.id
           )
         : undefined;
       setQueryMsg(
@@ -1319,7 +1370,7 @@ export default function App() {
   };
 
   const handleSaveDraftFromAgent = async (draft: AgentDraftPreview, confirmNow: boolean) => {
-    const res = await apiMutate(
+    const res = await postWithCreditQuestion((extra) => apiMutate(
       '/api/invoices',
       'POST',
       {
@@ -1332,11 +1383,13 @@ export default function App() {
         notes: draft.notes,
         // Quotes, proformas and orders always remain drafts; final confirmation is invoice-only.
         confirmNow: draft.docKind === 'invoice' ? confirmNow : false,
+        ...extra,
       },
       'ثبت سند از دستیار هوشمند',
       undefined,
       draft.draftId ? `assistant-draft:${draft.draftId}` : undefined
-    );
+    ), askOverCredit);
+    if (res === false) return;
     if (res?.replayed === true) {
       showToast(
         i18n.t(
@@ -1479,6 +1532,7 @@ export default function App() {
   const prefersReducedMotion = useReducedMotion();
   const wsJournalEntries = workspace?.journalEntries;
   const wsInvoices = workspace?.invoices;
+  const wsHeldDrafts = workspace?.heldDrafts;
   const wsChecks = workspace?.checks;
   const wsReviewQueue = workspace?.reviewQueue;
   const scannedId = capsuleEvent?.id.startsWith(SCANNED) ? capsuleEvent.id.slice(SCANNED.length) : null;
@@ -1488,6 +1542,23 @@ export default function App() {
   const ledgerAggregate = useMemo(
     () => (wsJournalEntries ? buildLedgerAggregate(wsJournalEntries) : null),
     [wsJournalEntries]
+  );
+
+  const saleCreditSource = useMemo<SaleCreditSource | null>(
+    () =>
+      workspace && {
+        ask: askOverCredit,
+        creditOf: (sale) => {
+          const invoice = 'invoiceId' in sale ? workspace.invoices.find((i) => i.id === sale.invoiceId) : sale;
+          const party = invoice && workspace.parties.find((p) => p.id === invoice.partyId);
+          if (!invoice || !party) return null;
+          const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
+            (b) => b.partyId === party.id
+          );
+          return saleCredit(invoice, party, balance ? balance.netReceivableRial : null);
+        },
+      },
+    [workspace, ledgerAggregate, askOverCredit]
   );
 
   const currentLiquidRial = useMemo(
@@ -1509,7 +1580,7 @@ export default function App() {
       else if (c.status === 'bounced') bouncedChecks++;
     }
     let draftInvoices = 0;
-    for (const i of wsInvoices ?? []) if (i.status === 'draft') draftInvoices++;
+    for (const i of wsInvoices ?? []) if (waitsForMe(i, wsHeldDrafts)) draftInvoices++;
     let openApprovalHandoffs = 0;
     for (const pod of wsWorkPods ?? []) {
       for (const item of pod.items) {
@@ -1524,7 +1595,7 @@ export default function App() {
       }
     }
     return { pendingReviews, dueSoonChecks, bouncedChecks, draftInvoices, openApprovalHandoffs };
-  }, [wsReviewQueue, wsChecks, wsInvoices, wsWorkPods]);
+  }, [wsReviewQueue, wsChecks, wsInvoices, wsHeldDrafts, wsWorkPods]);
 
   const unreadNotificationCount = useMemo(
     () => workNotifications.filter((notification) => !notification.isRead).length,
@@ -1554,6 +1625,13 @@ export default function App() {
         : null,
     [orgId, orgName, orgTradeSegment, orgDemoUnlocked]
   );
+  // Once the first page is up, the others are fetched quietly: a page opened later works without the internet (DSN-06).
+  // Only in the built app: in development every page would be compiled at once.
+  useEffect(() => {
+    if (!orgId || !import.meta.env.PROD || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const timer = window.setTimeout(() => void loadScreensAhead(), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [orgId]);
   const enabledModules = workspace?.business.settings.enabledModules ?? EMPTY_ENABLED_MODULES;
   const tradeWithoutGoods = workspace?.business.settings.trade?.withoutGoods === true;
   // What the menus are filtered by: the modules, plus a mark when the business keeps no goods.
@@ -1718,6 +1796,12 @@ export default function App() {
   );
   // Same team-shape lens as the menu: one person has nobody to hand work to. Display only.
   const isSolo = resolveTeamShape(workspace.users.length) === 'solo';
+  const businessPages = businessPagesFor(effectiveRoleId, workspace.authContext, shellFeatures);
+  // The server decides; this keeps people from filling in a form that it will refuse.
+  const holdsAny = (permissions: readonly GranularPermission[]) =>
+    !workspace.authContext || permissions.some((p) => workspace.authContext!.permissions.includes(p));
+  const formFor = (type: InvoiceType) => (holdsAny(invoicePreparePermissions(type)) ? () => setQuickModal(type) : undefined);
+  const mayRecordExpense = holdsAny(['finance.expense.manage']);
   const hrOrAssetsEnabled =
     enabledModules.includes('hr_payroll') ||
     enabledModules.includes('fixed_assets') ||
@@ -1779,7 +1863,8 @@ export default function App() {
             : 'inbox';
       navigateTo('business', target === 'ocr' ? 'review' : target);
     } else if (pillar === 'business_space') {
-      const target = subTarget ?? (section === 'finance' ? financeSubTab : workflowTab);
+      const here = section === 'finance' ? financeSubTab : section === 'business' ? workflowTab : undefined;
+      const target = subTarget ?? businessPages.offered.find((page) => page === here) ?? businessPages.start;
       if (
         target === 'checks' ||
         target === 'receivables' ||
@@ -1944,10 +2029,27 @@ export default function App() {
     showToast(toastMessage);
   };
 
+  /** No message service is connected, so the words are kept and copied, and the person sends them. */
+  const saveReminder = async (
+    partyId: string,
+    channel: 'sms' | 'bale' | 'eitaa',
+    tone: 'ملایم' | 'رسمی' | 'قاطع',
+    body: string
+  ) => {
+    await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت متن یادآوری');
+    const copied = await (navigator.clipboard?.writeText(body).then(() => true, () => false) ?? false);
+    showToast(
+      copied
+        ? i18n.t('متن یادآوری ثبت و کپی شد؛ حالا خودتان آن را بفرستید', 'Reminder saved and copied; now send it yourself')
+        : i18n.t('متن یادآوری در پرونده ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
+    );
+  };
+
   // Shared by Business > Parties and Finance > Receivables (identical props).
-  const renderPartiesView = (reminderToast: string) => (
+  const renderPartiesView = () => (
     <PartiesView
       parties={workspace.parties}
+      partyBalances={workspace.partyBalances}
       invoices={workspace.invoices}
       checks={workspace.checks}
       journalEntries={workspace.journalEntries}
@@ -1970,10 +2072,8 @@ export default function App() {
         setInitialModalPartyId(pid);
         setQuickModal('settlement');
       }}
-      onSendMessage={async (partyId, channel, tone, body) => {
-        await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ارسال یادآوری');
-        showToast(reminderToast);
-      }}
+      onSendMessage={saveReminder}
+      onPreviewMerge={(a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token })}
       onMergeDuplicate={async (primaryId, duplicateId) => {
         await apiMutate('/api/parties/merge', 'POST', { primaryPartyId: primaryId, duplicatePartyId: duplicateId }, 'ادغام طرف‌حساب تکراری');
         showToast(i18n.t('پرونده‌های تکراری ادغام شدند ✓', 'Duplicate party merged ✓'));
@@ -1995,6 +2095,7 @@ export default function App() {
 
   return (
     <I18nContext.Provider value={i18n}>
+      <SaleCreditContext.Provider value={saleCreditSource}>
       <MotionConfig reducedMotion="user">
         <WorkspaceProvider
           activeUser={activeUserValue!}
@@ -2174,7 +2275,7 @@ export default function App() {
           }}
           onDismissCapsuleEvent={() => setCapsuleEvent(null)}
           inlineConversationOpen={inlineAiOpen}
-          onUndoInvoice={grantedPermissions.has('finance.journal.reverse') ? (invoiceId) => void handleReverseInvoice(invoiceId) : undefined}
+          onUndoInvoice={grantedPermissions.has('finance.journal.reverse') ? askReverseInvoice : undefined}
           isLtr={isLtr}
         >
           {/* Shared Hidden Camera File Input for instant OCR capture from any screen */}
@@ -2218,6 +2319,7 @@ export default function App() {
             }}
           />
 
+          <NoWarehouseNotice workspace={workspace} />
           <SimpleExperience tab={simpleTab} hubOpen={simpleHubOpen} onRun={handleSimpleRun}>
           <Suspense fallback={<ViewFallbackSkeleton />}>
             <AnimatePresence mode="wait">
@@ -2232,6 +2334,7 @@ export default function App() {
                 }
                 transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: 'easeOut' }}
               >
+                <ScreenBoundary>
                 {/* 1. HUB: HOME (Today Pulse) */}
                 {activePillar === 'home' && (
                   <TodayPulseView
@@ -2262,7 +2365,6 @@ export default function App() {
                     onOpenAdvisor={() => navigateTo('assistant')}
                     onConfirmDraft={handleConfirmDraft}
                     onDiscardDraft={handleDiscardDraft}
-                    onReverseInvoice={handleReverseInvoice}
                     onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                     onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                     onCreatePodHandoff={async (podId, payload) => {
@@ -2341,7 +2443,7 @@ export default function App() {
                         onRefreshWorkspace={async () => {
                           if (token) await fetchWorkspace(token);
                         }}
-                        onToast={(msg) => showToast(msg)}
+                        onToast={(msg) => showToast(msg, { tone: 'success' })}
                       />
                     )}
 
@@ -2482,19 +2584,18 @@ export default function App() {
                         }}
                         onResolveItem={async (id, decision, edited) => {
                           const runResolve = async () => {
-                            await apiMutate(
+                            const res = await apiMutate(
                               `/api/review-queue/${id}/resolve`,
                               'POST',
                               { decision, ...edited },
-                              'تأیید فاکتور تصویر'
+                              'پیش‌نویس از تصویر'
                             );
-                            const resolvedItem = workspace.reviewQueue.find((item) => item.id === id);
+                            const number = (res?.invoice as { number?: string } | undefined)?.number ?? '';
                             showToast(
                               decision === 'approve'
-                                ? resolvedItem?.invoiceType === 'purchase'
-                                  ? i18n.t('پیش‌نویس فاکتور خرید ساخته شد؛ موجودی تغییر نکرد.', 'Purchase invoice draft created; stock was not changed.')
-                                  : i18n.t('فاکتور از روی عکس ثبت قطعی شد ✓', 'Scanned invoice posted ✓')
-                                : i18n.t('آیتم رد شد.', 'Item rejected.')
+                                ? i18n.t(`پیش‌نویس ${number} ساخته شد و منتظر تأیید است.`, `Draft ${number} was made and waits for approval.`)
+                                : i18n.t('این تصویر کنار گذاشته شد.', 'The picture was set aside.'),
+                              { tone: 'success' }
                             );
                           };
                           if (decision === 'approve') {
@@ -2522,10 +2623,8 @@ export default function App() {
                           { id: 'checks', label: i18n.t('چک‌ها', 'Checks'), icon: CreditCard, targetSection: 'finance' as const },
                           { id: 'receivables', label: i18n.t('دریافتنی و تسویه', 'Receivables'), icon: Users, targetSection: 'finance' as const },
                           { id: 'accountant', label: i18n.t('دفتر کل', 'Ledger'), icon: BookOpen, targetSection: 'finance' as const },
-                          ...(hrOrAssetsEnabled
-                            ? [{ id: 'hr_assets', label: i18n.t('پرسنل و دارایی‌ها', 'HR & Assets'), icon: Building2, targetSection: 'finance' as const }]
-                            : []),
-                        ].map((tab) => {
+                          { id: 'hr_assets', label: i18n.t('پرسنل و دارایی‌ها', 'HR & Assets'), icon: Building2, targetSection: 'finance' as const },
+                        ].filter((tab) => businessPages.offered.some((page) => page === tab.id)).map((tab) => {
                           const Icon = tab.icon;
                           const active =
                             tab.targetSection === 'business'
@@ -2576,12 +2675,16 @@ export default function App() {
                           mode={workflowTab}
                           workspace={workspace}
                           searchQuery={deferredSearchQuery}
-                          onCreateInvoice={() => setQuickModal(workflowTab === 'sales' ? 'sale' : 'purchase')}
-                          onCreateReturn={() => setQuickModal(workflowTab === 'sales' ? 'sale_return' : 'purchase_return')}
-                          onCreateExpense={() => setQuickModal('expense')}
+                          onCreateInvoice={formFor(workflowTab === 'sales' ? 'sale' : 'purchase')}
+                          onCreateReturn={formFor(workflowTab === 'sales' ? 'sale_return' : 'purchase_return')}
+                          onCreateExpense={mayRecordExpense ? () => setQuickModal('expense') : undefined}
                           onConfirmDraft={handleConfirmDraft}
+                          onSendAgain={handleSendAgain}
                           onConvertToInvoice={handleConvertToInvoice}
-                          onReverseInvoice={handleReverseInvoice}
+                          onReverseExpense={async (id, reason) => {
+                            await apiMutate(`/api/expenses/${id}/reverse`, 'POST', { reason }, 'برگرداندن هزینه');
+                            showToast(i18n.t('هزینه برگردانده شد ✓', 'Expense reversed ✓'));
+                          }}
                           onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                           onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                         />
@@ -2671,36 +2774,9 @@ export default function App() {
                           showToast(i18n.t('موجودی انبار به‌روز شد ✓', 'Stock updated ✓'));
                         }}
                         onGenerateLowStockDraft={async () => {
-                          const lowItems = workspace.products.filter(isLowStock);
-                          const supplier =
-                            workspace.parties.find((p) => p.type === 'supplier') ?? workspace.parties[0];
-                          if (!supplier || lowItems.length === 0) {
-                            showRefusal('تأمین‌کننده یا کالای کم‌موجودی یافت نشد.');
-                            return;
-                          }
-                          await apiMutate(
-                            '/api/invoices',
-                            'POST',
-                            {
-                              type: 'purchase',
-                              docKind: 'order',
-                              partyId: supplier.id,
-                              issueDateIso: todayIsoDate(),
-                              dueDateIso: todayIsoDate(),
-                              lines: lowItems.map((p) => ({
-                                productId: p.id,
-                                description: p.name,
-                                qty: Math.max(1, (p.reorderPoint ?? p.minStockThreshold) * 2 - p.stockQty),
-                                unit: p.unit,
-                                unitPriceRial: p.costPriceRial,
-                              })),
-                              notes: 'سفارش خرید خودکار بر اساس نقطه سفارش انبار',
-                              confirmNow: false,
-                            },
-                            'ساخت پیش‌نویس سفارش خرید'
-                          );
-                          navigateTo('business', 'purchases');
-                          showToast(i18n.t('سفارش خرید آماده و منتظر تأیید شماست ✓', 'Purchase order draft created ✓'));
+                          const result = (await apiMutate('/api/enterprise/procurement/reorder-drafts', 'POST', {}, 'ساخت پیش‌نویس سفارش خرید')) as unknown as ReorderDraftsAnswer;
+                          showToast(reorderDraftsMessage(result));
+                          if (result.drafts.length > 0) navigateTo('business', 'purchases');
                         }}
                         onRefreshWorkspace={async () => {
                           await fetchWorkspace(token);
@@ -2712,7 +2788,7 @@ export default function App() {
                     )}
 
                     {section === 'business' && workflowTab === 'parties' && (
-                      renderPartiesView(i18n.t('پیام یادآوری با موفقیت ثبت شد ✓', 'Reminder logged ✓'))
+                      renderPartiesView()
                     )}
 
                     {section === 'finance' && (
@@ -2736,10 +2812,7 @@ export default function App() {
                           setDetailItem(null);
                           showToast(i18n.t('وضعیت چک و سند حسابداری آن به‌روز شد ✓', 'Check status & journal updated ✓'));
                         }}
-                        onSendReminder={async (partyId, channel, tone, body) => {
-                          await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت یادآوری');
-                          showToast('یادآوری سررسید آماده و در پرونده ثبت شد ✓');
-                        }}
+                        onSendReminder={saveReminder}
                         onOpenNewCheck={() => {
                           setCheckPrefill(null);
                           setQuickModal('check');
@@ -2748,8 +2821,19 @@ export default function App() {
                       />
                     )}
 
+                    {financeSubTab === 'receivables' && grantedPermissions.has('finance.settlement.read') && (
+                      <RecordedSettlements
+                        token={token}
+                        changed={workspace.journalEntries}
+                        onReverse={async (paymentId, reason) => {
+                          await apiMutate(`/api/enterprise/settlements/${paymentId}/reverse`, 'POST', { reason }, 'برگرداندن دریافت یا پرداخت');
+                          showToast(i18n.t('دریافت یا پرداخت برگردانده شد ✓', 'Receipt or payment reversed ✓'));
+                        }}
+                      />
+                    )}
+
                     {financeSubTab === 'receivables' && (
-                      renderPartiesView('پیام یادآوری با موفقیت ثبت شد ✓')
+                      renderPartiesView()
                     )}
 
                     {financeSubTab === 'accountant' && (
@@ -2763,6 +2847,10 @@ export default function App() {
                         onCreateManualJournal={async (payload) => {
                           await apiMutate('/api/journal/manual', 'POST', payload, 'ثبت سند دستی حسابداری');
                           showToast(i18n.t('سند دستی تراز با موفقیت ثبت شد ✓', 'Balanced manual journal posted ✓'));
+                        }}
+                        onReverseEntry={async (entryId, reason) => {
+                          await apiMutate(`/api/journal/${entryId}/reverse`, 'POST', { reason }, 'برگرداندن سند');
+                          showToast(i18n.t('سند برگردانده شد ✓', 'Entry reversed ✓'));
                         }}
                       />
                     )}
@@ -2784,14 +2872,22 @@ export default function App() {
                           );
                           showToast(i18n.t('لیست حقوق ماه محاسبه و ذخیره شد ✓', 'Payroll run created ✓'));
                         }}
-                        onTransitionPayrollRun={async (runId, nextStatus) => {
-                          await apiMutate(`/api/hr/payroll-runs/${runId}/transition`, 'POST', { nextStatus }, 'تغییر وضعیت لیست حقوق');
+                        onTransitionPayrollRun={async (runId, nextStatus, expectedStatus) => {
+                          await apiMutate(`/api/hr/payroll-runs/${runId}/transition`, 'POST', { nextStatus, expectedStatus }, 'تغییر وضعیت لیست حقوق');
                           showToast(
                             nextStatus === 'posted'
                               ? i18n.t('پرداخت گروهی و سند حسابداری حقوق ثبت شد ✓', 'Payroll posted to ledger ✓')
                               : i18n.t('وضعیت لیست حقوق به‌روز شد ✓', 'Payroll status updated ✓')
                           );
                         }}
+                        onReversePayrollRun={
+                          grantedPermissions.has('finance.payroll.approve')
+                            ? async (runId, expectedStatus, reason) => {
+                                await apiMutate(`/api/hr/payroll-runs/${runId}/reverse`, 'POST', { expectedStatus, reason }, 'برگرداندن لیست حقوق');
+                                showToast(i18n.t('لیست حقوق برگردانده شد ✓', 'Payroll list reversed ✓'));
+                              }
+                            : undefined
+                        }
                       />
                     )}
                       </>
@@ -3063,6 +3159,7 @@ export default function App() {
                     )}
                   </div>
                 )}
+                </ScreenBoundary>
               </motion.div>
             </AnimatePresence>
           </Suspense>
@@ -3078,28 +3175,42 @@ export default function App() {
 
         {/* DETAIL PANEL (Checks & Invoices only; traces use SourceTraceTimelineSheet) */}
         <DetailPanel
+          heldDrafts={workspace.heldDrafts}
           item={detailItem?.kind === 'trace' ? null : detailItem}
           parties={workspace.parties}
           checks={workspace.checks}
           onClose={() => setDetailItem(null)}
-          onChangeCheckStatus={async (checkId, nextStatus, endorsedToPartyId) => {
+          onChangeCheckStatus={async (checkId, nextStatus, endorsedToPartyId, bounce) => {
             const existing = workspace.checks.find((c) => c.id === checkId);
             await apiMutate(
               `/api/checks/${checkId}/status`,
               'POST',
-              { nextStatus, endorsedToPartyId },
+              { nextStatus, endorsedToPartyId, ...bounce },
               'تغییر وضعیت چک',
               existing?.version
             );
             setDetailItem(null);
             showToast('وضعیت چک به‌روز شد ✓');
           }}
-          onSendReminder={async (partyId, channel, tone, body) => {
-            await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت یادآوری');
-            showToast('یادآوری ثبت شد ✓');
-          }}
+          onStepBackCheck={
+            grantedPermissions.has('finance.check.manage')
+              ? async (check, reason) => {
+                  await apiMutate(`/api/checks/${check.id}/step-back`, 'POST', { expectedStatus: check.status, reason }, 'اصلاح آخرین گام چک');
+                  setDetailItem(null);
+                  showToast(check.status === 'in_flow' ? 'ثبت چک باطل شد ✓' : 'آخرین گام چک برگردانده شد ✓');
+                }
+              : undefined
+          }
+          onSendReminder={saveReminder}
           onConfirmDraft={handleConfirmDraft}
-          onReverseInvoice={handleReverseInvoice}
+          onSendAgain={handleSendAgain}
+          onDiscardDraft={async (invoiceId) => {
+            await handleDiscardDraft(invoiceId);
+            setDetailItem(null);
+          }}
+          onReverseInvoice={grantedPermissions.has('finance.journal.reverse') ? handleReverseInvoice : undefined}
+          products={workspace.products}
+          users={workspace.users}
         />
 
           {/* Sync Conflict Resolution Modal */}
@@ -3189,7 +3300,7 @@ export default function App() {
                 if (draftSavingRef.current) return;
                 draftSavingRef.current = true;
                 try {
-                  const res = await apiMutate(
+                  const res = await postWithCreditQuestion((extra) => apiMutate(
                     '/api/invoices',
                     'POST',
                     {
@@ -3207,9 +3318,11 @@ export default function App() {
                       paidCashRial: draft.paymentMode === 'cash' ? total : 0,
                       paidBankRial: draft.paymentMode === 'bank' ? total : 0,
                       confirmNow: !asDraftOnly,
+                      ...extra,
                     },
                     'ثبت پیش‌نویس دستیار'
-                  );
+                  ), askOverCredit);
+                  if (res === false) return;
                   setDraftSheetOpen(false);
                   if (asDraftOnly) showToast('به‌عنوان پیش‌نویس ذخیره شد ✓');
                   else showSavedInvoice('فاکتور با موفقیت ثبت قطعی شد ✓', res?.invoice ?? {});
@@ -3249,6 +3362,7 @@ export default function App() {
             modalType={quickModal}
             parties={workspace.parties}
             products={workspace.products}
+            warehouseStock={workspace.warehouseStock}
             initialPartyId={initialModalPartyId}
             prefillCheck={checkPrefill}
             prefillExpense={expensePrefill}
@@ -3269,7 +3383,14 @@ export default function App() {
               new Promise<void | false>((resolve, reject) => {
                 const save = async () => {
                   try {
-                    const res = await apiMutate('/api/invoices', 'POST', payload, 'ثبت فاکتور');
+                    const res = await postWithCreditQuestion(
+                      (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
+                      askOverCredit
+                    );
+                    if (res === false) {
+                      resolve(false);
+                      return;
+                    }
                     // Queued offline: the queue has already said so. Otherwise say what really happened.
                     if (res) {
                       showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
@@ -3307,39 +3428,35 @@ export default function App() {
 
           {/* Approval Fatigue Guardrail Confirmation Modal */}
           {fatigueConfirm && (
-            <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="soft-card w-full max-w-md p-5 space-y-4 border border-[var(--status-warning)]/40">
-                <div className="flex items-center gap-2 text-[var(--status-warning)] font-bold text-sm">
-                  <AlertTriangle className="w-5 h-5 shrink-0" />
-                  <span>هشدار تأیید سریع — توقف کوتاه برای کنترل</span>
-                </div>
-                <p className="text-xs text-[var(--text-primary)] leading-relaxed">{fatigueConfirm.messageFa}</p>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cancel = fatigueConfirm.onCancel;
-                      setFatigueConfirm(null);
-                      cancel?.();
-                    }}
-                    className="min-h-[38px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
-                  >
-                    انصراف و بررسی دوباره
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const fn = fatigueConfirm.onProceed;
-                      setFatigueConfirm(null);
-                      await fn();
-                    }}
-                    className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
-                  >
-                    بررسی کردم، تأیید و ثبت
-                  </button>
-                </div>
-              </div>
-            </div>
+            <QuestionDialog
+              title="هشدار تأیید سریع — توقف کوتاه برای کنترل"
+              backLabel="انصراف و بررسی دوباره"
+              proceedLabel="بررسی کردم، تأیید و ثبت"
+              onBack={() => {
+                const cancel = fatigueConfirm.onCancel;
+                setFatigueConfirm(null);
+                cancel?.();
+              }}
+              onProceed={() => {
+                const fn = fatigueConfirm.onProceed;
+                setFatigueConfirm(null);
+                void fn();
+              }}
+            >
+              {fatigueConfirm.messageFa}
+            </QuestionDialog>
+          )}
+
+          {creditQuestion && (
+            <QuestionDialog
+              title={i18n.t('بالاتر از سقف نسیهٔ مشتری', 'Above the customer’s credit limit')}
+              backLabel={i18n.t('انصراف و بررسی دوباره', 'Go back and check')}
+              proceedLabel={i18n.t('با همین وضع ثبت شود', 'Post it anyway')}
+              onBack={() => creditQuestion.answer(false)}
+              onProceed={() => creditQuestion.answer(true)}
+            >
+              {creditQuestion.messageFa}
+            </QuestionDialog>
           )}
 
           {/* Full Product Catalog Modal (Create / Edit) */}
@@ -3349,6 +3466,7 @@ export default function App() {
               open={productModalState.open}
               product={productModalState.product}
               allProducts={workspace.products}
+              settings={workspace.business.settings}
               onClose={() => setProductModalState({ open: false, product: null })}
               onSave={async (payload, existing) => {
                 if (existing) {
@@ -3512,6 +3630,7 @@ export default function App() {
           {/* Live workspace notifications & undo actions flow through the bottom Dynamic Island. */}
         </WorkspaceProvider>
       </MotionConfig>
+      </SaleCreditContext.Provider>
     </I18nContext.Provider>
   );
 }

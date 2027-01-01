@@ -70,4 +70,20 @@ describe('reviewing a photographed document stays one screen, however many lines
     expect(screen.queryByRole('tablist', { name: 'ردیف‌های سند' })).toBeNull();
     expect(descriptions()).toEqual(['کالای 1']);
   });
+
+  it('DSN-10: a quantity that cannot be read stays with its line, and holds the line change back', () => {
+    show(3);
+    const quantity = () => screen.getByLabelText(/^تعداد \(/) as HTMLInputElement;
+    fireEvent.change(quantity(), { target: { value: '2.5' } });
+    fireEvent.blur(quantity());
+    const lines = within(screen.getByRole('tablist', { name: 'ردیف‌های سند' })).getAllByRole('tab');
+    fireEvent.click(lines[1]);
+    expect(descriptions()).toEqual(['کالای 1']);
+    expect(quantity().value).toBe('2.5');
+    expect(screen.getByRole('alert').textContent).toContain('عدد صحیح');
+    fireEvent.change(quantity(), { target: { value: '۳' } });
+    fireEvent.click(lines[1]);
+    fireEvent.click(lines[0]);
+    expect(quantity().value).toBe('۳');
+  });
 });

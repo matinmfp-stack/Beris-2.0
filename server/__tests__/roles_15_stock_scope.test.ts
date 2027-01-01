@@ -57,3 +57,14 @@ it('finding 15: corrections above ten million rial are left to the owner, whose 
   const log = srv.db.prepare('SELECT after_json FROM audit_logs ORDER BY rowid DESC LIMIT 1').get() as { after_json: string };
   expect(JSON.parse(log.after_json).segregationOfDuties.action).toBe('inventory.adjustment.approve');
 });
+
+it('STK-26: a keeper is told the names of the other warehouses to send goods to, and nothing else about them', async () => {
+  const seen = async (who: string) => (await srv.call(await srv.login(who), 'GET', '/api/workspace')).body as {
+    warehouses: Array<{ id: string }>; transferTargets?: Array<Record<string, unknown>>;
+  };
+  const keeper = await seen('u_keeper');
+  expect(keeper.warehouses.map((w) => w.id)).toEqual(['wh_b']);
+  expect(keeper.transferTargets).toEqual([{ id: 'wh_a', name: 'انبار الف' }, { id: 'wh_b', name: 'انبار ب' }]);
+  expect((await seen('u_acc')).transferTargets).toBeUndefined();
+  expect((await seen('u_owner')).transferTargets).toBeUndefined();
+});

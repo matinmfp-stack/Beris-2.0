@@ -1,13 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { partyOption, SearchSelect, type SelectOption } from './forms/SearchSelect.tsx';
 import { AlertTriangle, ArrowLeft, Camera, Check, CheckCircle2, Lock, Trash2, Upload } from 'lucide-react';
 import { computeInvoiceTotals } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, rialToToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import type { WorkPod } from '../engine/osContracts.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { buildOcrDocumentDraft, ocrFieldsChangedByReviewer } from '../engine/policies.ts';
 import type { OcrReviewItem, Party, Product, SourceTrace, UserAccount } from '../engine/types.ts';
 import { prepareUploadDocumentDataUrl } from '../lib/imageUpload.ts';
+import { DateInput } from './forms/DateInput.tsx';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { ListPager, usePagedList } from './os/ListPager.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 
@@ -35,6 +40,9 @@ interface PhotoReviewViewProps {
 
 /** Photos in the queue strip at a time. */
 const QUEUE_PAGE_SIZE = 6;
+
+const LINE_FIELD_CLASS =
+  'w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]';
 
 /** A line the reader was unsure of, or one with no price: a person has to look at it. */
 const lineNeedsReview = (line: { confidence: number; unitPriceRial: number }): boolean =>
@@ -78,8 +86,10 @@ export function PhotoReviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeItem?.id]);
   const [editedPartyId, setEditedPartyId] = useState<string>('');
-  const [editedIssueDateIso, setEditedIssueDateIso] = useState<string>('');
+  /** Null: untouched, so the date read from the photo counts. Emptied by a person, it stays empty. */
+  const [editedIssueDateIso, setEditedIssueDateIso] = useState<string | null>(null);
   const [editedLines, setEditedLines] = useState<OcrReviewItem['lines']>([]);
+  const lineRef = useRef<HTMLDivElement>(null);
   const [manualVerifiedMap, setManualVerifiedMap] = useState<Record<string, string[]>>({});
   const [handoffPodId, setHandoffPodId] = useState<string>('');
   const [handoffUserId, setHandoffUserId] = useState<string>('');
@@ -110,34 +120,36 @@ export function PhotoReviewView({
     // A name that matched nobody stays unpicked: the person chooses, the screen never guesses.
     '';
   // Never invent a date: a missing OCR date stays empty and blocks approval until entered.
-  const currentIssueDateIso = editedIssueDateIso || activeItem?.issueDateIso || '';
+  const currentIssueDateIso = editedIssueDateIso ?? activeItem?.issueDateIso ?? '';
   const dateLabel = (iso: string) => (iso ? jalaliDateLabel(iso) : '—');
 
   // Option lists are built once per catalog / party change, not per line and keystroke.
   const eligiblePartyOptions = useMemo(
     () =>
-      eligibleParties.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-        </option>
-      )),
+      eligibleParties.map(partyOption),
     [eligibleParties]
   );
   const productOptions = useMemo(
     () =>
-      products.map((product) => (
-        <option key={product.id} value={product.id}>
-          {product.name}{product.sku ? ` · ${product.sku}` : ''}
-        </option>
-      )),
+      products.map((p) => ({ id: p.id, name: p.name, hint: p.sku || undefined, keywords: p.barcode })),
     [products]
   );
-  const productOptionById = useMemo(() => new Map(products.map((p, i) => [p.id, i] as const)), [products]);
+  /** What the photo suggests for a row comes first; the rest of the catalogue follows. */
+  const lineOptions = (line: OcrReviewItem['lines'][number]): SelectOption[] => {
+    const candidates = line.productMatchCandidates ?? [];
+    if (candidates.length === 0) return productOptions;
+    const suggested = new Set(candidates.map((c) => c.productId));
+    return [
+      ...candidates.map((c) => ({ id: c.productId, name: c.productName, hint: `${toPersianDigits(Math.round(c.score * 100))}٪`, group: 'پیشنهادهای تطبیق' })),
+      ...productOptions.filter((o) => !suggested.has(o.id)).map((o) => ({ ...o, group: 'همه کالاها' })),
+    ];
+  };
   const currentLines = editedLines.length > 0 ? editedLines : activeItem?.lines ?? [];
   const shownLine = Math.min(lineIndex, Math.max(0, currentLines.length - 1));
   const linesToReview = currentLines.filter(lineNeedsReview).length;
-  const purchaseLinesMatched =
-    activeItem?.invoiceType !== 'purchase' || currentLines.every((line) => Boolean(line.productId));
+  // Every row becomes one of the business's own products; the server refuses a draft with an unknown one.
+  const firstUnmatched = currentLines.findIndex((line) => !line.productId);
+  const linesMatched = currentLines.length > 0 && firstUnmatched < 0;
 
   const selectItem = (item: OcrReviewItem) => {
     const expectedType = item.invoiceType === 'purchase' || item.invoiceType === 'purchase_return'
@@ -150,7 +162,7 @@ export function PhotoReviewView({
         ? item.partyId
         : ''
     );
-    setEditedIssueDateIso(item.issueDateIso || '');
+    setEditedIssueDateIso(null);
     setEditedLines(item.lines.map((line) => ({ ...line })));
     setFocusedFieldKey(null);
     setLineIndex(0);
@@ -179,7 +191,7 @@ export function PhotoReviewView({
 
     setEditedLines([]);
     setEditedPartyId('');
-    setEditedIssueDateIso('');
+    setEditedIssueDateIso(null);
     setFocusedFieldKey(null);
     setLineIndex(0);
     if (errors.length > 0) {
@@ -223,7 +235,7 @@ export function PhotoReviewView({
           // The same rule the server applies: only what differs from the photo counts as reviewed.
           ...ocrFieldsChangedByReviewer(activeItem, {
             partyId: editedPartyId,
-            issueDateIso: editedIssueDateIso,
+            issueDateIso: editedIssueDateIso ?? undefined,
             lines: editedLines,
           }),
         ])
@@ -430,16 +442,16 @@ export function PhotoReviewView({
                   </span>
                 )}
               </div>
-              <select
+              <SearchSelect
+                ariaLabel="طرف‌حساب فاکتور"
+                options={eligiblePartyOptions}
                 value={currentPartyId}
                 onFocus={() => setFocusedFieldKey('partyName')}
-                onChange={(e) => setEditedPartyId(e.target.value)}
+                onChange={setEditedPartyId}
                 disabled={activeItem.status !== 'pending'}
+                placeholder="طرف‌حساب را انتخاب کنید…"
                 className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-              >
-                {!currentPartyId && <option value="">طرف‌حساب را انتخاب کنید…</option>}
-                {eligiblePartyOptions}
-              </select>
+              />
               {!currentPartyId && activeItem.status === 'pending' && (
                 <p role="status" className="text-[12px] text-[var(--status-warning)]">
                   «{activeItem.partyName}» در طرف‌حساب‌های شما پیدا نشد؛ برای ثبت باید خودتان طرف‌حساب را انتخاب کنید.
@@ -482,14 +494,13 @@ export function PhotoReviewView({
                   </span>
                 )}
               </div>
-              <input
-                type="date"
-                aria-label="تاریخ صدور سند"
+              <DateInput
+                ariaLabel="تاریخ صدور سند"
                 value={currentIssueDateIso}
                 onFocus={() => setFocusedFieldKey('issueDateIso')}
-                onChange={(e) => setEditedIssueDateIso(e.target.value)}
+                onChange={setEditedIssueDateIso}
                 disabled={activeItem.status !== 'pending'}
-                className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
               />
               {dateMissing && activeItem.status === 'pending' && (
                 <p role="status" className="text-[12px] text-[var(--status-warning)]">
@@ -511,13 +522,11 @@ export function PhotoReviewView({
             {/* Editable Extracted Lines */}
             <div className="space-y-2.5">
               <div className="text-xs font-medium text-[var(--text-secondary)]">
-                {activeItem.invoiceType === 'purchase' ? 'ردیف‌های فاکتور خرید · تطبیق با کاتالوگ' : 'ردیف‌های استخراج‌شده'}
+                {activeItem.invoiceType === 'purchase' ? 'ردیف‌های فاکتور خرید' : 'ردیف‌های فاکتور'}
               </div>
-              {activeItem.invoiceType === 'purchase' && (
-                <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
-                  پیشنهادهای کاتالوگ فقط راهنما هستند. هر کالا باید توسط شما انتخاب شود؛ تأیید این فاکتور صرفاً پیش‌نویس خرید می‌سازد و موجودی را تغییر نمی‌دهد.
-                </p>
-              )}
+              <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
+                کالای هر ردیف را بررسی کنید؛ پیشنهادها فقط راهنما هستند. نتیجه یک پیش‌نویس است و دفتر و موجودی را تغییر نمی‌دهد.
+              </p>
               {activeItem.status === 'pending' && activeItem.priceCurrency === 'unknown' && (
                 <p role="status" className="p-2.5 rounded-xl border border-[var(--status-warning)] bg-[var(--brand-gold-soft)]/50 text-xs text-[var(--text-primary)] leading-relaxed">
                   روی این برگه ننوشته که مبلغ‌ها ریال است یا تومان. بریس عددها را تبدیل نکرده و عدد چاپ‌شده را ریال گرفته است.
@@ -538,6 +547,7 @@ export function PhotoReviewView({
                           aria-label={`ردیف ${toPersianDigits(idx + 1)}${unsure ? '، نیاز به بررسی' : ''}`}
                           data-tone={unsure ? 'warning' : undefined}
                           onClick={() => {
+                            if (goToUnreadNumber(lineRef.current)) return;
                             setLineIndex(idx);
                             setFocusedFieldKey(`line_${idx}`);
                           }}
@@ -563,7 +573,8 @@ export function PhotoReviewView({
                 const isFocused = focusedFieldKey === fieldKey;
                 return (
                   <div
-                    key={idx}
+                    key={`${activeItem.id}_${idx}`}
+                    ref={lineRef}
                     onClick={() => setFocusedFieldKey(fieldKey)}
                     className={`p-3 rounded-xl border transition-colors ${
                       isFocused
@@ -602,81 +613,50 @@ export function PhotoReviewView({
                         className="sm:col-span-3 px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm"
                         aria-label="شرح کالا"
                       />
-                      {activeItem.invoiceType === 'purchase' && (
-                        <div className="sm:col-span-3 space-y-1">
-                          <label className="text-[12px] text-[var(--text-secondary)]">تطبیق با کالای ثبت‌شده در بریس</label>
-                          <select
-                            value={line.productId ?? ''}
-                            disabled={activeItem.status !== 'pending'}
-                            onChange={(e) => {
-                              const next = [...currentLines];
-                              next[idx] = { ...line, productId: e.target.value || undefined };
-                              setEditedLines(next);
-                            }}
-                            className="w-full min-h-[40px] px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-                            aria-label={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
-                          >
-                            <option value="">انتخاب کالا از کاتالوگ…</option>
-                            {(line.productMatchCandidates?.length ?? 0) > 0 && (
-                              <optgroup label="پیشنهادهای تطبیق">
-                                {line.productMatchCandidates?.map((candidate) => (
-                                  <option key={candidate.productId} value={candidate.productId}>
-                                    {candidate.productName} · {toPersianDigits(Math.round(candidate.score * 100))}٪
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            <optgroup label="همه کالاها">
-                              {line.productMatchCandidates?.length
-                                ? (() => {
-                                    const suggested = new Set(
-                                      line.productMatchCandidates.map((candidate) => productOptionById.get(candidate.productId))
-                                    );
-                                    return productOptions.filter((_, optionIndex) => !suggested.has(optionIndex));
-                                  })()
-                                : productOptions}
-                            </optgroup>
-                          </select>
-                          {line.productId ? (
-                            <span className="text-[12px] text-[var(--status-success)]">کالا انتخاب شد</span>
-                          ) : (
-                            <span className="text-[12px] text-[var(--status-warning)]">برای ساخت پیش‌نویس خرید، این ردیف باید به یک کالا متصل شود.</span>
-                          )}
-                        </div>
-                      )}
-                      <div>
-                        <label className="text-[12px] text-[var(--text-secondary)]">تعداد ({line.unit})</label>
-                        <input
-                          type="number"
-                          min={1}
-                          aria-label={`تعداد (${line.unit})`}
-                          value={line.qty}
+                      <div className="sm:col-span-3 space-y-1">
+                        <label className="text-[12px] text-[var(--text-secondary)]">تطبیق با کالای ثبت‌شده در بریس</label>
+                        <SearchSelect
+                          ariaLabel={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
+                          options={lineOptions(line)}
+                          value={line.productId ?? ''}
                           disabled={activeItem.status !== 'pending'}
-                          onFocus={() => setFocusedFieldKey(fieldKey)}
-                          onChange={(e) => {
+                          onChange={(productId) => {
                             const next = [...currentLines];
-                            next[idx] = { ...line, qty: Math.max(1, parseInt(e.target.value || '1', 10)) };
+                            next[idx] = { ...line, productId: productId || undefined };
                             setEditedLines(next);
                           }}
-                          className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                          placeholder="انتخاب کالا از کاتالوگ…"
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
                         />
+                        {line.productId ? (
+                          <span className="text-[12px] text-[var(--status-success)]">کالا انتخاب شد</span>
+                        ) : (
+                          <span className="text-[12px] text-[var(--status-warning)]">کالای این ردیف را انتخاب کنید.</span>
+                        )}
                       </div>
+                      {/* A number that cannot be read leaves the line as it was and holds the save button back. */}
+                      <QuantityInput
+                        label="تعداد"
+                        unit={line.unit}
+                        min={1}
+                        required
+                        value={line.qty}
+                        disabled={activeItem.status !== 'pending'}
+                        onFocus={() => setFocusedFieldKey(fieldKey)}
+                        onChange={(qty) => qty !== null && setEditedLines(currentLines.map((l, i) => (i === idx ? { ...l, qty } : l)))}
+                        labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                        className={LINE_FIELD_CLASS}
+                      />
                       <div className="sm:col-span-2">
-                        <label className="text-[12px] text-[var(--text-secondary)]">فی واحد (تومان)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label="فی واحد (تومان)"
-                          value={rialToToman(line.unitPriceRial)}
+                        <MoneyInput
+                          label="فی واحد"
+                          required
+                          valueRial={line.unitPriceRial}
                           disabled={activeItem.status !== 'pending'}
                           onFocus={() => setFocusedFieldKey(fieldKey)}
-                          onChange={(e) => {
-                            const tomanVal = Math.max(0, parseInt(e.target.value || '0', 10));
-                            const next = [...currentLines];
-                            next[idx] = { ...line, unitPriceRial: tomanToRial(tomanVal) };
-                            setEditedLines(next);
-                          }}
-                          className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                          onChange={(rial) => rial !== null && setEditedLines(currentLines.map((l, i) => (i === idx ? { ...l, unitPriceRial: rial } : l)))}
+                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                          className={LINE_FIELD_CLASS}
                         />
                       </div>
                     </div>
@@ -721,17 +701,27 @@ export function PhotoReviewView({
             {/* Approval / Reject buttons */}
             {activeItem.status === 'pending' && (
               <>
-                {activeItem.invoiceType === 'purchase' && (
                 <p className="text-[12px] text-[var(--text-secondary)]">
-                  پس از تأیید، فاکتور به‌صورت پیش‌نویس مالی ذخیره می‌شود. ورود تعداد و ارزش موجودی فقط با رسید کالا (GRN) انجام خواهد شد.
+                  {activeItem.invoiceType === 'purchase'
+                    ? 'پیش‌نویس ساخته می‌شود. تعداد و ارزش موجودی فقط با رسید کالا تغییر می‌کند.'
+                    : 'پیش‌نویس ساخته می‌شود و به صندوق تأییدها می‌رود؛ تا تأیید نشود، چیزی در دفتر و انبار ثبت نمی‌شود.'}
                 </p>
+              {/* One row is on screen at a time, so the row that holds the button back is named. */}
+              {firstUnmatched >= 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLineIndex(firstUnmatched)}
+                  className="w-full text-start p-2.5 rounded-xl border border-[var(--status-warning)] text-xs text-[var(--text-primary)] cursor-pointer"
+                >
+                  کالای ردیف {toPersianDigits(firstUnmatched + 1)} («{currentLines[firstUnmatched].description}») هنوز انتخاب نشده است. رفتن به آن ردیف
+                </button>
               )}
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="button"
-                  disabled={submitting || dateMissing || !currentPartyId || !deterministicPreview || Boolean(ocrDraft?.requiresManualLock) || !purchaseLinesMatched}
+                  disabled={submitting || dateMissing || !currentPartyId || !deterministicPreview || Boolean(ocrDraft?.requiresManualLock) || !linesMatched}
                   onClick={async () => {
-                    if (submitting) return;
+                    if (submitting || goToUnreadNumber(lineRef.current)) return;
                     setSubmitting(true);
                     setResolveError(null);
                     try {
@@ -755,7 +745,7 @@ export function PhotoReviewView({
                   }}
                   className="flex-1 min-h-[44px] rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold transition-colors active:scale-[0.97] disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? 'در حال ثبت سند...' : activeItem.invoiceType === 'purchase' ? 'ساخت پیش‌نویس خرید' : 'تأیید و ثبت فاکتور'}
+                  {submitting ? 'در حال ساخت پیش‌نویس...' : activeItem.invoiceType === 'purchase' ? 'ساخت پیش‌نویس خرید' : 'ساخت پیش‌نویس فاکتور'}
                 </button>
                 <button
                   type="button"

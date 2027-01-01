@@ -11,7 +11,10 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { invoiceStages } from '../engine/documentStages.ts';
+import { awaitsApproval, type HeldDrafts } from '../engine/approvals.ts';
 import { computeLiquiditySummary, getCheckReminderStage } from '../engine/accounting.ts';
+import { INVOICE_TYPE_FA, invoiceEffect } from '../engine/invoiceEffect.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId } from '../engine/osContracts.ts';
@@ -21,8 +24,10 @@ import type { CheckRecord, InvoiceRecord, OcrReviewItem, SourceTrace } from '../
 import { useI18n } from '../i18n/index.tsx';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.tsx';
+import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { isHighValueDocument } from '../engine/riskThresholds.ts';
 
@@ -32,7 +37,8 @@ export type ApprovalFilterId =
   | 'draft_invoice'
   | 'ocr_review'
   | 'pod_handoff'
-  | 'check_alert';
+  | 'check_alert'
+  | 'others';
 
 interface UnifiedApprovalItem {
   id: string;
@@ -46,6 +52,8 @@ interface UnifiedApprovalItem {
   stageLabel: string;
   trace: SourceTrace;
   invoice?: InvoiceRecord;
+  /** Somebody else has to post it: why, and whether this person may still drop it. */
+  held?: HeldDrafts[string];
   ocr?: OcrReviewItem;
   handoff?: PodHandoffItem;
   podName?: string;
@@ -58,7 +66,8 @@ interface ApprovalInboxViewProps {
   workspace: WorkspaceSnapshot;
   activeRoleId: RoleId;
   recentApprovalTimestampsMs: number[];
-  onConfirmDraft: (invoiceId: string) => Promise<void> | void;
+  /** `false` when it was not posted. */
+  onConfirmDraft: (invoiceId: string) => Promise<void | false> | void;
   onDiscardDraft: (invoiceId: string) => Promise<void> | void;
   onTransitionHandoff: (itemId: string, nextStage: LifecycleStage) => Promise<void>;
   onOpenOcrReview: () => void;
@@ -104,19 +113,21 @@ export function ApprovalInboxView({
     [workspace.journalEntries, workspace.invoices, workspace.checks, today]
   );
 
+  // Without the journal there is no balance to work out: it is not zero, it is not this person's to see.
+  const liquidNowRial = workspace.partyBalances ? null : liquidity.totalLiquidRial;
+
   const approvalLimitRial = workspace.activeUserPolicy?.approvalLimitRial ?? Number.MAX_SAFE_INTEGER;
 
-  const items = useMemo<UnifiedApprovalItem[]>(() => {
+  const everything = useMemo<UnifiedApprovalItem[]>(() => {
     const list: UnifiedApprovalItem[] = [];
 
     // 1. Draft invoices awaiting human confirmation
     for (const inv of workspace.invoices) {
-      if (inv.status !== 'draft') continue;
-      // Quotes, proformas and orders are converted from the invoices page; they cannot be confirmed.
-      if (inv.docKind && inv.docKind !== 'invoice') continue;
-      const isOutflow = inv.type === 'purchase' || inv.type === 'sale_return';
+      // Quotes, proformas and orders are converted from the invoices page; a returned draft is with its maker.
+      if (!awaitsApproval(inv)) continue;
+      const held = workspace.heldDrafts?.[inv.id];
       const overPolicyLimit = inv.grandTotalRial > approvalLimitRial;
-      const overLiquid = isOutflow && inv.grandTotalRial > liquidity.totalLiquidRial;
+      const overLiquid = liquidNowRial !== null && -invoiceEffect(inv, null).cashDeltaRial > liquidNowRial;
       const highRisk = overPolicyLimit || overLiquid || isHighValueDocument(inv.grandTotalRial);
       const riskReason = overPolicyLimit
         ? t('بالاتر از سقف تأیید فردی', 'Above personal approval limit')
@@ -133,9 +144,10 @@ export function ApprovalInboxView({
         subtitle: `${inv.type === 'sale' ? t('پیش‌نویس فروش', 'Sale draft') : inv.type === 'purchase' ? t('پیش‌نویس خرید', 'Purchase draft') : t('پیش‌نویس مرجوعی', 'Return draft')} · ${jalaliDateLabel(inv.issueDateIso)}`,
         amountRial: inv.grandTotalRial,
         highRisk,
-        riskReason,
-        stageLabel: t('در انتظار تأیید', 'Pending Approval'),
+        riskReason: held ? undefined : riskReason,
+        stageLabel: held ? t('منتظر تأیید همکار', 'With a colleague') : t('در انتظار تأیید', 'Pending Approval'),
         invoice: inv,
+        held,
         trace: {
           label: `${t('پیش‌نویس فاکتور', 'Draft Invoice')} ${inv.number}`,
           formula: t(
@@ -143,8 +155,7 @@ export function ApprovalInboxView({
             'Invoice grand total awaiting human approval before ledger posting'
           ),
           documentIds: [inv.number],
-          actorName: inv.createdBy,
-          timestampIso: inv.createdAt,
+          stages: invoiceStages(inv, workspace.users),
           details: [
             `${t('طرف‌حساب', 'Party')}: ${inv.partyName}`,
             `${t('مبلغ قابل پرداخت', 'Grand total')}: ${formatToman(inv.grandTotalRial)}`,
@@ -248,7 +259,7 @@ export function ApprovalInboxView({
             label: item.titleFa,
             formula: `${pod.nameFa} · ${item.stage}`,
             documentIds: [item.id, item.trace.sourceId],
-            actorName: item.createdByUserId,
+            actorName: (workspace.users ?? []).find((u) => u.id === item.createdByUserId)?.name,
             details: [
               `${t('نوع منشأ', 'Source type')}: ${item.trace.sourceType}`,
               `${t('تاریخ ثبت', 'Created')}: ${item.createdAtJalali}`,
@@ -303,16 +314,22 @@ export function ApprovalInboxView({
     return list.sort((a, b) => Number(b.highRisk) - Number(a.highRisk));
   }, [
     workspace.invoices,
+    workspace.heldDrafts,
     workspace.reviewQueue,
     workspace.workPods,
     workspace.checks,
+    workspace.users,
     activeRoleId,
     approvalLimitRial,
-    liquidity.totalLiquidRial,
+    liquidNowRial,
     today,
     t,
     fmtNum,
   ]);
+
+  // What waits for a colleague is kept apart: it can be followed here, but it is not this person's work.
+  const items = useMemo(() => everything.filter((i) => !i.held), [everything]);
+  const withOthers = useMemo(() => everything.filter((i) => i.held), [everything]);
 
   const counts = useMemo(
     () => ({
@@ -328,9 +345,10 @@ export function ApprovalInboxView({
 
   const visibleItems = useMemo(() => {
     if (filter === 'all') return items;
+    if (filter === 'others') return withOthers;
     if (filter === 'high_risk') return items.filter((i) => i.highRisk);
     return items.filter((i) => i.kind === filter);
-  }, [items, filter]);
+  }, [items, withOthers, filter]);
 
   const totalPages = Math.max(1, Math.ceil(visibleItems.length / APPROVAL_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -341,13 +359,12 @@ export function ApprovalInboxView({
 
   const selectedDraftIsHighRisk = useMemo(() => {
     if (!selectedDraft) return false;
-    const isOutflow = selectedDraft.type === 'purchase' || selectedDraft.type === 'sale_return';
     return (
       selectedDraft.grandTotalRial > approvalLimitRial ||
-      (isOutflow && selectedDraft.grandTotalRial > liquidity.totalLiquidRial) ||
+      (liquidNowRial !== null && -invoiceEffect(selectedDraft, null).cashDeltaRial > liquidNowRial) ||
       isHighValueDocument(selectedDraft.grandTotalRial)
     );
-  }, [selectedDraft, approvalLimitRial, liquidity.totalLiquidRial]);
+  }, [selectedDraft, approvalLimitRial, liquidNowRial]);
 
   const fatigueCheck = useMemo(
     () =>
@@ -363,8 +380,7 @@ export function ApprovalInboxView({
     setBusyId(selectedDraft.id);
     setErrorMsg(null);
     try {
-      await onConfirmDraft(selectedDraft.id);
-      setSelectedDraft(null);
+      if ((await onConfirmDraft(selectedDraft.id)) !== false) setSelectedDraft(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('خطا در تأیید سند', 'Failed to confirm document'));
     } finally {
@@ -404,6 +420,7 @@ export function ApprovalInboxView({
     { id: 'ocr_review', label: t('اسناد OCR', 'OCR Reviews'), count: counts.ocr_review },
     { id: 'pod_handoff', label: t('تحویل‌های تیم', 'Team Handoffs'), count: counts.pod_handoff },
     { id: 'check_alert', label: t('چک‌ها', 'Checks'), count: counts.check_alert },
+    ...(withOthers.length > 0 ? [{ id: 'others' as const, label: t('منتظر همکار', 'With a colleague'), count: withOthers.length }] : []),
   ];
 
   const renderIcon = (kind: UnifiedApprovalItem['kind']) => {
@@ -544,6 +561,7 @@ export function ApprovalInboxView({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-secondary)] line-clamp-1">{item.subtitle}</p>
+                      {item.held && <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{item.held.reasonFa}</p>}
                       {item.riskReason && (
                         <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-warning)]">
                           {item.lockedManual ? (
@@ -571,15 +589,19 @@ export function ApprovalInboxView({
                   <div className="flex flex-wrap items-center gap-2">
                     {item.kind === 'draft_invoice' && item.invoice && (
                       <>
-                        <button
-                          type="button"
+                        {(!item.held || item.held.mayDiscard) && (
+                        <ConfirmAction
                           disabled={isBusy}
-                          onClick={() => handleDiscardSelectedDraft(item.invoice!)}
+                          question={t(`پیش‌نویس ${item.invoice.number} «${item.invoice.partyName}» حذف شود؟`, `Delete draft ${item.invoice.number}?`)}
+                          confirmLabel={t('بله، حذف شود', 'Yes, delete')}
+                          onConfirm={() => handleDiscardSelectedDraft(item.invoice!)}
                           className="min-h-[34px] pointer-coarse:min-h-[44px] px-3.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{t('حذف', 'Discard')}</span>
-                        </button>
+                        </ConfirmAction>
+                        )}
+                        {!item.held && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -589,6 +611,7 @@ export function ApprovalInboxView({
                           <CheckCircle2 className="w-4 h-4" />
                           <span>{t('تأیید و ثبت', 'Approve & Post')}</span>
                         </button>
+                        )}
                       </>
                     )}
 
@@ -700,8 +723,8 @@ export function ApprovalInboxView({
       >
         {selectedDraft && (() => {
           const isOutflow = selectedDraft.type === 'purchase' || selectedDraft.type === 'sale_return';
-          const delta = isOutflow ? -selectedDraft.grandTotalRial : selectedDraft.grandTotalRial;
-          const projected = liquidity.totalLiquidRial + delta;
+          const effect = invoiceEffect(selectedDraft, liquidNowRial);
+          const runsShort = effect.cashDeltaRial < 0 && effect.cashAfterRial !== null && effect.cashAfterRial < 0;
           const overLimit = selectedDraft.grandTotalRial > approvalLimitRial;
           return (
             <div className="space-y-4">
@@ -717,18 +740,16 @@ export function ApprovalInboxView({
 
               <InlineDecisionTwin
                 summary={{
-                  liquidDeltaRial: delta,
-                  projectedLiquidAfterRial: projected,
-                  directionLabelFa: isOutflow
-                    ? t('خروج وجه / افزایش بدهی', 'Cash Outflow / Payable')
-                    : t('ورود وجه / افزایش طلب', 'Cash Inflow / Receivable'),
-                  inventoryDeltaLabelFa: `${fmtNum(selectedDraft.lines.reduce((s, l) => s + l.qty, 0))} ${t('واحد کالا', 'units')}`,
+                  liquidDeltaRial: effect.cashDeltaRial,
+                  projectedLiquidAfterRial: effect.cashAfterRial,
+                  directionLabelFa: INVOICE_TYPE_FA[selectedDraft.type],
+                  inventoryDeltaLabelFa: effect.stockFa,
                   warningFa: overLimit
                     ? t(
                         'مبلغ این سند از سقف تأیید فردی شما بالاتر است و در لاگ ممیزی ثبت می‌شود.',
                         'This document exceeds your personal approval limit and will be logged in audit.'
                       )
-                    : projected < 0
+                    : runsShort
                       ? t(
                           'نقدینگی پس از این ثبت منفی می‌شود؛ لطفاً زمان پرداخت یا تسویه را بررسی کنید.',
                           'Projected liquidity turns negative; review payment timing.'
@@ -736,6 +757,8 @@ export function ApprovalInboxView({
                       : undefined,
                 }}
               />
+
+              <SaleCreditLine sale={{ invoiceId: selectedDraft.id }} />
 
               {/* Dual-Voice Analysis */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -761,7 +784,7 @@ export function ApprovalInboxView({
                           'فراتر از سقف تأیید فردی؛ نیازمند ثبت دلیل و پایش مدیر.',
                           'Exceeds individual approval threshold; requires managerial oversight.'
                         )
-                      : isOutflow && projected < 0
+                      : runsShort
                         ? t(
                             'فشار فوری بر نقدینگی در دسترس پس از ثبت قطعی.',
                             'Immediate pressure on available liquidity after posting.'
@@ -776,7 +799,7 @@ export function ApprovalInboxView({
 
               <div className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
                 {t(
-                  'پس از کلیک روی «تأیید و ثبت قطعی»، سند از مرحله draft به posted منتقل و ردپای ممیزی ثبت می‌شود.',
+                  'با «تأیید و ثبت قطعی» این پیش‌نویس در دفتر ثبت می‌شود و نام شما و زمان آن می‌ماند.',
                   'Clicking Confirm & Post transitions this record from draft to posted and records an immutable audit trail.'
                 )}
               </div>

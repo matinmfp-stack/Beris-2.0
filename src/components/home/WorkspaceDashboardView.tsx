@@ -18,7 +18,8 @@ import {
 import {
   buildLedgerAggregate,
   computeLiquiditySummary,
-  computePartyBalances,
+  knownPartyBalances,
+  overdueRial,
   getCheckReminderStage,
   performThreeWayMatch,
 } from '../../engine/accounting.ts';
@@ -124,7 +125,7 @@ interface WorkspaceDashboardViewProps {
    * Used only when no warehouse scope narrows the invoices; otherwise computed locally.
    */
   precomputedLiquidity?: ReturnType<typeof computeLiquiditySummary> | null;
-  precomputedPartyBalances?: ReturnType<typeof computePartyBalances> | null;
+  precomputedPartyBalances?: ReturnType<typeof knownPartyBalances> | null;
   precomputedMatchIssues?: ReturnType<typeof performThreeWayMatch> | null;
 }
 
@@ -225,24 +226,8 @@ export function WorkspaceDashboardView({
       !needs.partyBalances
         ? []
         : (sharedPartyBalances ??
-          computePartyBalances(
-            workspace.parties,
-            scopedInvoices,
-            workspace.checks,
-            workspace.journalEntries,
-            today,
-            ledger ?? undefined
-          )),
-    [
-      needs.partyBalances,
-      sharedPartyBalances,
-      workspace.parties,
-      scopedInvoices,
-      workspace.checks,
-      workspace.journalEntries,
-      today,
-      ledger,
-    ]
+          knownPartyBalances({ ...workspace, invoices: scopedInvoices }, today, ledger ?? undefined)),
+    [needs.partyBalances, sharedPartyBalances, workspace, scopedInvoices, today, ledger]
   );
   const matchIssues = useMemo(
     () =>
@@ -918,7 +903,7 @@ export function WorkspaceDashboardView({
                 <div key={p.partyId} className="py-2 flex items-center justify-between gap-2">
                   <span className="truncate font-medium">{p.partyName}</span>
                   <span className="text-[var(--status-warning)] whitespace-nowrap">
-                    {formatToman(p.netReceivableRial)}
+                    {formatToman(overdueRial(p))}
                   </span>
                 </div>
               ))}

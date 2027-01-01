@@ -51,13 +51,16 @@ describe('QuickActionModal state handling', () => {
 
   it('shows profit and margin as unknown while a line has no product', () => {
     render(<QuickActionModal modalType="sale" parties={[party('p1', 'اول')]} products={[]} {...handlers} />);
+    expect(screen.queryByText('سود ناخالص برآوردی')).toBeNull();
+    fireEvent.change(screen.getByLabelText('فی واحد (تومان)'), { target: { value: '1000' } });
     expect(screen.getByText('سود ناخالص برآوردی').nextElementSibling?.textContent).toBe('نامشخص');
     expect(screen.getByText('حاشیه سود (قبل ← بعد)').nextElementSibling?.textContent).toBe('نامشخص');
   });
 
   it('starts the check form without a fake serial or bank', () => {
     render(<QuickActionModal modalType="check" parties={[party('p1', 'اول')]} products={[]} {...handlers} />);
-    const inputs = screen.getAllByRole('textbox') as HTMLInputElement[];
+    const days = screen.getByLabelText('تعداد روز تا سررسید');
+    const inputs = screen.getAllByRole('textbox').filter((i) => i !== days) as HTMLInputElement[];
     const values = inputs.map((i) => i.value);
     expect(values).not.toContain('بانک ملت');
     expect(values).not.toContain('۰۰۰۰۰۱');
@@ -75,7 +78,7 @@ describe('QuickActionModal state handling', () => {
   // A form that opens with an amount already in it lets a hurried person post a figure nobody chose.
   it('opens the cheque, expense and settlement forms with the amount empty, and will not save without one', () => {
     const onSubmitSettlement = vi.fn().mockResolvedValue(undefined);
-    const amountOf = () => screen.getAllByRole('spinbutton').find((input) => (input as HTMLInputElement).closest('div')?.textContent?.includes('مبلغ (تومان)')) as HTMLInputElement;
+    const amountOf = () => screen.getByLabelText('مبلغ (تومان)') as HTMLInputElement;
 
     const expense = render(<QuickActionModal modalType="expense" parties={[]} products={[]} {...handlers} />);
     expect(amountOf().value).toBe('');
@@ -98,7 +101,9 @@ describe('QuickActionModal state handling', () => {
   it('adds a new item with only what the person typed: no invented price, cost or opening stock', async () => {
     const onSubmitProduct = vi.fn().mockResolvedValue(undefined);
     render(<QuickActionModal modalType="product" parties={[]} products={[]} {...handlers} onSubmitProduct={onSubmitProduct} />);
-    for (const input of screen.getAllByRole('spinbutton') as HTMLInputElement[]) expect(input.value).toBe('');
+    for (const label of ['فی فروش (تومان)', 'فی خرید (تومان)', 'موجودی اولیه', 'حداقل هشدار کسری']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe('');
+    }
     fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'کالای تازه' } });
     fireEvent.click(screen.getByText('افزودن کالا به انبار'));
     await vi.waitFor(() => expect(onSubmitProduct).toHaveBeenCalledTimes(1));

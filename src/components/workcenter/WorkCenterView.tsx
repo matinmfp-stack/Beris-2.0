@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -37,7 +37,10 @@ import { GlassSheet } from '../os/GlassPrimitives.tsx';
 import { IdentityAvatar } from '../os/IdentityAvatar.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { MoreDetails } from '../os/MoreDetails.tsx';
+import { postWithCreditQuestion, SaleCreditContext } from '../os/SaleCreditLine.tsx';
 import { WorkCenterDetailPanel } from './WorkCenterDetailPanel.tsx';
+import { DateInput } from '../forms/DateInput.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 
 export interface WorkCenterViewProps {
   /** In-memory Bearer session token from React state (never localStorage). */
@@ -149,6 +152,7 @@ export function WorkCenterView({
 
   const activeFetchInbox = fetchInbox ?? defaultFetchInbox;
 
+  const credit = useContext(SaleCreditContext);
   const authedMutate = useCallback(
     async (
       actionKey: string,
@@ -245,14 +249,20 @@ export function WorkCenterView({
   }, [searchInput]);
 
   /** Resolves true when the mutation itself succeeded, false when it failed. */
-  const runMutation = async (fn: () => Promise<unknown>, successMessage: string): Promise<boolean> => {
+  const runMutation = async (
+    fn: () => Promise<unknown>,
+    /** A function gets the server's answer: what is said then comes from the state it reports. */
+    successMessage: string | ((answer: unknown) => string)
+  ): Promise<boolean> => {
     setBusy(true);
     setActionError(null);
     let mutated = false;
     try {
-      await fn();
+      const answer = await fn();
+      // The person was asked something and went back: nothing was done, so there is nothing to report.
+      if (answer === false) return false;
       mutated = true;
-      onToast?.(successMessage);
+      onToast?.(typeof successMessage === 'string' ? successMessage : successMessage(answer));
       await Promise.all([load(), onRefreshWorkspace?.()]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('خطا در اجرای عملیات', 'Action failed'));
@@ -767,15 +777,33 @@ export function WorkCenterView({
           entityId: string;
           decision: 'approve' | 'reject' | 'request_changes';
           reason?: string;
+          acceptDifference?: boolean;
+          confirmFree?: boolean;
         }) =>
           runMutation(
             () =>
-              authedMutate(
-                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.reason ?? ''}`,
-                '/api/work-center/approvals/decision',
-                payload
+              postWithCreditQuestion(
+                (extra) =>
+                  authedMutate(
+                    `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}${payload.confirmFree ?? ''}${extra.acceptOverCredit ?? ''}:${payload.reason ?? ''}`,
+                    '/api/work-center/approvals/decision',
+                    { ...payload, ...extra }
+                  ),
+                credit?.ask
               ),
-            t('تصمیم تأیید ثبت شد.', 'Approval decision recorded.')
+            (answer) =>
+              (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')
+          )
+        }
+        onCorrectPurchase={(invoiceId, lines) =>
+          runMutation(
+            () =>
+              authedMutate(
+                `correct_purchase:${invoiceId}:${JSON.stringify(lines)}`,
+                `/api/work-center/approvals/${invoiceId}/correct`,
+                { lines }
+              ),
+            (answer) => (answer as { statusMessage?: string } | null)?.statusMessage ?? t('فاکتور اصلاح شد.', 'The bill was corrected.')
           )
         }
         onHandoffAction={(itemId, op, payload) =>
@@ -807,7 +835,7 @@ export function WorkCenterView({
                 `/api/work-center/missions/${missionId}/decision`,
                 { decision, reason }
               ),
-            t('تصمیم مأموریت AI ثبت شد.', 'AI mission decision recorded.')
+            (answer) => (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')
           )
         }
         onMarkNotificationRead={(id) =>
@@ -839,7 +867,8 @@ export function WorkCenterView({
           <button
             type="button"
             disabled={busy || newTaskTitle.trim().length < 2}
-            onClick={async () => {
+            onClick={async (e) => {
+              if (goToUnreadNumber(e.currentTarget.closest('[role="dialog"]'))) return;
               await runMutation(async () => {
                 await authedMutate(
                   `create_task:${newTaskTitle.trim()}:${newTaskAssignee}:${newTaskPriority}:${newTaskDue}`,
@@ -915,15 +944,12 @@ export function WorkCenterView({
               </select>
             </label>
           </div>
-          <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">{t('موعد انجام (اختیاری)', 'Due date (optional)')}</span>
-            <input
-              type="date"
-              value={newTaskDue}
-              onChange={(e) => setNewTaskDue(e.target.value)}
-              className="w-full min-h-[40px] rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 text-xs"
-            />
-          </label>
+          <DateInput
+            label={t('موعد انجام (اختیاری)', 'Due date (optional)')}
+            value={newTaskDue}
+            onChange={setNewTaskDue}
+            className="w-full min-h-[40px] rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 text-xs"
+          />
         </div>
       </GlassSheet>
 

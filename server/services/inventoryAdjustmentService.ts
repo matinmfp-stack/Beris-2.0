@@ -4,10 +4,11 @@ import { ACCOUNT_NAMES, assertJournalBalanced, assertPeriodNotLocked } from '../
 import { computeInventoryCostAllocation, nonStockPurchaseRial } from '../../src/engine/inventory.ts';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
-import type { InvoiceRecord, JournalLine, StockValuationLayer } from '../../src/engine/types.ts';
+import type { AccountCode, InvoiceRecord, JournalLine, StockValuationLayer } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { warehouseStockQty } from './batchStockService.ts';
 import { assertKeepsStock } from './catalogKindService.ts';
+import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import {
   getBusinessRecord,
   getDefaultWarehouseId,
@@ -24,8 +25,41 @@ import { loadUninvoicedReceipts } from './receiptLinkService.ts';
 import { resolveActionDateIso } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 
-/** 3100: opening balance or capital. 5300: stock shortage or surplus. */
-export type StockCounterAccount = '3100' | '5300';
+/** 1210: delivered, not invoiced. 3100: opening balance or capital. 5200: cost of goods already sold. 5300: stock shortage or surplus. */
+export type StockCounterAccount = '1210' | '3100' | '5200' | '5300';
+
+/** A line of a stock entry: positive amounts are debits. */
+export function stockEntryLine(accountCode: AccountCode, amountRial: number): JournalLine {
+  return {
+    accountCode,
+    accountName: ACCOUNT_NAMES[accountCode],
+    debitRial: Math.max(0, amountRial),
+    creditRial: Math.max(0, -amountRial),
+  };
+}
+
+/** Posts an entry that moves the value of stock, when the period is open and the lines balance. */
+export function postStockEntryTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  p: { lines: JournalLine[]; referenceType: 'opening' | 'inventory'; referenceId: string; description: string; dateIso: string }
+): string {
+  assertPeriodNotLocked(p.dateIso, getBusinessRecord(db, actor.businessId).settings.lockedUntilIso);
+  assertJournalBalanced(p.lines);
+  const id = `jrn_stk_${randomUUID()}`;
+  insertJournalEntryRow(db, {
+    id,
+    businessId: actor.businessId,
+    dateIso: p.dateIso,
+    referenceType: p.referenceType,
+    referenceId: p.referenceId,
+    description: p.description,
+    lines: p.lines,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+  });
+  return id;
+}
 
 /**
  * Posts a change in the value of stock that no invoice explains: debit 1200 for an increase, credit
@@ -44,32 +78,9 @@ export function postStockValueJournalTx(
   }
 ): string | null {
   if (p.valueDeltaRial === 0) return null;
-  assertPeriodNotLocked(p.dateIso, getBusinessRecord(db, actor.businessId).settings.lockedUntilIso);
-  const amount = Math.abs(p.valueDeltaRial);
-  const line = (accountCode: '1200' | StockCounterAccount, debit: boolean): JournalLine => ({
-    accountCode,
-    accountName: ACCOUNT_NAMES[accountCode],
-    debitRial: debit ? amount : 0,
-    creditRial: debit ? 0 : amount,
-  });
-  const lines =
-    p.valueDeltaRial > 0
-      ? [line('1200', true), line(p.counterAccount, false)]
-      : [line(p.counterAccount, true), line('1200', false)];
-  assertJournalBalanced(lines);
-  const id = `jrn_stk_${randomUUID()}`;
-  insertJournalEntryRow(db, {
-    id,
-    businessId: actor.businessId,
-    dateIso: p.dateIso,
-    referenceType: p.referenceType,
-    referenceId: p.referenceId,
-    description: p.description,
-    lines,
-    createdBy: actor.userId,
-    createdAt: new Date().toISOString(),
-  });
-  return id;
+  const lines = [stockEntryLine('1200', p.valueDeltaRial), stockEntryLine(p.counterAccount, -p.valueDeltaRial)];
+  // The debit comes first, as in every other entry.
+  return postStockEntryTx(db, actor, { ...p, lines: p.valueDeltaRial > 0 ? lines : lines.reverse() });
 }
 
 /** Removes `qty` from the valuation layers of one warehouse; returns the value that left the layers. */
@@ -333,7 +344,7 @@ export interface InventoryLedgerPosition {
   ledgerInventoryRial: number;
   /** Received goods whose supplier invoice is not posted yet: in the layers, not yet due in 1200. */
   pendingReceiptsRial: number;
-  /** Goods that left on a delivery whose sales invoice is not posted yet: still in 1200, not in the layers. */
+  /** Goods an older version sent without an entry and no invoice has costed yet: still in 1200, not in the layers. */
   pendingDeliveriesRial: number;
   /** Customer returns released from quarantine: in the layers, but no entry has brought them back to 1200. */
   pendingReturnsRial: number;
@@ -385,34 +396,26 @@ export function computeInventoryLedgerPosition(db: DatabaseSync, businessId: str
   }
 
   let pendingReceiptsRial = 0;
-  const uninvoicedReceipts = loadUninvoicedReceipts(db, businessId);
-  const released = db.prepare(
-    `SELECT product_id, SUM(accepted_qty) AS qty FROM quality_inspections
-     WHERE business_id = ? AND source_type = 'grn' AND source_id = ? GROUP BY product_id`
-  );
-  for (const grn of uninvoicedReceipts) {
-    const releasedQty = new Map(
-      (released.all(businessId, grn.id) as Array<{ product_id: string; qty: number }>).map((r) => [r.product_id, Number(r.qty)])
-    );
-    for (const l of grn.lines) {
-      pendingReceiptsRial += (Number(l.acceptedQty) + (releasedQty.get(l.productId) ?? 0)) * Number(l.unitCostRial);
-    }
+  for (const grn of loadUninvoicedReceipts(db, businessId)) {
+    for (const l of grn.lines) pendingReceiptsRial += Number(l.acceptedQty) * Number(l.unitCostRial);
   }
 
   let pendingDeliveriesRial = 0;
   const uninvoicedDeliveries = db
     .prepare(
-      `SELECT d.lines_json, d.customer_return_id FROM delivery_orders d
+      `SELECT d.id, d.lines_json, d.customer_return_id FROM delivery_orders d
        WHERE d.business_id = ? AND d.status IN ('in_transit', 'delivered', 'failed', 'returned')
          AND (d.status = 'returned' OR NOT EXISTS (
-           SELECT 1 FROM invoices i WHERE i.business_id = d.business_id AND i.sales_order_id = d.sales_order_id AND i.status = 'confirmed'))`
+           SELECT 1 FROM invoices i WHERE i.business_id = d.business_id AND i.id = d.invoice_id AND i.status = 'confirmed'))`
     )
-    .all(businessId) as Array<{ lines_json: string; customer_return_id: string | null }>;
+    .all(businessId) as Array<{ id: string; lines_json: string; customer_return_id: string | null }>;
   // Goods that came back leave this figure once quality control released or wrote them off.
   const inspected = db.prepare(
     `SELECT 1 FROM quality_inspections WHERE business_id = ? AND source_type = 'sale_return' AND source_id = ? AND product_id = ? AND status != 'pending'`
   );
   for (const d of uninvoicedDeliveries) {
+    // Out of 1200 since the day it was sent.
+    if (deliveryWaitingCostRial(db, businessId, d.id) > 0) continue;
     for (const l of JSON.parse(d.lines_json) as Array<{ productId?: string; cogsTotalRial?: number }>) {
       if (d.customer_return_id && inspected.get(businessId, d.customer_return_id, String(l.productId ?? ''))) continue;
       pendingDeliveriesRial += Number(l.cogsTotalRial ?? 0) || 0;

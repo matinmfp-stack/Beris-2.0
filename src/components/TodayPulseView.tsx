@@ -15,7 +15,6 @@ import {
   GitBranch,
   Plus,
   Receipt,
-  RotateCcw,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -28,10 +27,12 @@ import {
 import {
   buildLedgerAggregate,
   computeLiquiditySummary,
-  computePartyBalances,
+  knownPartyBalances,
+  overdueRial,
   monthlyNetSalesRial,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
+import { awaitsApproval } from '../engine/approvals.ts';
 import { biAccessFromAuth, type BiData } from '../engine/biQuery.ts';
 import { jalaliDateLabel, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
@@ -39,6 +40,7 @@ import type { PodHandoffItem, RoleId } from '../engine/osContracts.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { isWithinShiftWindow, ROLE_WORKSPACES } from '../engine/policies.ts';
 import type { InvoiceRecord, SourceTrace } from '../engine/types.ts';
+import { INVOICE_TYPE_FA, invoiceEffect } from '../engine/invoiceEffect.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import {
@@ -47,7 +49,6 @@ import {
   getQuickActionsForRole,
 } from '../services/homeAggregation.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
-import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { AiBriefingCard } from './home/AiBriefingCard.tsx';
 import { type HomeInspectorPayload, KpiDetailPanel } from './home/KpiDetailPanel.tsx';
 import {
@@ -58,8 +59,10 @@ import { OnboardingGuideCard, useOnboardingGuideOpen } from './experience/Onboar
 import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { AdaptiveMissionControl } from './home/AdaptiveMissionControl.tsx';
+import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { DetailSections, type DetailSectionInput } from './os/DetailSections.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 import { CalmHome } from './home/CalmHome.tsx';
 
 export type QuickActionKind =
@@ -83,7 +86,6 @@ interface TodayPulseViewProps {
   onOpenAdvisor: () => void;
   onConfirmDraft: (invoiceId: string) => void;
   onDiscardDraft: (invoiceId: string) => void | Promise<void>;
-  onReverseInvoice: (invoiceId: string) => void;
   onInspectTrace: (trace: SourceTrace) => void;
   onSelectInvoice: (invoice: InvoiceRecord) => void;
   onCreatePodHandoff?: (
@@ -138,7 +140,6 @@ export function TodayPulseView({
   onOpenAdvisor,
   onConfirmDraft,
   onDiscardDraft,
-  onReverseInvoice,
   onInspectTrace,
   onSelectInvoice,
   onCreatePodHandoff,
@@ -204,7 +205,6 @@ export function TodayPulseView({
   const [taskTitle, setTaskTitle] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState(workspace.users[0]?.id ?? '');
   const [taskBusy, setTaskBusy] = useState(false);
-  const { run, isBusy } = useAsyncAction();
   // The calm home shows three cards; the detailed sections wait behind one disclosure and remember the choice.
   const [detailsOpen, setDetailsOpen] = useState(() => {
     try {
@@ -272,16 +272,9 @@ export function TodayPulseView({
   const partyBalances = useMemo(
     () =>
       ledger
-        ? computePartyBalances(
-            workspace.parties,
-            workspace.invoices,
-            workspace.checks,
-            workspace.journalEntries,
-            today,
-            ledger
-          )
+        ? knownPartyBalances(workspace, today, ledger)
         : [],
-    [ledger, workspace.parties, workspace.invoices, workspace.checks, workspace.journalEntries, today]
+    [ledger, workspace, today]
   );
   // "Ask your data" reads the same scoped snapshot the rest of the page does, and is told what this person may see.
   const biData = useMemo<BiData>(
@@ -293,7 +286,7 @@ export function TodayPulseView({
       checks: workspace.checks,
       products: workspace.products,
       warehouses: workspace.warehouses,
-      inventoryMovements: workspace.inventoryMovements,
+      warehouseStock: workspace.warehouseStock,
       users: workspace.users,
       journalEntries: workspace.journalEntries,
     }),
@@ -314,7 +307,7 @@ export function TodayPulseView({
     [partyBalances]
   );
   const draftInvoices = useMemo(
-    () => workspace.invoices.filter((i) => i.status === 'draft'),
+    () => workspace.invoices.filter(awaitsApproval),
     [workspace.invoices]
   );
   const recentConfirmed = useMemo(
@@ -1245,7 +1238,7 @@ export function TodayPulseView({
                   {overdueParties.slice(0, 2).map((p) => (
                     <div key={p.partyId} className="py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[var(--status-warning)] font-medium tabular-nums">
-                        تأخیر {toPersianDigits(p.maxOverdueDays)} روزه «{p.partyName}» ({formatToman(p.netReceivableRial)})
+                        تأخیر {toPersianDigits(p.maxOverdueDays)} روزه «{p.partyName}» ({formatToman(overdueRial(p))})
                       </span>
                       <button
                         type="button"
@@ -1387,6 +1380,9 @@ export function TodayPulseView({
                   </div>
                 </button>
                 <div className="flex items-center gap-2 shrink-0">
+                  {workspace.heldDrafts?.[inv.id] ? (
+                    <span className="text-xs text-[var(--text-secondary)]" title={workspace.heldDrafts[inv.id].reasonFa}>منتظر تأیید همکار</span>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmingInvoice(inv)}
@@ -1394,14 +1390,17 @@ export function TodayPulseView({
                   >
                     تأیید و ثبت
                   </button>
-                  <button
-                    type="button"
-                    disabled={isBusy(`discard:${inv.id}`)}
-                    onClick={() => void run(`discard:${inv.id}`, async () => onDiscardDraft(inv.id))}
-                    className="disabled:opacity-50 min-h-[38px] px-3 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer"
+                  )}
+                  {(workspace.heldDrafts?.[inv.id]?.mayDiscard ?? true) && (
+                  <ConfirmAction
+                    question={`پیش‌نویس ${inv.number} «${inv.partyName}» حذف شود؟`}
+                    confirmLabel="بله، حذف شود"
+                    onConfirm={async () => onDiscardDraft(inv.id)}
+                    className="min-h-[38px] px-3 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer"
                   >
-                    لغو
-                  </button>
+                    حذف
+                  </ConfirmAction>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1423,14 +1422,6 @@ export function TodayPulseView({
                   <div className="text-xs text-[var(--text-secondary)] tabular-nums mt-0.5">
                     ثبت‌شده · {jalaliDateLabel(inv.issueDateIso)} · {formatToman(inv.grandTotalRial)}
                   </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReverseInvoice(inv.id)}
-                  className="min-h-[38px] px-3.5 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:text-[var(--status-danger)] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>برگردان</span>
                 </button>
               </div>
             )}</PagedItems>
@@ -1712,11 +1703,7 @@ export function TodayPulseView({
         }
       >
         {confirmingInvoice && (() => {
-          const isSale = confirmingInvoice.type === 'sale';
-          const cashPortion = confirmingInvoice.paidCashRial + confirmingInvoice.paidBankRial;
-          const liquidDelta =
-            cashPortion > 0 ? (isSale ? cashPortion : -cashPortion) : 0;
-          const totalUnits = confirmingInvoice.lines.reduce((s, l) => s + l.qty, 0);
+          const effect = invoiceEffect(confirmingInvoice, workspace.partyBalances ? null : liquidity?.totalLiquidRial ?? null);
           return (
             <div className="space-y-4">
               <div className="text-2xl font-bold tabular-nums text-[var(--brand-primary)]">
@@ -1725,16 +1712,14 @@ export function TodayPulseView({
 
               <InlineDecisionTwin
                 summary={{
-                  directionLabelFa: isSale ? 'فاکتور فروش' : 'فاکتور خرید',
-                  liquidDeltaRial: liquidDelta,
-                  projectedLiquidAfterRial: (liquidity?.totalLiquidRial ?? 0) + liquidDelta,
-                  inventoryDeltaLabelFa: `${isSale ? 'کاهش' : 'افزایش'} ${toPersianDigits(totalUnits)} واحد در انبار`,
-                  warningFa:
-                    liquidDelta === 0
-                      ? 'این سند به‌صورت نسیه یا چک ثبت می‌شود و فعلاً تغییر لحظه‌ای در موجودی نقد ایجاد نمی‌کند.'
-                      : undefined,
+                  directionLabelFa: INVOICE_TYPE_FA[confirmingInvoice.type],
+                  liquidDeltaRial: effect.cashDeltaRial,
+                  projectedLiquidAfterRial: effect.cashAfterRial,
+                  inventoryDeltaLabelFa: effect.stockFa,
                 }}
               />
+
+              <SaleCreditLine sale={{ invoiceId: confirmingInvoice.id }} />
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-[var(--text-secondary)]">اقلام سند</div>

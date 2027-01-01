@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
 import type { RoleId } from '../engine/osContracts.ts';
+import { WAREHOUSE_ROLES } from '../engine/policies.ts';
 
 export interface NewUserInput {
   name: string;
@@ -13,8 +14,6 @@ const FIELD = 'w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg-canvas)] border 
 const LABEL = 'block text-[var(--text-secondary)] mb-1';
 const SUBMIT =
   'min-h-[40px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50';
-/** Roles whose work is limited to the warehouses assigned to them. */
-const WAREHOUSE_ROLES = new Set<RoleId>(['warehouse', 'buyer', 'sales', 'medical_plugin']);
 
 function useSubmit() {
   const [busy, setBusy] = useState(false);
@@ -59,6 +58,9 @@ export function AddUserForm({
       aria-label="افزودن همکار"
       onSubmit={(e) =>
         run(e, async () => {
+          if (picksWarehouse && warehouseIds.length === 0) {
+            throw new Error('دست‌کم یک انبار را برای این همکار انتخاب کنید؛ بدون آن نه موجودی می‌بیند و نه می‌تواند سندی ثبت کند.');
+          }
           await onCreateUser({
             name,
             phoneOrEmail,

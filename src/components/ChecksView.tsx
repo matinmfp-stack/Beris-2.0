@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bell, Camera, CheckCircle2, Clock, CreditCard, Landmark, Plus, Repeat, Sparkles, XCircle } from 'lucide-react';
+import { AlertTriangle, Bell, Camera, CheckCircle2, Clock, CreditCard, Landmark, Plus, Repeat, Sparkles, Undo2, XCircle } from 'lucide-react';
 import { getCheckReminderStage } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
 import type { CheckRecord, CheckStatus, Party } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
-import { chequeClearedQuestion } from './chequeWords.ts';
+import { CHEQUE_STATUS_FA, chequeClearedQuestion, chequeStatusLabel } from './chequeWords.ts';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
@@ -27,32 +27,37 @@ const STATUS_META: Record<
   { label: string; colorClass: string; icon: typeof Clock }
 > = {
   in_flow: {
-    label: 'در جریان',
+    label: CHEQUE_STATUS_FA.in_flow,
     colorClass: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
     icon: Clock,
   },
   deposited: {
-    label: 'خوابانده',
+    label: CHEQUE_STATUS_FA.deposited,
     colorClass: 'text-slate-700 dark:text-slate-300 bg-slate-500/12',
     icon: Landmark,
   },
   cleared: {
-    label: 'وصول شده',
+    label: CHEQUE_STATUS_FA.cleared,
     colorClass: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
     icon: CheckCircle2,
   },
   bounced: {
-    label: 'برگشتی',
+    label: CHEQUE_STATUS_FA.bounced,
     colorClass: 'text-red-700 dark:text-red-300 bg-red-500/12',
     icon: AlertTriangle,
   },
   endorsed: {
-    label: 'واگذار شده',
+    label: CHEQUE_STATUS_FA.endorsed,
     colorClass: 'text-teal-700 dark:text-teal-300 bg-teal-500/12',
     icon: Repeat,
   },
+  returned: {
+    label: CHEQUE_STATUS_FA.returned,
+    colorClass: 'text-[var(--text-secondary)] bg-black/5 dark:bg-white/10',
+    icon: Undo2,
+  },
   cancelled: {
-    label: 'باطل‌شده',
+    label: CHEQUE_STATUS_FA.cancelled,
     colorClass: 'text-[var(--text-secondary)] bg-black/5 dark:bg-white/10',
     icon: XCircle,
   },
@@ -227,7 +232,7 @@ export function ChecksView({
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto">
-              {(['all', 'in_flow', 'deposited', 'cleared', 'bounced', 'endorsed'] as const).map((st) => (
+              {(['all', 'in_flow', 'deposited', 'cleared', 'bounced', 'endorsed', 'returned'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -297,7 +302,7 @@ export function ChecksView({
                       <span className="font-semibold tabular-nums">{jalaliDateLabel(chk.dueDateIso)}</span>
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium ${meta.colorClass}`}>
                         <StatusIcon className="w-3 h-3" />
-                        {meta.label}
+                        {chequeStatusLabel(chk)}
                       </span>
                     </div>
                     <div className="font-semibold text-sm mt-2 truncate">{chk.partyName}</div>
@@ -351,10 +356,13 @@ export function ChecksView({
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-sm">{chk.partyName}</span>
+                    {/* The press itself is answered by the row. */}
+                    <button type="button" aria-label={`${chk.partyName}، چک ${toPersianDigits(chk.serialNumber)}`} className="font-semibold text-sm text-start cursor-pointer">
+                      {chk.partyName}
+                    </button>
                     <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-md font-medium ${meta.colorClass}`}>
                       <StatusIcon className="w-3.5 h-3.5" />
-                      {meta.label}
+                      {chequeStatusLabel(chk)}
                     </span>
                     {pRisk && pRisk.bouncedChecksCount > 0 && (
                       <span className="text-xs text-[var(--status-danger)] font-medium">
@@ -370,6 +378,12 @@ export function ChecksView({
                     <span>{chk.bankName}</span>
                     <span>·</span>
                     <span>سررسید {jalaliDateLabel(chk.dueDateIso)}</span>
+                    {chk.status === 'bounced' && chk.bounceReason && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[var(--status-danger)]">علت برگشت: {chk.bounceReason}</span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -401,7 +415,7 @@ export function ChecksView({
                         className="min-h-[38px] px-3 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium flex items-center gap-1 cursor-pointer"
                       >
                         <Bell className="w-3.5 h-3.5" />
-                        <span>ارسال یادآوری سررسید</span>
+                        <span>متن یادآوری سررسید</span>
                       </button>
                     )}
                     <ConfirmAction

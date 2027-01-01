@@ -1,4 +1,5 @@
 import type { EffectivePermissionContext } from '../engine/authorization.ts';
+import type { HeldDrafts } from '../engine/approvals.ts';
 import type {
   PayrollRun,
   RoleWorkspaceConfig,
@@ -22,14 +23,17 @@ import type {
   LoanObligation,
   OcrReviewItem,
   Party,
+  PartyBalanceSummary,
   PartyActivity,
   PaymentPromise,
   Product,
   ProductBatch,
   ProductSupplierLink,
+  StockClaimRow,
   StockValuationLayer,
   UserAccount,
   Warehouse,
+  WarehouseStockRow,
 } from '../engine/types.ts';
 import type { WorkTask } from './workCenter.ts';
 
@@ -45,17 +49,30 @@ export interface WorkspaceSnapshot {
    * something is recorded; a screen whose mark is behind loads again (see `src/lib/liveWorkspace.ts`).
    */
   changeMark?: string;
+  /** Names this load, so the next one can bring only what changed (see `src/lib/workspaceDelta.ts`). */
+  syncId?: string;
   business: Business & { demoUnlocked?: boolean };
   businesses: Array<Business & { demoUnlocked?: boolean }>;
   users: UserAccount[];
   parties: Party[];
+  /** Balances worked out by the server for somebody who does not see the journal; a party not listed has a balance that is not theirs to see. */
+  partyBalances?: PartyBalanceSummary[];
+  /** Drafts on this person's screen that somebody else has to post; absent when there is none. */
+  heldDrafts?: HeldDrafts;
   partyActivities?: PartyActivity[];
   products: Product[];
   productSuppliers?: ProductSupplierLink[];
   warehouses: Warehouse[];
+  /** Where goods can be sent, for somebody who sees only their own warehouses; names and nothing more. */
+  transferTargets?: Array<Pick<Warehouse, 'id' | 'name'>>;
   batches: ProductBatch[];
   stockValuationLayers?: StockValuationLayer[];
+  /** The latest movements only; stock is never added up from them. */
   inventoryMovements: InventoryMovement[];
+  /** Stock of each warehouse the viewer sees; absent when the business has one warehouse. */
+  warehouseStock?: WarehouseStockRow[];
+  /** Reserved, quarantined and ordered goods of the warehouses the viewer sees. */
+  stockClaims?: StockClaimRow[];
   contracts: InstitutionalContract[];
   invoices: InvoiceRecord[];
   checks: CheckRecord[];

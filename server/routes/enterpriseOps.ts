@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { db } from '../db.ts';
 import {
@@ -28,6 +28,7 @@ import {
   resolveQualityInspectionTx,
   runThreeWayMatchTx,
 } from '../services/procurementService.ts';
+import { createReorderDraftsTx } from '../services/reorderDraftService.ts';
 import { createReceiptInvoiceDraftTx } from '../services/receiptLinkService.ts';
 import { createReturnCreditDraftTx } from '../services/returnLinkService.ts';
 import {
@@ -80,6 +81,22 @@ function handleErr(
 function actorFrom(req: AuthenticatedRequest) {
   const s = req.session!;
   return { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role };
+}
+
+/** Runs one service for a request: the same request sent again with its key gets the first answer and changes nothing. */
+function answerOnce(req: AuthenticatedRequest, res: Response, failFa: string, statusCode: number, run: () => unknown): void {
+  try {
+    const result = executeIdempotentMutation(db, {
+      businessId: req.session!.businessId,
+      idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+      method: req.method,
+      path: req.path,
+      execute: () => ({ statusCode, body: run() }),
+    });
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    handleErr(res, err, failFa);
+  }
 }
 
 export function registerEnterpriseOpsRoutes(app: Express): void {
@@ -247,13 +264,21 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requirePermission('procurement.request.approve'),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          decidePurchaseRequisitionTx(db, actorFrom(req), {
-            prId: String(req.params.id),
-            decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
-            reason: req.body?.reason,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: decidePurchaseRequisitionTx(db, actorFrom(req), {
+              prId: String(req.params.id),
+              decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
+              reason: req.body?.reason,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در تصمیم‌گیری روی درخواست خرید.');
       }
@@ -277,6 +302,23 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       handleErr(res, err, 'خطا در صدور سفارش خرید.');
+    }
+  });
+
+  // Order drafts for goods that run low. Posts nothing: each draft waits for a person to fill in, change or approve it.
+  app.post('/api/enterprise/procurement/reorder-drafts', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({ statusCode: 201, body: createReorderDraftsTx(db, actorFrom(req)) }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      handleErr(res, err, 'خطا در ساخت پیش‌نویس سفارش خرید.');
     }
   });
 
@@ -319,14 +361,24 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     }),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          resolveQualityInspectionTx(db, actorFrom(req), {
-            inspectionId: String(req.params.id),
-            acceptedQty: Number(req.body?.acceptedQty ?? 0),
-            damagedQty: Number(req.body?.damagedQty ?? 0),
-            notes: req.body?.notes,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: resolveQualityInspectionTx(db, actorFrom(req), {
+              inspectionId: String(req.params.id),
+              acceptedQty: Number(req.body?.acceptedQty ?? 0),
+              damagedQty: Number(req.body?.damagedQty ?? 0),
+              notes: req.body?.notes,
+              lotNumber: req.body?.lotNumber,
+              expiryDateIso: req.body?.expiryDateIso,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در ثبت نتیجه کنترل کیفیت.');
       }
@@ -417,16 +469,12 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.settlement.reverse'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(
-          reverseSettlementPaymentTx(db, actorFrom(req), {
-            paymentId: String(req.params.id),
-            reason: String(req.body?.reason ?? ''),
-          })
-        );
-      } catch (err) {
-        handleErr(res, err, 'خطا در برگردان سند تسویه.');
-      }
+      answerOnce(req, res, 'خطا در برگردان سند تسویه.', 200, () =>
+        reverseSettlementPaymentTx(db, actorFrom(req), {
+          paymentId: String(req.params.id),
+          reason: String(req.body?.reason ?? ''),
+        })
+      );
     }
   );
 
@@ -589,14 +637,22 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     }),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          updateDeliveryStatusTx(db, actorFrom(req), {
-            deliveryId: String(req.params.id),
-            status: req.body?.status === 'failed' || req.body?.status === 'returned' ? req.body.status : 'delivered',
-            proofOfDeliveryNote: req.body?.proofOfDeliveryNote,
-            failureReason: req.body?.failureReason,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: updateDeliveryStatusTx(db, actorFrom(req), {
+              deliveryId: String(req.params.id),
+              status: req.body?.status === 'failed' || req.body?.status === 'returned' ? req.body.status : 'delivered',
+              proofOfDeliveryNote: req.body?.proofOfDeliveryNote,
+              failureReason: req.body?.failureReason,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در ثبت وضعیت تحویل.');
       }
@@ -613,11 +669,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
   });
 
   app.post('/api/enterprise/treasury/accounts', requireAuth, requirePermission('finance.bank_reconciliation.manage'), (req: AuthenticatedRequest, res) => {
-    try {
-      res.status(201).json(createBankAccountTx(db, actorFrom(req), req.body ?? {}));
-    } catch (err) {
-      handleErr(res, err, 'خطا در ایجاد حساب بانکی.');
-    }
+    answerOnce(req, res, 'خطا در ایجاد حساب بانکی.', 201, () => createBankAccountTx(db, actorFrom(req), req.body ?? {}));
   });
 
   app.post(
@@ -680,11 +732,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.status(201).json(importBankStatementsTx(db, actorFrom(req), req.body ?? {}));
-      } catch (err) {
-        handleErr(res, err, 'خطا در ورود صورت‌حساب بانکی.');
-      }
+      answerOnce(req, res, 'خطا در ورود صورت‌حساب بانکی.', 201, () => importBankStatementsTx(db, actorFrom(req), req.body ?? {}));
     }
   );
 
@@ -693,11 +741,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(runMultiSignalReconciliationTx(db, actorFrom(req), req.body ?? {}));
-      } catch (err) {
-        handleErr(res, err, 'خطا در تطبیق بانکی.');
-      }
+      answerOnce(req, res, 'خطا در تطبیق بانکی.', 200, () => runMultiSignalReconciliationTx(db, actorFrom(req), req.body ?? {}));
     }
   );
 
@@ -706,11 +750,7 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance.bank_reconciliation.manage'),
     (req: AuthenticatedRequest, res) => {
-      try {
-        res.json(reverseStatementMatchTx(db, actorFrom(req), String(req.params.id)));
-      } catch (err) {
-        handleErr(res, err, 'خطا در لغو تطبیق بانکی.');
-      }
+      answerOnce(req, res, 'خطا در لغو تطبیق بانکی.', 200, () => reverseStatementMatchTx(db, actorFrom(req), String(req.params.id)));
     }
   );
 

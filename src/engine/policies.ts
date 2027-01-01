@@ -1,5 +1,6 @@
-import { jalaliDateLabel, todayIsoDate } from './jalali.ts';
+import { JALALI_MONTH_NAMES, jalaliDateLabel, todayIsoDate } from './jalali.ts';
 import { applyBasisPoints, assertNonNegativeRial } from './money.ts';
+import { formatNumberFa, normalizePersianText, parsePersianSpokenAmountToman, toAsciiDigits, toPersianDigits, WORD_NUMBERS } from './persian.ts';
 import type {
   OcrDocumentDraft,
   OcrFieldExtraction,
@@ -347,6 +348,9 @@ export function isWithinShiftWindow(shift: ShiftWindow, nowDate: Date = new Date
   }
 }
 
+/** Roles whose work is limited to the warehouses assigned to them: with none, they see and post nothing. */
+export const WAREHOUSE_ROLES: ReadonlySet<RoleId> = new Set<RoleId>(['warehouse', 'buyer', 'sales', 'medical_plugin']);
+
 export function evaluateActionPolicy(params: {
   policy: UserPolicy;
   amountRial?: number;
@@ -647,11 +651,49 @@ export function payrollHeldBack(line: Omit<PayrollLine, 'employeeId' | 'employee
   };
 }
 
-/** One spelling for a payroll period, so «۱۴۰۵/۹» and "1405-09" are the same month. Other text is only trimmed. */
-export function payrollPeriodKey(periodJalali: string): string {
-  const text = normalizeFaDigitsAndText(periodJalali).replace(/\s+/g, ' ');
-  const month = /^(\d{4})\s?[/\-.]\s?(\d{1,2})$/.exec(text);
-  return month ? `${month[1]}/${month[2].padStart(2, '0')}` : text;
+export const PAYROLL_STATUS_FA: Record<PayrollRun['status'], string> = {
+  draft: 'پیش‌نویس',
+  accountant_review: 'در انتظار بررسی حسابدار',
+  approved: 'تأییدشده',
+  batch_paid: 'پرداخت‌شده',
+  posted: 'ثبت‌شده در دفتر',
+  reversed: 'برگردانده‌شده',
+};
+
+const PERIOD_FILLER_WORDS = new Set(['ماه', 'سال', 'حقوق', 'لیست', 'دوره']);
+const plainLetters = (text: string) => normalizePersianText(text).replace(/آ/g, 'ا');
+const MONTH_BY_NAME = new Map(JALALI_MONTH_NAMES.map((name, index) => [plainLetters(name), index + 1]));
+
+/** The one year and month a payroll period names, in digits («۱۴۰۵/۹», "1405-09") or words («دی ۱۴۰۵»); null when it does not name exactly one. */
+export function parsePayrollPeriod(period: string): { year: number; month: number } | null {
+  const text = plainLetters(String(period ?? ''));
+  const digits = /^(\d{4})\s?[/\-.]\s?(\d{1,2})(?:\s?[/\-.]\s?\d{1,2})?$/.exec(text);
+  let year = Number(digits?.[1]);
+  let month = Number(digits?.[2]);
+  if (!digits) {
+    const words = text
+      .split(' ')
+      .map((w) => (w.length > 3 && w.endsWith('ماه') ? w.slice(0, -3) : w))
+      .filter((w) => !PERIOD_FILLER_WORDS.has(w));
+    const numbers = words.filter((w) => /^\d{4}$/.test(w));
+    const names = words.filter((w) => MONTH_BY_NAME.has(w));
+    if (words.length !== 2 || numbers.length !== 1 || names.length !== 1) return null;
+    year = Number(numbers[0]);
+    month = MONTH_BY_NAME.get(names[0])!;
+  }
+  return year >= 1300 && year < 1500 && month >= 1 && month <= 12 ? { year, month } : null;
+}
+
+/** One spelling for a payroll period, so «۱۴۰۵/۹», "1405-09" and «آذر ۱۴۰۵» are the same month. Text that names no month is only trimmed. */
+export function payrollPeriodKey(period: string): string {
+  const read = parsePayrollPeriod(period);
+  return read ? `${read.year}/${String(read.month).padStart(2, '0')}` : normalizePersianText(String(period ?? ''));
+}
+
+/** The period as people say it: «دی ۱۴۰۵». Old text that names no month is shown as it was written. */
+export function payrollPeriodLabel(period: string): string {
+  const read = parsePayrollPeriod(period);
+  return read ? `${JALALI_MONTH_NAMES[read.month - 1]} ${toPersianDigits(read.year)}` : period;
 }
 
 export function computePayrollRun(input: ComputePayrollRunInput): PayrollRun {
@@ -704,151 +746,202 @@ export interface ParsedNaturalPolicyCommand {
   summaryFa: string;
 }
 
-function normalizeFaDigitsAndText(input: string): string {
-  return input
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[ي]/g, 'ی')
-    .replace(/[ك]/g, 'ک')
-    .replace(/,/g, '')
+export interface PolicyCommandReading {
+  command?: ParsedNaturalPolicyCommand;
+  /** An access rule was meant, but this part of it could not be read. */
+  problemFa?: string;
+}
+
+const ROLE_WORDS: Array<{ words: RegExp; role: UserPolicy['role']; titleFa: string }> = [
+  { words: /^(مدیر|مالک)$/, role: 'admin', titleFa: 'مدیر' },
+  { words: /^حسابدار$/, role: 'accountant', titleFa: 'حسابدار' },
+  { words: /^(مسئول خرید|خریدار|تامین)$/, role: 'buyer', titleFa: 'مسئول خرید' },
+  { words: /^انباردار$/, role: 'warehouse', titleFa: 'انباردار' },
+  { words: /^فروشنده$/, role: 'sales', titleFa: 'فروشنده' },
+  { words: /^منابع انسانی$/, role: 'hr', titleFa: 'منابع انسانی' },
+];
+
+/** Words an access rule is made of. Anything else beside a name is taken as part of a name. */
+const RULE_WORDS = new Set(
+  ('را رو از به تا با در بر برای فقط هم و که کن کنید کنم بکن شود بشود باشد نباشد است بده بدهید بگذار بذار بزار ببند ببر ' +
+    'سقف تایید شیفت پورسانت تارگت هدف ماهانه روزانه غیر فعال غیرفعال خارج محدود انبار انبارهای دسترسی ثبت حساب کاربری فروش خرید ' +
+    'اقای اقا خانم خانوم جناب سرکار دکتر مهندس حاج کاربر همکار جدید تازه بیشتر کمتر مبلغ حداکثر ممنوع مجاز ازاد باز قطع ' +
+    'صبح عصر ساعت درصد تومان تومن ریال هزار میلیون میلیارد مدیر مالک حسابدار مسئول خریدار تامین انباردار فروشنده منابع انسانی').split(' ')
+);
+const isRuleWord = (word: string | undefined) => word === undefined || RULE_WORDS.has(word) || word in WORD_NUMBERS || word === 'نیم' || /^[\d.:٪%-]+$/.test(word);
+
+const ruleText = (input: string): string =>
+  normalizePersianText(toAsciiDigits(input))
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/(\d)[٫/](?=\d)/g, '$1.')
+    .replace(/(\d)[٬,،](?=\d{3}(?!\d))/g, '$1')
+    .replace(/[،؛!؟?«»()"]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
+
+/** Where these words stand one after another in the sentence, or -1. */
+function wordsAt(sentence: string[], words: string[], from = 0): number {
+  for (let i = from; i + words.length <= sentence.length; i += 1) {
+    if (words.every((word, k) => sentence[i + k] === word)) return i;
+  }
+  return -1;
+}
+
+/**
+ * Who the rule is for. A part of a name counts only when it can be one person and no other name stands beside it:
+ * «علی احمدی» is never read as «علی رضایی», and «رضایی» is never read as «رضا».
+ */
+function policyPerson(sentence: string[], policies: UserPolicy[]): { person?: UserPolicy; problemFa: string } {
+  const unknown = { problemFa: 'نام این همکار پیدا نشد. نام را همان‌طور که در فهرست کاربران است بنویسید.' };
+  const standsAlone = (at: number, length: number) => isRuleWord(sentence[at - 1]) && isRuleWord(sentence[at + length]);
+  const among = (found: UserPolicy[]) =>
+    found.length === 1
+      ? { person: found[0], problemFa: '' }
+      : { problemFa: `نام را کامل بنویسید: ${found.map((p) => p.fullName).join(' یا ')}؟` };
+
+  const names = policies.map((policy) => ({ policy, parts: ruleText(policy.fullName).split(' ').filter(Boolean) })).filter((n) => n.parts.length > 0);
+  const whole = names.filter(({ parts }) => wordsAt(sentence, parts) >= 0);
+  if (whole.length > 0) {
+    const longest = Math.max(...whole.map((n) => n.parts.length));
+    const fits = whole.filter((n) => n.parts.length === longest && standsAlone(wordsAt(sentence, n.parts), longest));
+    return fits.length > 0 ? among(fits.map((n) => n.policy)) : unknown;
+  }
+
+  const part = names.filter(({ parts }) => [parts[0], parts.slice(1).join(' ')].some((name) => {
+    const words = name.split(' ').filter(Boolean);
+    const at = words.length > 0 && name.length >= 2 ? wordsAt(sentence, words) : -1;
+    return at >= 0 && standsAlone(at, words.length);
+  }));
+  if (part.length > 0) return among(part.map((n) => n.policy));
+  // A word that is neither a rule word nor a known name is a name this business does not have.
+  if (names.some(({ parts }) => parts.some((name) => name.length >= 2 && sentence.includes(name) && !isRuleWord(name)))) return unknown;
+
+  for (const { words, role, titleFa } of ROLE_WORDS) {
+    const at = sentence.findIndex((word, i) => words.test(word) || words.test(`${word} ${sentence[i + 1] ?? ''}`));
+    if (at < 0) continue;
+    const length = words.test(sentence[at]) ? 1 : 2;
+    if (!standsAlone(at, length)) return unknown;
+    const holders = policies.filter((p) => p.role === role);
+    return holders.length > 0 ? among(holders) : { problemFa: `کاربری با نقش «${titleFa}» ندارید.` };
+  }
+  return { problemFa: 'نام همکار را هم بنویسید.' };
+}
+
+/** An amount with its unit. «سقف ۵۰۰» could be toman, thousands or millions, so a bare number is not read. */
+function ruleAmountRial(part: string): number | null {
+  if (/(هزار|میلیون|ملیون|میلیارد|ملیارد)/.test(part)) {
+    const toman = parsePersianSpokenAmountToman(part);
+    return toman === null ? null : toman * 10;
+  }
+  const exact = /(?<![\d.])(\d+) ?(تومان|تومن|ریال)/.exec(part);
+  const rial = exact ? Number(exact[1]) * (exact[2] === 'ریال' ? 1 : 10) : NaN;
+  return Number.isSafeInteger(rial) ? rial : null;
 }
 
 /**
  * Deterministic Persian governance parser: converts commands like
  * «سقف تایید سارا را ۵ میلیون تومان کن» or «شیفت فروشنده را ۸ تا ۱۶ کن»
- * into an explicit UserPolicy patch preview ready for owner confirmation.
+ * into an explicit UserPolicy patch preview ready for owner confirmation. A rule that is understood only in part
+ * is refused with the reason: what somebody may approve is never set from a guess (SHL-02).
  */
+export function readPolicyCommand(
+  rawText: string,
+  policies: UserPolicy[],
+  warehouses: Array<{ id: string; name: string }> = []
+): PolicyCommandReading {
+  const norm = ruleText(rawText);
+  if (norm.length < 6 || policies.length === 0) return {};
+  if (!/(سقف|شیفت|پورسانت|تارگت|هدف|فعال|محدود|انبار|دسترسی|تایید)/.test(norm)) return {};
+
+  const { person: target, problemFa } = policyPerson(norm.split(' '), policies);
+  if (!target) return { problemFa };
+
+  const patch: Partial<UserPolicy> = {};
+  const summaries: string[] = [];
+  const afterHours = /خارج از شیفت/.test(norm);
+  // Each number belongs to the word before it: «انبار ۲ سقف ۱۰ میلیون» has a warehouse and a limit.
+  const parts = norm.replace(/خارج از شیفت/g, ' ').split(/(?=(?:^| )(?:سقف|شیفت|پورسانت|تارگت|هدف|انبار|انبارهای)(?: |$))/).map((part) => part.trim());
+  const partOf = (word: RegExp) => parts.find((part) => word.test(part));
+
+  const limit = partOf(/^سقف/);
+  if (limit !== undefined) {
+    const rial = ruleAmountRial(limit);
+    if (rial === null) return { problemFa: 'مبلغ سقف خوانده نشد. عدد و واحد را پس از «سقف» بنویسید، مثل «سقف ۵ میلیون تومان».' };
+    patch.approvalLimitRial = rial;
+    summaries.push(`سقف تأیید: ${formatNumberFa(Math.round(rial / 10))} تومان`);
+  }
+
+  const shift = partOf(/^شیفت/);
+  if (shift !== undefined) {
+    const range = shift.match(/(\d{1,2})(?::(\d{2}))? ?(?:تا|-|الی) ?(\d{1,2})(?::(\d{2}))?/);
+    const [sH, sM, eH, eM] = range ? [range[1], range[2] ?? '0', range[3], range[4] ?? '0'].map(Number) : [NaN, NaN, NaN, NaN];
+    if (!range || sH > 23 || eH > 23 || sM > 59 || eM > 59) return { problemFa: 'ساعت شیفت خوانده نشد. آن را مثل «شیفت ۸ تا ۱۶» بنویسید.' };
+    const clock = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    patch.shift = { ...target.shift, startTime: clock(sH, sM), endTime: clock(eH, eM), timezone: 'Asia/Tehran' };
+    summaries.push(`شیفت: ${clock(sH, sM)} تا ${clock(eH, eM)} تهران`);
+  }
+
+  const commission = partOf(/^پورسانت/);
+  if (commission !== undefined) {
+    const pct = Number(commission.match(/\d+(?:\.\d+)?/)?.[0] ?? NaN);
+    if (!(pct >= 0 && pct <= 100)) return { problemFa: 'درصد پورسانت خوانده نشد. عددی از ۰ تا ۱۰۰ بنویسید.' };
+    patch.commissionRatePct = pct;
+    summaries.push(`پورسانت: ${pct}٪`);
+  }
+
+  const goal = partOf(/^(تارگت|هدف)/);
+  if (goal !== undefined) {
+    const rial = ruleAmountRial(goal);
+    if (rial === null) return { problemFa: 'مبلغ هدف خوانده نشد. عدد و واحد را پس از «هدف» بنویسید، مثل «هدف ۹۰۰ میلیون تومان».' };
+    patch.monthlyTargetRial = rial;
+    summaries.push(`هدف ماهانه: ${formatNumberFa(Math.round(rial / 10))} تومان`);
+  }
+
+  const off = /غیر ?فعال/.test(norm);
+  if (afterHours) {
+    if (off || /(ببند|نباشد|ممنوع|قطع)/.test(norm)) {
+      patch.canOverrideAfterHours = false;
+      summaries.push('ثبت خارج از شیفت: ممنوع');
+    } else if (/(باز|فعال|مجاز|ازاد)/.test(norm)) {
+      patch.canOverrideAfterHours = true;
+      summaries.push('ثبت خارج از شیفت: مجاز');
+    }
+  } else if (off) {
+    patch.active = false;
+    summaries.push('حساب کاربری: غیرفعال');
+  } else if (/فعال/.test(norm)) {
+    patch.active = true;
+    summaries.push('حساب کاربری: فعال');
+  }
+
+  if (warehouses.length > 0 && /(^| )(انبار|انبارهای|محدود|فقط)( |$)/.test(norm)) {
+    const sentence = norm.split(' ');
+    const named = warehouses.filter((w) => wordsAt(sentence, ruleText(w.name).split(' ')) >= 0);
+    if (named.length > 0) {
+      patch.allowedWarehouseIds = named.map((w) => w.id);
+      summaries.push(`محدود به انبار: ${named.map((w) => w.name).join(' و ')}`);
+    } else if (/(^| )(انبار|انبارهای)( |$)/.test(norm)) {
+      return { problemFa: 'این انبار پیدا نشد. نام آن را همان‌طور که در فهرست انبارهاست بنویسید.' };
+    }
+  }
+
+  if (Object.keys(patch).length === 0) return {};
+  return {
+    command: {
+      userId: target.userId,
+      fullName: target.fullName,
+      patch,
+      summaryFa: `به‌روزرسانی سیاست «${target.fullName}» — ${summaries.join(' · ')}`,
+    },
+  };
+}
+
 export function parseNaturalPolicyCommand(
   rawText: string,
   policies: UserPolicy[],
   warehouses: Array<{ id: string; name: string }> = []
 ): ParsedNaturalPolicyCommand | null {
-  const norm = normalizeFaDigitsAndText(rawText);
-  if (norm.length < 6 || policies.length === 0) return null;
-
-  const isPolicyIntent =
-    /(سقف|شیفت|پورسانت|تارگت|هدف|غیرفعال|فعال|خارج از شیفت|محدود|انبار|دسترسی|تایید)/.test(norm);
-  if (!isPolicyIntent) return null;
-
-  const roleKeywords: Array<{ kw: RegExp; role: UserPolicy['role'] }> = [
-    { kw: /(مدیر|مالک)/, role: 'admin' },
-    { kw: /حسابدار/, role: 'accountant' },
-    { kw: /(مسئول خرید|خریدار|تامین)/, role: 'buyer' },
-    { kw: /انباردار/, role: 'warehouse' },
-    { kw: /فروشنده/, role: 'sales' },
-    { kw: /منابع انسانی/, role: 'hr' },
-  ];
-
-  let target = policies.find((p) => {
-    const cleanName = normalizeFaDigitsAndText(p.fullName);
-    const firstName = cleanName.split(/\s+/)[0] || '';
-    return (cleanName && norm.includes(cleanName)) || (firstName.length >= 2 && norm.includes(firstName));
-  });
-
-  if (!target) {
-    const matchedRole = roleKeywords.find((rk) => rk.kw.test(norm));
-    if (matchedRole) {
-      target = policies.find((p) => p.role === matchedRole.role);
-    }
-  }
-  if (!target) return null;
-
-  const patch: Partial<UserPolicy> = {};
-  const summaries: string[] = [];
-
-  // Approval limit in Toman / Rial
-  if (/سقف/.test(norm)) {
-    const numMatch = norm.match(/(\d+(?:\.\d+)?)\s*(میلیارد|میلیون|هزار)?\s*(تومان|ریال)?/);
-    if (numMatch) {
-      let val = Number.parseFloat(numMatch[1]);
-      const unit = numMatch[2] || '';
-      const currency = numMatch[3] || 'تومان';
-      if (unit === 'میلیارد') val *= 1_000_000_000;
-      else if (unit === 'میلیون') val *= 1_000_000;
-      else if (unit === 'هزار') val *= 1_000;
-      const rial = Math.max(0, Math.round(currency === 'ریال' ? val : val * 10));
-      patch.approvalLimitRial = rial;
-      summaries.push(`سقف تأیید: ${Math.round(rial / 10).toLocaleString('fa-IR')} تومان`);
-    }
-  }
-
-  // Shift window e.g. "شیفت فروشنده را 8 تا 16 کن"
-  if (/شیفت/.test(norm)) {
-    const rangeMatch = norm.match(/(\d{1,2})(?::(\d{2}))?\s*(?:تا|-|الی)\s*(\d{1,2})(?::(\d{2}))?/);
-    if (rangeMatch) {
-      const sH = String(Math.min(23, Number.parseInt(rangeMatch[1], 10))).padStart(2, '0');
-      const sM = String(Math.min(59, Number.parseInt(rangeMatch[2] || '0', 10))).padStart(2, '0');
-      const eH = String(Math.min(23, Number.parseInt(rangeMatch[3], 10))).padStart(2, '0');
-      const eM = String(Math.min(59, Number.parseInt(rangeMatch[4] || '0', 10))).padStart(2, '0');
-      patch.shift = {
-        ...target.shift,
-        startTime: `${sH}:${sM}`,
-        endTime: `${eH}:${eM}`,
-        timezone: 'Asia/Tehran',
-      };
-      summaries.push(`شیفت: ${sH}:${sM} تا ${eH}:${eM} تهران`);
-    }
-  }
-
-  // Commission percentage
-  if (/پورسانت/.test(norm)) {
-    const commMatch = norm.match(/پورسانت[^\d]*(\d+(?:\.\d+)?)/) || norm.match(/(\d+(?:\.\d+)?)\s*(?:درصد|%)/);
-    if (commMatch) {
-      const pct = Math.max(0, Math.min(100, Number.parseFloat(commMatch[1])));
-      patch.commissionRatePct = pct;
-      summaries.push(`پورسانت: ${pct}٪`);
-    }
-  }
-
-  // Monthly sales target
-  if (/(تارگت|هدف)/.test(norm)) {
-    const tMatch = norm.match(/(\d+(?:\.\d+)?)\s*(میلیارد|میلیون|هزار)?\s*(تومان|ریال)?/);
-    if (tMatch) {
-      let val = Number.parseFloat(tMatch[1]);
-      if (tMatch[2] === 'میلیارد') val *= 1_000_000_000;
-      else if (tMatch[2] === 'میلیون') val *= 1_000_000;
-      else if (tMatch[2] === 'هزار') val *= 1_000;
-      const rial = Math.max(0, Math.round(tMatch[3] === 'ریال' ? val : val * 10));
-      patch.monthlyTargetRial = rial;
-      summaries.push(`هدف ماهانه: ${Math.round(rial / 10).toLocaleString('fa-IR')} تومان`);
-    }
-  }
-
-  // After hours override toggle
-  if (/خارج از شیفت/.test(norm)) {
-    if (/(ببند|غیرفعال|نباشد|ممنوع|قطع)/.test(norm)) {
-      patch.canOverrideAfterHours = false;
-      summaries.push('ثبت خارج از شیفت: ممنوع');
-    } else if (/(باز|فعال|مجاز|آزاد)/.test(norm)) {
-      patch.canOverrideAfterHours = true;
-      summaries.push('ثبت خارج از شیفت: مجاز');
-    }
-  } else if (/غیرفعال/.test(norm)) {
-    patch.active = false;
-    summaries.push('حساب کاربری: غیرفعال');
-  } else if (/فعال/.test(norm) && !/خارج از شیفت/.test(norm)) {
-    patch.active = true;
-    summaries.push('حساب کاربری: فعال');
-  }
-
-  // Warehouse scoping
-  if (/انبار/.test(norm) && warehouses.length > 0) {
-    const matchedWh = warehouses.find((w) => norm.includes(normalizeFaDigitsAndText(w.name)));
-    if (matchedWh) {
-      patch.allowedWarehouseIds = [matchedWh.id];
-      summaries.push(`محدود به انبار: ${matchedWh.name}`);
-    }
-  }
-
-  if (Object.keys(patch).length === 0) return null;
-
-  return {
-    userId: target.userId,
-    fullName: target.fullName,
-    patch,
-    summaryFa: `به‌روزرسانی سیاست «${target.fullName}» — ${summaries.join(' · ')}`,
-  };
+  return readPolicyCommand(rawText, policies, warehouses).command ?? null;
 }
 
 export interface ApprovalFatigueResult {

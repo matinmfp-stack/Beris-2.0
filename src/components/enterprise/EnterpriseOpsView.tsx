@@ -8,26 +8,31 @@ import {
   LifeBuoy,
   PackageCheck,
   RefreshCw,
-  RotateCcw,
   Scale,
   ShieldCheck,
   ShoppingCart,
   Truck,
   Wallet,
 } from 'lucide-react';
+import { roleLabelFa } from '../../engine/auditText.ts';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
-import { fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
+import { ConflictHttpError, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
+import { MoneyInput } from '../forms/MoneyInput.tsx';
+import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { partyOption, productOption, SearchSelect } from '../forms/SearchSelect.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard, GlassSheet } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { SettlementList, type SettlementPayment } from '../SettlementList.tsx';
 import { DocumentCenterTab, type DocumentsOverview } from './DocumentCenterTab.tsx';
 import { SalesLogisticsTab, type SalesLogisticsOverview } from './SalesLogisticsTab.tsx';
 import { SupportReturnsTab, type SupportOverview } from './SupportReturnsTab.tsx';
 import { TreasuryReconcileTab, type TreasuryOverview } from './TreasuryReconcileTab.tsx';
+import { statusWord } from './statusWords.ts';
 import { useAsyncAction } from './useAsyncAction.ts';
-import { ConfirmAction } from '../os/ConfirmAction.tsx';
 
 type EnterpriseTab =
   | 'sales'
@@ -104,22 +109,12 @@ interface ProcurementOverview {
     grandTotalRial: number;
     receipts: Array<{ id: string; number: string }>;
   }>;
+  supplierClaims?: Array<{ receiptId: string; receiptNumber: string; supplierName: string; productId: string; productName: string; qty: number; valueRial: number }>;
   permissions: { canApprove: boolean; canReceive: boolean; canMatch: boolean };
 }
 
 interface SettlementOverview {
-  payments: Array<{
-    id: string;
-    direction: string;
-    partyName: string;
-    dateIso: string;
-    method: string;
-    totalAmountRial: number;
-    allocatedAmountRial: number;
-    unallocatedAmountRial: number;
-    status: string;
-    notes: string;
-  }>;
+  payments: SettlementPayment[];
   openInvoices: Array<{
     invoiceId: string;
     number: string;
@@ -164,6 +159,12 @@ interface OrgOverview {
   isOwner: boolean;
 }
 
+const PICK_CLASS = 'w-full min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]';
+const FIELD_CLASS =
+  'w-full mt-1 min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]';
+const GRN_FIELD_CLASS =
+  'w-full mt-1 min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] px-2.5 text-xs text-[var(--text-primary)]';
+
 interface EnterpriseOpsViewProps {
   workspace: WorkspaceSnapshot;
   authToken: string | null;
@@ -199,6 +200,11 @@ export function EnterpriseOpsView({
   const [tab, setTab] = useState<EnterpriseTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // The lists are long: a refusal at the top of the page is brought to the person who pressed a button further down.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (errorMsg) errorRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [errorMsg]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [salesData, setSalesData] = useState<SalesLogisticsOverview | null>(null);
@@ -211,16 +217,16 @@ export function EnterpriseOpsView({
 
   // Quick PR form state
   const [prProductId, setPrProductId] = useState('');
-  const [prQty, setPrQty] = useState('1');
-  const [prPriceRial, setPrPriceRial] = useState('');
+  const [prQty, setPrQty] = useState<number | null>(1);
+  const [prPriceRial, setPrPriceRial] = useState<number | null>(null);
   const [grnPoId, setGrnPoId] = useState<string | null>(null);
   const [grnSubmitting, setGrnSubmitting] = useState(false);
   const [grnError, setGrnError] = useState<string | null>(null);
+  const [grnInvoiceConflict, setGrnInvoiceConflict] = useState(false);
   const [grnLineValues, setGrnLineValues] = useState<Record<string, {
-    acceptedQty: string;
-    quarantinedQty: string;
-    damagedQty: string;
-    unitCostRial: string;
+    acceptedQty: number | null;
+    quarantinedQty: number | null;
+    damagedQty: number | null;
     lotNumber?: string;
     expiryDateIso?: string;
   }>>({});
@@ -235,8 +241,8 @@ export function EnterpriseOpsView({
   // Quick Mixed Settlement form state
   const [stDirection, setStDirection] = useState<'receive' | 'pay'>('receive');
   const [stPartyId, setStPartyId] = useState('');
-  const [stCashRial, setStCashRial] = useState('');
-  const [stBankRial, setStBankRial] = useState('');
+  const [stCashRial, setStCashRial] = useState<number | null>(null);
+  const [stBankRial, setStBankRial] = useState<number | null>(null);
   const [stInvoiceId, setStInvoiceId] = useState('');
 
   // Quick Dept / Position / Assignment state
@@ -369,14 +375,28 @@ export function EnterpriseOpsView({
     ]);
   };
 
+  const viewRef = useRef<HTMLDivElement>(null);
+  const grnFormRef = useRef<HTMLDivElement>(null);
+
+  const productOptions = useMemo(() => workspace.products.map(productOption), [workspace.products]);
+  const partyOptions = useMemo(() => workspace.parties.map(partyOption), [workspace.parties]);
+
   const handleCreatePr = async () => {
-    const product = workspace.products.find((p) => p.id === prProductId) ?? workspace.products[0];
+    if (goToUnreadNumber(viewRef.current)) return;
+    const product = workspace.products.find((p) => p.id === prProductId);
     if (!product) {
-      setErrorMsg(t('ابتدا حداقل یک کالا تعریف کنید.', 'Create at least one product first.'));
+      setErrorMsg(
+        workspace.products.length === 0
+          ? t('ابتدا حداقل یک کالا تعریف کنید.', 'Create at least one product first.')
+          : t('کالای درخواست را انتخاب کنید.', 'Choose the product to request.')
+      );
       return;
     }
-    const qty = Math.max(1, Math.trunc(Number(prQty) || 1));
-    const unitPriceRial = prPriceRial ? Math.max(0, Math.trunc(Number(prPriceRial))) : product.costPriceRial;
+    if (prQty === null) {
+      setErrorMsg(t('تعداد را بنویسید.', 'Write the quantity.'));
+      return;
+    }
+    const unitPriceRial = prPriceRial ?? product.costPriceRial;
     try {
       await runAction('pr:create', async (idempotencyKey) => {
         await mutateApiJson({
@@ -384,10 +404,11 @@ export function EnterpriseOpsView({
           method: 'POST',
           token: authToken,
           idempotencyKey,
-          body: { lines: [{ productId: product.id, qty, unitPriceRial }] },
+          body: { lines: [{ productId: product.id, qty: prQty, unitPriceRial }] },
         });
-        setPrQty('1');
-        setPrPriceRial('');
+        setPrProductId('');
+        setPrQty(1);
+        setPrPriceRial(null);
         await notifyOk(t('درخواست خرید (PR) ثبت شد ✓', 'Purchase requisition created ✓'), 'procurement');
       });
     } catch (err) {
@@ -405,14 +426,14 @@ export function EnterpriseOpsView({
     () => (procurement?.inspections ?? []).filter((qc) => qc.status === 'pending'),
     [procurement?.inspections]
   );
-  // One pass over all GRNs: received qty (accepted + quarantined + damaged) per `poId:productId`.
+  // One pass over all GRNs: what each order has brought in, per `poId:productId`. Damaged goods are still owed.
   const receivedQtyByPoProduct = useMemo(() => {
     const totals = new Map<string, number>();
     for (const grn of procurement?.grns ?? []) {
       if (!grn.poId) continue;
       for (const line of grn.lines ?? []) {
         const key = `${grn.poId}:${line.productId}`;
-        totals.set(key, (totals.get(key) ?? 0) + line.acceptedQty + line.quarantinedQty + line.damagedQty);
+        totals.set(key, (totals.get(key) ?? 0) + line.acceptedQty + line.quarantinedQty);
       }
     }
     return totals;
@@ -423,32 +444,32 @@ export function EnterpriseOpsView({
   const openGoodsReceipt = (po: ProcurementOverview['orders'][number]) => {
     setGrnPoId(po.id);
     setGrnError(null);
+    setGrnInvoiceConflict(false);
     setGrnLineValues(Object.fromEntries(po.lines.map((line) => {
       const remainingQty = Math.max(0, line.qty - getPreviouslyReceivedQty(po.id, line.productId));
       return [line.productId, {
-        acceptedQty: String(remainingQty),
-        quarantinedQty: '0',
-        damagedQty: '0',
-        unitCostRial: String(line.unitPriceRial),
+        acceptedQty: remainingQty,
+        quarantinedQty: null,
+        damagedQty: null,
       }];
     })));
   };
 
-  const handlePostGoodsReceipt = async () => {
+  const handlePostGoodsReceipt = async (answer: { separateFromInvoices?: true } = {}) => {
     if (!selectedGrnOrder || !procurement?.permissions.canReceive) return;
+    if (goToUnreadNumber(grnFormRef.current)) return;
     const lines = selectedGrnOrder.lines.map((line) => {
       const values = grnLineValues[line.productId] ?? {
-        acceptedQty: '0',
-        quarantinedQty: '0',
-        damagedQty: '0',
-        unitCostRial: String(line.unitPriceRial),
+        acceptedQty: null,
+        quarantinedQty: null,
+        damagedQty: null,
       };
+      // An empty box means none of the goods arrived that way. What they cost is on the order.
       return {
         productId: line.productId,
-        acceptedQty: Number(values.acceptedQty),
-        quarantinedQty: Number(values.quarantinedQty),
-        damagedQty: Number(values.damagedQty),
-        unitCostRial: Number(values.unitCostRial),
+        acceptedQty: values.acceptedQty ?? 0,
+        quarantinedQty: values.quarantinedQty ?? 0,
+        damagedQty: values.damagedQty ?? 0,
         ...(isTracked(line.productId)
           ? { lotNumber: values.lotNumber?.trim() ?? '', expiryDateIso: values.expiryDateIso ?? '' }
           : {}),
@@ -460,14 +481,10 @@ export function EnterpriseOpsView({
         getPreviouslyReceivedQty(selectedGrnOrder.id, line.productId)
       );
       const physicalQty = line.acceptedQty + line.quarantinedQty + line.damagedQty;
-      return !Number.isSafeInteger(line.acceptedQty) || line.acceptedQty < 0 ||
-        !Number.isSafeInteger(line.quarantinedQty) || line.quarantinedQty < 0 ||
-        !Number.isSafeInteger(line.damagedQty) || line.damagedQty < 0 ||
-        !Number.isSafeInteger(line.unitCostRial) || line.unitCostRial < 0 ||
-        !Number.isSafeInteger(physicalQty) || physicalQty > remaining;
+      return physicalQty > remaining;
     });
     if (invalidLine) {
-      setGrnError(t('مقادیر باید عدد صحیح و نامنفی باشند و از مانده سفارش بیشتر نشوند.', 'Enter whole non-negative quantities within the remaining order quantity.'));
+      setGrnError(t('مقدار دریافتی از مانده سفارش بیشتر است.', 'The received quantity is more than what remains of the order.'));
       return;
     }
     const receivedLines = lines.filter((line) =>
@@ -485,6 +502,7 @@ export function EnterpriseOpsView({
 
     setGrnSubmitting(true);
     setGrnError(null);
+    setGrnInvoiceConflict(false);
     try {
       const url = '/api/enterprise/procurement/grns';
       const method = 'POST' as const;
@@ -493,6 +511,7 @@ export function EnterpriseOpsView({
         supplierId: selectedGrnOrder.supplierId,
         warehouseId: selectedGrnOrder.warehouseId,
         lines: receivedLines,
+        ...answer,
       };
       const queueReceipt = (idempotencyKey: string) => {
         if (!onQueueOfflineMutation) return false;
@@ -538,7 +557,9 @@ export function EnterpriseOpsView({
       await notifyOk(
         t('رسید کالا ثبت شد؛ موجودی سالم به‌روزرسانی شد و اقلام قرنطینه در انتظار کنترل کیفیت هستند.', 'Goods receipt posted. Accepted stock was updated and quarantined items await quality review.'),
         'procurement'
-      );    } catch (err) {
+      );
+    } catch (err) {
+      setGrnInvoiceConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.stockedInvoices));
       setGrnError(err instanceof Error ? err.message : t('ثبت رسید کالا ناموفق بود.', 'Goods receipt could not be posted.'));
     } finally {
       setGrnSubmitting(false);
@@ -552,7 +573,7 @@ export function EnterpriseOpsView({
   const availableMatchInvoices = (Array.isArray(workspace.invoices) ? workspace.invoices : []).filter(
     (invoice) =>
       invoice.type === 'purchase' &&
-      invoice.status !== 'reversed' &&
+      invoice.status === 'draft' &&
       Boolean(selectedMatchOrder) &&
       invoice.partyId === selectedMatchOrder?.supplierId
   );
@@ -564,7 +585,7 @@ export function EnterpriseOpsView({
     const grn = procurement.grns.find((item) => item.id === matchGrnId && item.poId === matchPoId);
     const invoice = workspace.invoices?.find((item) => item.id === matchInvoiceId);
     if (!order || !grn || !invoice || invoice.type !== 'purchase' ||
-        invoice.status === 'reversed' || invoice.partyId !== order.supplierId) {
+        invoice.status !== 'draft' || invoice.partyId !== order.supplierId) {
       setMatchError(t(
         'ترکیب سفارش، رسید و فاکتور معتبر نیست. تأمین‌کننده هر سه سند باید یکسان باشد.',
         'The selected PO, GRN and invoice are not a valid combination. All three documents must belong to the same supplier.'
@@ -608,7 +629,7 @@ export function EnterpriseOpsView({
 
   // The server only accepts an allocation to an invoice of the payment's party whose type
   // matches the direction (receive: sale / purchase_return, pay: purchase / sale_return).
-  const settlementPartyId = stPartyId || workspace.parties[0]?.id || '';
+  const settlementPartyId = stPartyId;
   const allocatableInvoices = (settlements?.openInvoices ?? []).filter(
     (inv) =>
       inv.partyId === settlementPartyId &&
@@ -618,14 +639,15 @@ export function EnterpriseOpsView({
   );
 
   const handleCreateMixedSettlement = async () => {
-    const partyId = stPartyId || workspace.parties[0]?.id;
+    if (goToUnreadNumber(viewRef.current)) return;
+    const partyId = stPartyId;
     if (!partyId) {
       setErrorMsg(t('طرف‌حساب را انتخاب کنید.', 'Select a party.'));
       return;
     }
     const instruments: Array<{ kind: 'cash' | 'bank_transfer'; amountRial: number }> = [];
-    const cash = Math.max(0, Math.trunc(Number(stCashRial) || 0));
-    const bank = Math.max(0, Math.trunc(Number(stBankRial) || 0));
+    const cash = stCashRial ?? 0;
+    const bank = stBankRial ?? 0;
     if (cash > 0) instruments.push({ kind: 'cash', amountRial: cash });
     if (bank > 0) instruments.push({ kind: 'bank_transfer', amountRial: bank });
     if (instruments.length === 0) {
@@ -647,8 +669,8 @@ export function EnterpriseOpsView({
           idempotencyKey,
           body: { direction: stDirection, partyId, instruments, allocations },
         });
-        setStCashRial('');
-        setStBankRial('');
+        setStCashRial(null);
+        setStBankRial(null);
         setStInvoiceId('');
         await notifyOk(t('سند تسویه و تخصیص فاکتور ثبت شد ✓', 'Settlement & allocation posted ✓'), 'settlements');
       });
@@ -668,7 +690,7 @@ export function EnterpriseOpsView({
   ];
 
   return (
-    <div className="space-y-4">
+    <div ref={viewRef} className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[var(--text-primary)]">
@@ -719,6 +741,7 @@ export function EnterpriseOpsView({
 
       {errorMsg && (
         <div
+          ref={errorRef}
           role="alert"
           className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 text-[var(--status-danger)] px-3.5 py-2.5 text-xs flex items-center gap-2"
         >
@@ -752,33 +775,18 @@ export function EnterpriseOpsView({
             <h3 className="text-sm font-bold text-[var(--text-primary)]">
               {t('ثبت درخواست خرید جدید (PR)', 'New Purchase Requisition (PR)')}
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-              <select
-                value={prProductId}
-                onChange={(e) => setPrProductId(e.target.value)}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-              >
-                {workspace.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={1}
-                value={prQty}
-                onChange={(e) => setPrQty(e.target.value)}
-                placeholder={t('تعداد', 'Qty')}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
+            <div className="grid grid-cols-1 sm:grid-cols-4 items-end gap-2.5">
+              <SearchSelect
+                ariaLabel={t('کالای درخواست خرید', 'Product to request')} options={productOptions} value={prProductId} onChange={setPrProductId}
+                placeholder={t('کالا را انتخاب کنید…', 'Choose the product…')} className={PICK_CLASS}
               />
-              <input
-                type="number"
-                min={0}
-                value={prPriceRial}
-                onChange={(e) => setPrPriceRial(e.target.value)}
-                placeholder={t('قیمت واحد برآوردی (ریال)', 'Est. unit price (Rial)')}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
+              <QuantityInput label={t('تعداد', 'Qty')} min={1} value={prQty} onChange={setPrQty} className={FIELD_CLASS} />
+              <MoneyInput
+                label={t('قیمت واحد برآوردی', 'Est. unit price')}
+                placeholder={t('خالی: بهای فعلی کالا', 'Empty: current cost')}
+                valueRial={prPriceRial}
+                onChange={setPrPriceRial}
+                className={FIELD_CLASS}
               />
               <button
                 type="button"
@@ -810,7 +818,7 @@ export function EnterpriseOpsView({
                       <div>
                         <span className="font-bold">{pr.number}</span>
                         <span className="text-[var(--text-secondary)]"> · {pr.requestedByName} · {formatToman(pr.estimatedTotalRial)}</span>
-                        <div className="text-[12px] text-[var(--text-secondary)]">{pr.status}</div>
+                        <div className="text-[12px] text-[var(--text-secondary)]">{statusWord(t, pr.status)}</div>
                       </div>
                       {procurement?.permissions.canApprove && pr.status === 'pending_approval' && (
                         <button
@@ -845,7 +853,7 @@ export function EnterpriseOpsView({
                         <span className="font-bold">{po.number}</span>
                         <span className="text-[var(--text-secondary)]"> · {po.supplierName} · {formatToman(po.totalAmountRial)}</span>
                         <div className="text-[12px] text-[var(--text-secondary)]">
-                          {po.status} · {t('بدون افزایش موجودی قبل از GRN', 'No stock impact until GRN')}
+                          {statusWord(t, po.status)} · {t('موجودی با ثبت رسید زیاد می‌شود', 'Stock rises when the receipt is posted')}
                         </div>
                       </div>
                       {procurement?.permissions.canReceive && !['cancelled', 'received'].includes(po.status) && (
@@ -926,7 +934,7 @@ export function EnterpriseOpsView({
                         <option value="">{t('انتخاب فاکتور خرید…', 'Select purchase invoice…')}</option>
                         {availableMatchInvoices.map((invoice) => (
                           <option key={invoice.id} value={invoice.id}>
-                            {invoice.number} · {invoice.status === 'draft' ? t('پیش‌نویس', 'Draft') : t('تأییدشده', 'Confirmed')} · {formatToman(invoice.grandTotalRial)}
+                            {invoice.number} · {formatToman(invoice.grandTotalRial)}
                             {alreadyMatchedInvoiceIds.has(invoice.id) ? ` · ${t('تطبیق‌شده، بررسی مجدد', 'Matched, recheck')}` : ''}
                           </option>
                         ))}
@@ -935,7 +943,7 @@ export function EnterpriseOpsView({
                   </div>
                   {selectedMatchOrder && availableMatchInvoices.length === 0 && (
                     <p className="text-[12px] text-[var(--text-secondary)]">
-                      {t('برای این تأمین‌کننده هنوز فاکتور خرید قابل تطبیقی در فضای کاری وجود ندارد.', 'No eligible supplier invoice is available for this supplier.')}
+                      {t('پیش‌نویس فاکتور خریدی از این تأمین‌کننده نیست. از خود رسید پیش‌نویس بسازید یا فاکتور او را به‌صورت پیش‌نویس ثبت کنید.', 'There is no draft purchase invoice from this supplier. Make one from the receipt, or enter the bill as a draft.')}
                     </p>
                   )}
                   {selectedMatchOrder && availableMatchGrns.length === 0 && (
@@ -945,7 +953,7 @@ export function EnterpriseOpsView({
                   )}
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <span className="text-[12px] text-[var(--text-secondary)]">
-                      {t('مقایسه خودکار تعداد فیزیکی دریافت، تعداد فاکتور و قیمت واحد با تلورانس ۱٪', 'Compares physical received quantity, invoiced quantity and unit prices with 1% tolerance')}
+                      {t('مقایسه خودکار تعداد سالم رسیده، تعداد فاکتور و قیمت واحد با تلورانس ۱٪', 'Compares the sound quantity received, invoiced quantity and unit prices with 1% tolerance')}
                     </span>
                     <button
                       type="button"
@@ -1006,7 +1014,7 @@ export function EnterpriseOpsView({
                   <PagedItems items={receiptsToInvoiceFirst} pageSize={5}>{(g) => (
                       <div key={g.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          <span className="font-bold">{g.number}</span> · {g.supplierName} · {formatToman(g.totalReceivedValueRial)} ({g.status})
+                          <span className="font-bold">{g.number}</span> · {g.supplierName} · {formatToman(g.totalReceivedValueRial)} ({statusWord(t, g.status)})
                         </span>
                         {g.uninvoiced && g.status !== 'qc_pending' && procurement?.permissions.canMatch && (
                           <button
@@ -1034,6 +1042,15 @@ export function EnterpriseOpsView({
                           </button>
                         )}
                       </div>
+                  )}</PagedItems>
+                  <PagedItems items={procurement?.supplierClaims ?? []} pageSize={4}>{(claim) => (
+                    <p key={`${claim.receiptId}:${claim.productId}`} className="py-2 leading-relaxed">
+                      <strong>{t('طلب از تأمین‌کننده:', 'Owed by the supplier:')}</strong>{' '}
+                      {t(
+                        `${fmtNum(claim.qty)} ${workspace.products.find((p) => p.id === claim.productId)?.unit ?? 'عدد'} «${claim.productName}» آسیب‌دیده از ${claim.supplierName}، رسید ${claim.receiptNumber} (${formatToman(claim.valueRial)}). در فاکتور نمی‌آید؛ منتظر جایگزین.`,
+                        `${claim.qty} damaged "${claim.productName}" from ${claim.supplierName}, receipt ${claim.receiptNumber} (${formatToman(claim.valueRial)}). Not invoiced; waiting for the replacement.`
+                      )}
+                    </p>
                   )}</PagedItems>
                   <PagedItems items={pendingInspections} pageSize={4}>{(qc) => (
                       <div key={qc.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
@@ -1064,6 +1081,7 @@ export function EnterpriseOpsView({
                           type="button"
                           disabled={isBusy(`qc:release:${qc.id}`)}
                           onClick={async () => {
+                            setErrorMsg(null);
                             try {
                               await runAction(`qc:release:${qc.id}`, async (idempotencyKey) => {
                                 await mutateApiJson({
@@ -1117,7 +1135,7 @@ export function EnterpriseOpsView({
             <h3 className="text-sm font-bold text-[var(--text-primary)]">
               {t('ثبت دریافت/پرداخت ترکیبی و تخصیص فاکتور', 'Post Mixed Payment & Invoice Allocation')}
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 items-end gap-2.5">
               <select
                 value={stDirection}
                 onChange={(e) => {
@@ -1129,36 +1147,16 @@ export function EnterpriseOpsView({
                 <option value="receive">{t('دریافت از مشتری', 'Customer Receipt')}</option>
                 <option value="pay">{t('پرداخت به تأمین‌کننده', 'Supplier Payment')}</option>
               </select>
-              <select
-                value={stPartyId}
-                onChange={(e) => {
-                  setStPartyId(e.target.value);
+              <SearchSelect
+                ariaLabel={t('طرف‌حساب تسویه', 'Settlement party')} options={partyOptions} value={stPartyId}
+                onChange={(id) => {
+                  setStPartyId(id);
                   setStInvoiceId('');
                 }}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-              >
-                {workspace.parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={0}
-                value={stCashRial}
-                onChange={(e) => setStCashRial(e.target.value)}
-                placeholder={t('نقد (ریال)', 'Cash (Rial)')}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
+                placeholder={t('طرف‌حساب را انتخاب کنید…', 'Choose the party…')} className={PICK_CLASS}
               />
-              <input
-                type="number"
-                min={0}
-                value={stBankRial}
-                onChange={(e) => setStBankRial(e.target.value)}
-                placeholder={t('بانکی (ریال)', 'Bank (Rial)')}
-                className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
-              />
+              <MoneyInput label={t('نقد', 'Cash')} valueRial={stCashRial} onChange={setStCashRial} className={FIELD_CLASS} />
+              <MoneyInput label={t('بانکی', 'Bank')} valueRial={stBankRial} onChange={setStBankRial} className={FIELD_CLASS} />
               <select
                 value={stInvoiceId}
                 onChange={(e) => setStInvoiceId(e.target.value)}
@@ -1186,58 +1184,25 @@ export function EnterpriseOpsView({
             <h3 className="text-sm font-bold">
               {t('اسناد تسویه ثبت‌شده', 'Posted Settlement Payments')} ({fmtNum(settlements?.payments.length ?? 0)})
             </h3>
-            {(settlements?.payments.length ?? 0) === 0 ? (
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('هنوز سند تسویه مستقلی ثبت نشده است.', 'No independent settlement payments posted yet.')}
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)] text-xs tabular-nums">
-                <PagedItems items={settlements?.payments ?? []}>{(p) => (
-                  <div key={p.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold">{p.partyName}</span>
-                      <span className="text-[var(--text-secondary)]">
-                        {' · '}{p.direction === 'receive' ? t('دریافت', 'Receipt') : t('پرداخت', 'Payment')}
-                        {' · '}{p.method}
-                        {' · '}{t('کل:', 'Total:')} {formatToman(p.totalAmountRial)}
-                        {' · '}{t('آزاد:', 'Unalloc:')} {formatToman(p.unallocatedAmountRial)}
-                      </span>
-                      <div className="text-[12px] text-[var(--text-secondary)]">{p.status} · {p.dateIso}</div>
-                    </div>
-                    {settlements?.canReverse && p.status === 'posted' && (
-                      <ConfirmAction
-                        disabled={isBusy(`settlement:reverse:${p.id}`)}
-                        question={t(
-                          `سند ${formatToman(p.totalAmountRial)} با «${p.partyName}» با یک سند معکوس خنثی می‌شود. برگردان شود؟`,
-                          `This ${formatToman(p.totalAmountRial)} settlement with ${p.partyName} will be offset by a reversing entry. Reverse it?`
-                        )}
-                        confirmLabel={t('بله، برگردان شود', 'Yes, reverse it')}
-                        onConfirm={async () => {
-                          try {
-                            await runAction(`settlement:reverse:${p.id}`, async (idempotencyKey) => {
-                              await mutateApiJson({
-                                url: `/api/enterprise/settlements/${p.id}/reverse`,
-                                method: 'POST',
-                                token: authToken,
-                                idempotencyKey,
-                                body: { reason: 'اصلاح سند تسویه از مرکز کنترل مالی' },
-                              });
-                              await notifyOk(t('سند تسویه برگردان شد ✓', 'Settlement reversed ✓'), 'settlements');
-                            });
-                          } catch (err) {
-                            setErrorMsg(err instanceof Error ? err.message : t('برگردان ناموفق بود.', 'Reverse failed.'));
-                          }
-                        }}
-                        className="min-h-[30px] px-2.5 rounded-lg border border-[var(--status-danger)]/40 text-[var(--status-danger)] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{t('برگردان', 'Reverse')}</span>
-                      </ConfirmAction>
-                    )}
-                  </div>
-                )}</PagedItems>
-              </div>
-            )}
+            <SettlementList
+              payments={settlements?.payments ?? []}
+              onReverse={
+                settlements?.canReverse
+                  ? async (paymentId, reason) => {
+                      await runAction(`settlement:reverse:${paymentId}`, async (idempotencyKey) => {
+                        await mutateApiJson({
+                          url: `/api/enterprise/settlements/${paymentId}/reverse`,
+                          method: 'POST',
+                          token: authToken,
+                          idempotencyKey,
+                          body: { reason },
+                        });
+                        await notifyOk(t('سند تسویه برگردان شد ✓', 'Settlement reversed ✓'), 'settlements');
+                      });
+                    }
+                  : undefined
+              }
+            />
           </GlassCard>
         </div>
       )}
@@ -1341,13 +1306,9 @@ export function EnterpriseOpsView({
                     onChange={(e) => setPosRole(e.target.value)}
                     className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-xs"
                   >
-                    <option value="buyer">buyer</option>
-                    <option value="warehouse">warehouse</option>
-                    <option value="sales">sales</option>
-                    <option value="accountant">accountant</option>
-                    <option value="hr">hr</option>
-                    <option value="quality">quality</option>
-                    <option value="logistics">logistics</option>
+                    {['buyer', 'warehouse', 'sales', 'accountant', 'hr', 'quality', 'logistics'].map((role) => (
+                      <option key={role} value={role}>{isEn ? role : roleLabelFa(role)}</option>
+                    ))}
                   </select>
                   <button
                     type="button"
@@ -1393,7 +1354,7 @@ export function EnterpriseOpsView({
                 >
                   {workspace.users.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name} ({u.role})
+                      {u.name} ({isEn ? u.role : roleLabelFa(u.role)})
                     </option>
                   ))}
                 </select>
@@ -1404,7 +1365,7 @@ export function EnterpriseOpsView({
                 >
                   {org.positions.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.title} ({p.permissionRole})
+                      {p.title} ({isEn ? p.permissionRole : roleLabelFa(p.permissionRole)})
                     </option>
                   ))}
                 </select>
@@ -1451,7 +1412,7 @@ export function EnterpriseOpsView({
                 <PagedItems items={org?.assignments ?? []}>{(a) => (
                   <div key={a.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <strong>{a.userName}</strong> — {a.positionTitle} ({a.permissionRole}) ·{' '}
+                      <strong>{a.userName}</strong> — {a.positionTitle} ({isEn ? a.permissionRole : roleLabelFa(a.permissionRole)}) ·{' '}
                       <span className="text-[var(--text-secondary)]">{a.active ? t('فعال', 'Active') : t('لغوشده', 'Revoked')}</span>
                     </div>
                     {org?.canManage && a.active && (
@@ -1506,29 +1467,46 @@ export function EnterpriseOpsView({
         }}
         maxWidthClass="max-w-[760px]"
         footer={
-          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
-            <button
-              type="button"
-              disabled={grnSubmitting}
-              onClick={() => setGrnPoId(null)}
-              className="min-h-[40px] px-4 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-40"
-            >
-              {t('انصراف', 'Cancel')}
-            </button>
-            <button
-              type="button"
-              disabled={grnSubmitting || !selectedGrnOrder || !procurement?.permissions.canReceive}
-              onClick={() => void handlePostGoodsReceipt()}
-              className="min-h-[42px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-2"
-            >
-              <PackageCheck className="w-4 h-4" />
-              {grnSubmitting ? t('در حال ثبت رسید…', 'Posting receipt…') : t('ثبت نهایی رسید کالا', 'Post goods receipt')}
-            </button>
+          <div className="space-y-2">
+            {grnError && (
+              <p role="alert" className="rounded-xl border border-[var(--status-danger)]/35 bg-[var(--status-danger)]/10 p-3 text-xs text-[var(--status-danger)]">
+                {grnError}
+              </p>
+            )}
+            {grnInvoiceConflict && (
+              <button
+                type="button"
+                disabled={grnSubmitting}
+                onClick={() => void handlePostGoodsReceipt({ separateFromInvoices: true })}
+                className="w-full min-h-[42px] rounded-xl border border-[var(--border-hairline)] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {t('خرید جداگانه است؛ رسید ثبت شود', 'It is another purchase; post the receipt')}
+              </button>
+            )}
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+              <button
+                type="button"
+                disabled={grnSubmitting}
+                onClick={() => setGrnPoId(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-40"
+              >
+                {t('انصراف', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={grnSubmitting || !selectedGrnOrder || !procurement?.permissions.canReceive}
+                onClick={() => void handlePostGoodsReceipt()}
+                className="min-h-[42px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-2"
+              >
+                <PackageCheck className="w-4 h-4" />
+                {grnSubmitting ? t('در حال ثبت رسید…', 'Posting receipt…') : t('ثبت نهایی رسید کالا', 'Post goods receipt')}
+              </button>
+            </div>
           </div>
         }
       >
         {selectedGrnOrder && (
-          <div className="space-y-3">
+          <div ref={grnFormRef} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
                 <span className="block text-[var(--text-secondary)]">{t('تأمین‌کننده', 'Supplier')}</span>
@@ -1540,7 +1518,7 @@ export function EnterpriseOpsView({
               </div>
               <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
                 <span className="block text-[var(--text-secondary)]">{t('وضعیت سفارش', 'Order status')}</span>
-                <strong className="block mt-1">{selectedGrnOrder.status}</strong>
+                <strong className="block mt-1">{statusWord(t, selectedGrnOrder.status)}</strong>
               </div>
             </div>
 
@@ -1548,11 +1526,12 @@ export function EnterpriseOpsView({
               const receivedBefore = getPreviouslyReceivedQty(selectedGrnOrder.id, line.productId);
               const remainingQty = Math.max(0, line.qty - receivedBefore);
               const values = grnLineValues[line.productId] ?? {
-                acceptedQty: '0',
-                quarantinedQty: '0',
-                damagedQty: '0',
-                unitCostRial: String(line.unitPriceRial),
+                acceptedQty: null,
+                quarantinedQty: null,
+                damagedQty: null,
               };
+              const change = (part: Partial<typeof values>) =>
+                setGrnLineValues((previous) => ({ ...previous, [line.productId]: { ...values, ...part } }));
               return (
                 <section key={line.productId} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1561,30 +1540,20 @@ export function EnterpriseOpsView({
                       {t('سفارش:', 'Ordered:')} {fmtNum(line.qty)} · {t('قبلاً دریافت:', 'Received:')} {fmtNum(receivedBefore)} · {t('مانده:', 'Remaining:')} {fmtNum(remainingQty)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {([
                       ['acceptedQty', t('سالم', 'Accepted')],
                       ['quarantinedQty', t('قرنطینه', 'Quarantined')],
                       ['damagedQty', t('آسیب‌دیده', 'Damaged')],
-                      ['unitCostRial', t('بهای واحد (ریال)', 'Unit cost (Rial)')],
                     ] as const).map(([key, label]) => (
-                      <label key={key} className="block space-y-1">
-                        <span className="text-[12px] text-[var(--text-secondary)]">{label}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={key === 'unitCostRial' ? undefined : remainingQty}
-                          step={1}
-                          inputMode="numeric"
-                          value={values[key]}
-                          disabled={grnSubmitting}
-                          onChange={(event) => setGrnLineValues((previous) => ({
-                            ...previous,
-                            [line.productId]: { ...values, [key]: event.target.value },
-                          }))}
-                          className="w-full min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] px-2.5 text-xs tabular-nums"
-                        />
-                      </label>
+                      <QuantityInput
+                        key={key}
+                        label={label}
+                        value={values[key]}
+                        disabled={grnSubmitting}
+                        onChange={(qty) => change({ [key]: qty })}
+                        className={GRN_FIELD_CLASS}
+                      />
                     ))}
                     {isTracked(line.productId) &&
                       (
@@ -1593,16 +1562,13 @@ export function EnterpriseOpsView({
                           ['expiryDateIso', t('تاریخ انقضا', 'Expiry date'), 'date'],
                         ] as const
                       ).map(([key, label, type]) => (
-                        <label key={key} className="block space-y-1 sm:col-span-2">
+                        <label key={key} className="block space-y-1">
                           <span className="text-[12px] text-[var(--text-secondary)]">{label}</span>
                           <input
                             type={type}
                             value={values[key] ?? ''}
                             disabled={grnSubmitting}
-                            onChange={(event) => setGrnLineValues((previous) => ({
-                              ...previous,
-                              [line.productId]: { ...values, [key]: event.target.value },
-                            }))}
+                            onChange={(event) => change({ [key]: event.target.value })}
                             className="w-full min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] px-2.5 text-xs"
                           />
                         </label>
@@ -1614,15 +1580,10 @@ export function EnterpriseOpsView({
 
             <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
               {t(
-                'ثبت رسید اتمیک است. اگر یکی از مقادیر از مانده سفارش بیشتر باشد یا تأمین‌کننده/انبار با سفارش یکی نباشد، هیچ بخشی ثبت نمی‌شود. اقلام قرنطینه تا تأیید کنترل کیفیت قابل فروش نیستند.',
-                'Receipt posting is atomic. If any line exceeds the remaining order quantity or the supplier/warehouse does not match the PO, nothing is posted. Quarantined units remain unavailable until quality approval.'
+                'رسید یا کامل ثبت می‌شود یا هیچ بخشی از آن ثبت نمی‌شود. کالای قرنطینه تا تأیید کنترل کیفیت قابل فروش نیست. کالای آسیب‌دیده در فاکتور نمی‌آید و طلب شما از تأمین‌کننده می‌ماند.',
+                'Receipt posting is atomic. If any line exceeds the remaining order quantity or the supplier/warehouse does not match the PO, nothing is posted. Quarantined units remain unavailable until quality approval. Damaged units are not invoiced and stay a claim on the supplier.'
               )}
             </p>
-            {grnError && (
-              <p role="alert" className="rounded-xl border border-[var(--status-danger)]/35 bg-[var(--status-danger)]/10 p-3 text-xs text-[var(--status-danger)]">
-                {grnError}
-              </p>
-            )}
           </div>
         )}
       </GlassSheet>

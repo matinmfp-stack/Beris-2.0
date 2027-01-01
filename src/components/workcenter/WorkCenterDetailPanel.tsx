@@ -12,6 +12,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
+import { roleLabelFa } from '../../engine/auditText.ts';
 import { jalaliDateLabel } from '../../engine/jalali.ts';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
@@ -23,6 +24,9 @@ import type {
 } from '../../types/workCenter.ts';
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { SaleCreditLine } from '../os/SaleCreditLine.tsx';
+import { ApprovalDocument } from './ApprovalDocument.tsx';
+import { PurchaseDifference } from './PurchaseDifference.tsx';
 
 export interface WorkCenterDetailPanelProps {
   item: WorkCenterInboxItem | null;
@@ -37,7 +41,10 @@ export interface WorkCenterDetailPanelProps {
     entityId: string;
     decision: 'approve' | 'reject' | 'request_changes';
     reason?: string;
+    acceptDifference?: boolean;
+    confirmFree?: boolean;
   }) => Promise<void | boolean>;
+  onCorrectPurchase?: (invoiceId: string, lines: Array<{ qty: number; unitPriceRial: number }>) => Promise<void | boolean>;
   onHandoffAction: (
     itemId: string,
     op: 'accept' | 'reject' | 'reassign' | 'return' | 'start' | 'complete',
@@ -67,6 +74,7 @@ export function WorkCenterDetailPanel({
   onClose,
   onTransitionTask,
   onDecideApproval,
+  onCorrectPurchase,
   onHandoffAction,
   onRetryMission,
   onDecideMission,
@@ -116,6 +124,22 @@ export function WorkCenterDetailPanel({
     onClose();
   };
 
+  const kindLabel = (shown: WorkCenterInboxItem): string => {
+    if (shown.kind === 'approval') {
+      if (shown.approval?.domainKind === 'ocr_review') return t('عکس سند', 'Scanned document');
+      if (shown.approval?.domainKind === 'payroll_run') return t('لیست حقوق', 'Payroll');
+      if (shown.approval?.domainKind === 'pod_handoff') return t('تحویل کار', 'Handoff');
+      return shown.approval?.subtitle ?? t('فاکتور', 'Invoice');
+    }
+    return {
+      task: t('وظیفه', 'Task'),
+      handoff: t('تحویل کار', 'Handoff'),
+      ai_mission: t('مأموریت دستیار', 'AI mission'),
+      notification: t('اعلان', 'Notification'),
+      activity: t('رویداد', 'Event'),
+    }[shown.kind];
+  };
+
   const requireReason = (minLen = 2) => {
     const clean = reason.trim();
     if (clean.length < minLen) {
@@ -127,10 +151,15 @@ export function WorkCenterDetailPanel({
   };
 
   const subtitle = item
-    ? `${item.sourceModule} · ${item.orgScope} · ${item.statusLabelFa}`
+    ? `${kindLabel(item)} · ${item.orgScope} · ${item.statusLabelFa}`
     : undefined;
 
   const activeError = localError || errorMsg;
+  const errorRef = useRef<HTMLDivElement>(null);
+  // The message stands above the details; on a phone the button that caused it is a screen below.
+  useEffect(() => {
+    if (activeError) errorRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [activeError]);
 
   return (
     <ContextualPanel
@@ -144,6 +173,7 @@ export function WorkCenterDetailPanel({
         <div className="space-y-5 text-xs">
           {activeError && (
             <div
+              ref={errorRef}
               role="alert"
               className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 text-[var(--status-danger)] px-3.5 py-2.5 flex items-start gap-2 font-medium"
             >
@@ -297,10 +327,13 @@ export function WorkCenterDetailPanel({
                   )}
                 </div>
                 <p className="text-[var(--text-primary)] leading-relaxed">{item.approval.impactSummaryFa}</p>
+                {item.approval.domainKind === 'draft_invoice' && <SaleCreditLine sale={{ invoiceId: item.approval.entityId }} />}
                 <div className="text-[var(--text-secondary)] leading-relaxed">
                   {t('علت ارجاع به شما', 'Why assigned')}: {item.approval.whyAssignedFa}
                 </div>
               </section>
+
+              {item.approval.document && <ApprovalDocument key={item.id} document={item.approval.document} />}
 
               <section className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
                 <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
@@ -323,15 +356,44 @@ export function WorkCenterDetailPanel({
                   {item.approval.onApproveEffectFa}
                 </div>
                 <div className="text-[var(--text-secondary)] leading-relaxed">
-                  <strong className="text-[var(--text-primary)]">{t('در صورت رد:', 'On reject:')}</strong>{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {item.approval.canReject ? t('در صورت رد:', 'On reject:') : t('در صورت برگشت:', 'On return:')}
+                  </strong>{' '}
                   {item.approval.onRejectEffectFa}
                 </div>
               </section>
 
+              {item.approval.zeroPriceLines && (
+                <section className="flex items-start gap-2 p-3.5 rounded-2xl border border-[var(--status-warning)]/60 leading-relaxed text-[var(--text-primary)]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--status-warning)]" aria-hidden="true" />
+                  <span>
+                    {t('مبلغ این ردیف‌ها صفر است:', 'These rows have no price:')}{' '}
+                    {item.approval.zeroPriceLines.map((name) => `«${name}»`).join('، ')}.{' '}
+                    {t(
+                      'اگر رایگان است، علت آن را بنویسید و ثبت کنید؛ اگر نه، سند را برای نوشتن قیمت برگردانید.',
+                      'If they are free, write why and post; if not, return the document so that a price is written.'
+                    )}
+                  </span>
+                </section>
+              )}
+
+              {item.approval.purchaseDifference && onCorrectPurchase && (
+                <PurchaseDifference
+                  key={`${item.id}:${JSON.stringify(item.approval.purchaseDifference.lines)}`}
+                  difference={item.approval.purchaseDifference}
+                  busy={busy}
+                  onCorrect={(lines) => submit(() => onCorrectPurchase(item.approval!.entityId, lines))}
+                />
+              )}
+
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
-                <label className="block space-y-1">
+                {(item.approval.canReject || item.approval.canRequestChanges) && <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {t('دلیل رد یا درخواست اصلاح (الزامی برای رد/اصلاح)', 'Reason for reject or changes (required)')}
+                    {item.approval.zeroPriceLines
+                      ? t('دلیل رایگان بودن، رد یا برگشت برای اصلاح (الزامی)', 'Why it is free, or why it is rejected or returned (required)')
+                      : item.approval.purchaseDifference?.acceptable
+                      ? t('دلیل پذیرش اختلاف، رد یا برگشت برای اصلاح (الزامی)', 'Reason for accepting, rejecting or returning (required)')
+                      : t('دلیل رد یا برگشت برای اصلاح (الزامی)', 'Reason for rejecting or returning (required)')}
                   </span>
                   <textarea
                     rows={2}
@@ -340,28 +402,44 @@ export function WorkCenterDetailPanel({
                     placeholder={t('دلیل تصمیم خود را شفاف بنویسید…', 'Enter clear rationale…')}
                     className="w-full rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
                   />
-                </label>
+                </label>}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy || !item.approval.canApprove}
+                    disabled={busy || (item.approval.domainKind === 'ocr_review' ? !onOpenRelatedModule : !item.approval.canApprove) || item.approval.purchaseDifference?.acceptable === false}
                     onClick={async () => {
+                      // A photo is checked field by field on its own page; it is never approved from here.
+                      if (item.approval!.domainKind === 'ocr_review') {
+                        onOpenRelatedModule?.(item);
+                        return;
+                      }
+                      const acceptDifference = Boolean(item.approval!.purchaseDifference);
+                      const confirmFree = Boolean(item.approval!.zeroPriceLines);
+                      if ((acceptDifference || confirmFree) && !requireReason(3)) return;
                       await submit(() =>
                         onDecideApproval({
                           domainKind: item.approval!.domainKind,
                           entityId: item.approval!.entityId,
                           decision: 'approve',
                           reason: reason.trim() || undefined,
+                          ...(acceptDifference ? { acceptDifference } : {}),
+                          ...(confirmFree ? { confirmFree } : {}),
                         })
                       );
                     }}
                     className="min-h-[40px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>{t('تأیید نهایی', 'Approve')}</span>
+                    <span>{item.approval.domainKind === 'ocr_review'
+                      ? t('بررسی عکس', 'Review photo')
+                      : item.approval.purchaseDifference
+                        ? t('پذیرش اختلاف و ثبت', 'Accept the difference and post')
+                        : item.approval.zeroPriceLines
+                        ? t('رایگان است؛ ثبت شود', 'It is free; post it')
+                        : t('تأیید نهایی', 'Approve')}</span>
                   </button>
-                  <button
+                  {item.approval.canRequestChanges && <button
                     type="button"
                     disabled={busy}
                     onClick={async () => {
@@ -379,9 +457,9 @@ export function WorkCenterDetailPanel({
                     className="min-h-[40px] px-3.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t('درخواست اصلاح', 'Request Changes')}</span>
-                  </button>
-                  <button
+                    <span>{t('برگشت برای اصلاح', 'Return for Changes')}</span>
+                  </button>}
+                  {item.approval.canReject && <button
                     type="button"
                     disabled={busy}
                     onClick={async () => {
@@ -400,7 +478,7 @@ export function WorkCenterDetailPanel({
                   >
                     <XCircle className="w-3.5 h-3.5" />
                     <span>{t('رد با دلیل', 'Reject')}</span>
-                  </button>
+                  </button>}
                 </div>
 
                 {!item.approval.canApprove && item.approval.blockedReasonFa && (
@@ -572,6 +650,26 @@ export function WorkCenterDetailPanel({
                 </div>
               </section>
 
+              {item.mission.preview && (
+                <section className="space-y-1.5 pt-3 border-t border-[var(--border-hairline)]">
+                  <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                    {t('با تأیید شما این ساخته می‌شود', 'Confirming makes this')}
+                  </div>
+                  <div className="font-medium text-[var(--text-primary)]">{item.mission.preview.titleFa}</div>
+                  <ul className="list-disc ps-5 space-y-1 leading-relaxed text-[var(--text-primary)]">
+                    {item.mission.preview.rows.map((row) => (
+                      <li key={row}>{row}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {item.mission.status === 'completed' && item.mission.outputRefs.some((ref) => ref.type !== 'summary') && (
+                <section className="pt-3 border-t border-[var(--border-hairline)] font-medium text-[var(--status-success)]">
+                  {t('ساخته شد:', 'Made:')} {item.mission.outputRefs.filter((ref) => ref.type !== 'summary').map((ref) => ref.label).join('، ')}
+                </section>
+              )}
+
               {item.mission.errorDetails && (
                 <section className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 p-3 text-[var(--status-danger)]">
                   <div className="font-semibold">{t('جزئیات خطا', 'Error Details')}</div>
@@ -607,16 +705,32 @@ export function WorkCenterDetailPanel({
                     <span>{t('اجرای مجدد', 'Retry Mission')}</span>
                   </button>
                 )}
-                {item.mission.status === 'waiting_approval' && item.allowedActions.includes('approve') && (
+                {item.mission.status === 'waiting_approval' && item.allowedActions.includes('reject') && (
                   <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onDecideMission(item.mission!.id, 'approve')}
-                      className="min-h-[38px] px-3.5 rounded-lg border border-[var(--status-success)]/50 text-[var(--status-success)] text-xs font-medium cursor-pointer"
-                    >
-                      {t('تأیید مأموریت', 'Approve')}
-                    </button>
+                    <textarea
+                      rows={2}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      aria-label={t('دلیل رد (برای رد الزامی)', 'Reason (required to reject)')}
+                      placeholder={t('دلیل رد (برای رد الزامی)', 'Reason (required to reject)')}
+                      className="w-full rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                    {item.allowedActions.includes('approve') ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void submit(() => onDecideMission(item.mission!.id, 'approve'))}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('تأیید و انجام', 'Confirm and do it')}
+                      </button>
+                    ) : (
+                      <p className="w-full text-[var(--text-secondary)] leading-relaxed">
+                        {item.mission.canExecute
+                          ? t('فقط کسی که آن را خواسته یا مدیر می‌تواند آن را انجام دهد.', 'Only whoever asked for it, or a manager, can have it done.')
+                          : t('این مورد کاری برای انجام ندارد و فقط کنار گذاشته می‌شود.', 'There is nothing to carry out here; it can only be set aside.')}
+                      </p>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -627,7 +741,7 @@ export function WorkCenterDetailPanel({
                       }}
                       className="min-h-[38px] px-3.5 rounded-lg border border-[var(--status-danger)]/40 text-[var(--status-danger)] text-xs font-medium cursor-pointer"
                     >
-                      {t('رد مأموریت', 'Reject')}
+                      {t('رد با دلیل', 'Reject')}
                     </button>
                   </>
                 )}
@@ -663,7 +777,7 @@ export function WorkCenterDetailPanel({
             <div className="space-y-2">
               <p className="text-[var(--text-primary)] leading-relaxed">{item.activity.description}</p>
               <div className="text-[var(--text-secondary)] tabular-nums">
-                {item.activity.actorName} ({item.activity.actorRole}) · {item.activity.sourceRef}
+                {item.activity.actorName} ({isEn ? item.activity.actorRole : roleLabelFa(item.activity.actorRole)})
               </div>
             </div>
           )}

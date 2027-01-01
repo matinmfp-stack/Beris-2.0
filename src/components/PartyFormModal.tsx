@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { materialise } from '../lib/motion.ts';
 import { AlertCircle, X } from 'lucide-react';
-import { rialToToman, tomanToRial } from '../engine/money.ts';
+import { DateInput } from './forms/DateInput.tsx';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber, TypedNumberInput } from './forms/TypedNumberInput.tsx';
+import { useFormDialog } from './os/useFormDialog.tsx';
 import type {
   CustomerGroup,
   Party,
@@ -37,6 +41,8 @@ const PRICING_TIER_OPTIONS: Array<{ value: PricingTier; label: string }> = [
   { value: 'vip', label: 'ویژه (VIP)' },
 ];
 
+const NEW_CREDIT_LIMIT_RIAL = 500_000_000;
+
 export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFormModalProps) {
   const isEdit = Boolean(party);
   const [formTab, setFormTab] = useState<'identity' | 'commercial' | 'address'>('identity');
@@ -51,9 +57,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
   const [nationalOrEconomicId, setNationalOrEconomicId] = useState('');
 
   const [pricingTier, setPricingTier] = useState<PricingTier>('standard');
-  const [contractDiscountPct, setContractDiscountPct] = useState('0');
-  const [creditLimitToman, setCreditLimitToman] = useState('50000000');
-  const [paymentTermsDays, setPaymentTermsDays] = useState('30');
+  const [contractDiscountBps, setContractDiscountBps] = useState<number | null>(null);
+  const [creditLimitRial, setCreditLimitRial] = useState<number | null>(NEW_CREDIT_LIMIT_RIAL);
+  const [paymentTermsDays, setPaymentTermsDays] = useState<number | null>(30);
   const [assignedSalespersonId, setAssignedSalespersonId] = useState('');
   const [suppliedCategoriesText, setSuppliedCategoriesText] = useState('');
   const [suppliedBrandsText, setSuppliedBrandsText] = useState('');
@@ -68,6 +74,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const surface = materialise(useReducedMotion());
+  const formRef = useRef<HTMLFormElement>(null);
 
   // Reset the form only when the modal opens or the edited record changes, never on a mere
   // identity change of `party`/`users` (a workspace refetch must not wipe what the user typed).
@@ -92,9 +99,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
       setEmail(party.email ?? '');
       setNationalOrEconomicId(party.nationalOrEconomicId ?? '');
       setPricingTier(party.pricingTier ?? 'standard');
-      setContractDiscountPct(String(Math.round((party.contractDiscountBps ?? 0) / 100)));
-      setCreditLimitToman(String(rialToToman(party.creditLimitRial ?? 0)));
-      setPaymentTermsDays(String(party.paymentTermsDays ?? 30));
+      setContractDiscountBps(party.contractDiscountBps || null);
+      setCreditLimitRial(party.creditLimitRial ?? 0);
+      setPaymentTermsDays(party.paymentTermsDays ?? 30);
       setAssignedSalespersonId(party.assignedSalespersonId ?? '');
       setSuppliedCategoriesText((party.suppliedCategories ?? []).join('، '));
       setSuppliedBrandsText((party.suppliedBrands ?? []).join('، '));
@@ -114,9 +121,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
       setEmail('');
       setNationalOrEconomicId('');
       setPricingTier('standard');
-      setContractDiscountPct('0');
-      setCreditLimitToman('50000000');
-      setPaymentTermsDays('30');
+      setContractDiscountBps(null);
+      setCreditLimitRial(NEW_CREDIT_LIMIT_RIAL);
+      setPaymentTermsDays(30);
       setAssignedSalespersonId(users.find((u) => u.role === 'salesperson')?.id ?? '');
       setSuppliedCategoriesText('');
       setSuppliedBrandsText('');
@@ -129,14 +136,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
     }
   }, [open, party, users]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy });
 
   if (!open) return null;
 
@@ -159,12 +159,15 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
       setError('نام مشتری یا تأمین‌کننده حداقل باید ۲ کاراکتر باشد.');
       return;
     }
+    if (goToUnreadNumber(formRef.current)) return;
+    if ((contractDiscountBps ?? 0) > 5000) {
+      setFormTab('commercial');
+      setError('تخفیف قراردادی بیشتر از ۵۰ درصد پذیرفته نمی‌شود.');
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
-      const creditNum = Math.max(0, parseInt(creditLimitToman || '0', 10) || 0);
-      const discPct = Math.max(0, Math.min(50, parseInt(contractDiscountPct || '0', 10) || 0));
-      const terms = Math.max(0, parseInt(paymentTermsDays || '30', 10) || 0);
       const spUser = users.find((u) => u.id === assignedSalespersonId);
 
       const payload: Record<string, unknown> = {
@@ -178,9 +181,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
         email: email.trim() || undefined,
         nationalOrEconomicId: nationalOrEconomicId.trim(),
         pricingTier,
-        contractDiscountBps: discPct * 100,
-        creditLimitRial: tomanToRial(creditNum),
-        paymentTermsDays: terms,
+        contractDiscountBps: contractDiscountBps ?? 0,
+        creditLimitRial: creditLimitRial ?? 0,
+        paymentTermsDays: paymentTermsDays ?? 30,
         assignedSalespersonId: assignedSalespersonId || undefined,
         assignedSalespersonName: spUser?.name,
         suppliedCategories: splitChips(suppliedCategoriesText),
@@ -207,8 +210,11 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div onClick={onClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
+      <div onClick={requestClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
       <motion.form
+        ref={formRef}
+        {...dialogProps}
+        aria-labelledby="party-title"
         onSubmit={handleSubmit}
         initial={surface.initial}
         animate={surface.animate}
@@ -217,7 +223,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
       >
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div>
-            <h2 className="text-lg font-bold">
+            <h2 id="party-title" className="text-lg font-bold">
               {isEdit ? `ویرایش پرونده: ${party?.name}` : 'ایجاد پرونده جدید مشتری / تأمین‌کننده'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
@@ -226,7 +232,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="بستن"
             className="w-9 h-9 rounded-full hover:bg-[var(--bg-surface-muted)] flex items-center justify-center cursor-pointer"
           >
@@ -235,7 +241,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
+          <div role="alert" className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -250,7 +256,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
             <button
               key={t.id}
               type="button"
-              onClick={() => setFormTab(t.id)}
+              onClick={() => goToUnreadNumber(formRef.current) || setFormTab(t.id)}
               className={`flex-1 px-2.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                 formTab === t.id
                   ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm font-semibold'
@@ -266,8 +272,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">نام کامل شخص، مرکز یا شرکت *</label>
+                <label htmlFor="party-name" className="text-xs text-[var(--text-secondary)]">نام کامل شخص، مرکز یا شرکت *</label>
                 <input
+                  id="party-name"
                   type="text"
                   required
                   value={name}
@@ -278,8 +285,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نقش در کسب‌وکار</label>
+                <label htmlFor="party-type" className="text-xs text-[var(--text-secondary)]">نقش در کسب‌وکار</label>
                 <select
+                  id="party-type"
                   value={type}
                   onChange={(e) => setType(e.target.value as PartyType)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -291,8 +299,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">گروه / صنف مرکز</label>
+                <label htmlFor="party-customerGroup" className="text-xs text-[var(--text-secondary)]">گروه / صنف مرکز</label>
                 <select
+                  id="party-customerGroup"
                   value={customerGroup}
                   onChange={(e) => setCustomerGroup(e.target.value as CustomerGroup)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -306,8 +315,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره تماس اصلی</label>
+                <label htmlFor="party-phone" className="text-xs text-[var(--text-secondary)]">شماره تماس اصلی</label>
                 <input
+                  id="party-phone"
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -316,8 +326,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شماره تماس دوم / ثابت</label>
+                <label htmlFor="party-secondaryPhone" className="text-xs text-[var(--text-secondary)]">شماره تماس دوم / ثابت</label>
                 <input
+                  id="party-secondaryPhone"
                   type="text"
                   value={secondaryPhone}
                   onChange={(e) => setSecondaryPhone(e.target.value)}
@@ -327,8 +338,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">نام رابط / مسئول خرید یا فروش</label>
+                <label htmlFor="party-contactPerson" className="text-xs text-[var(--text-secondary)]">نام رابط / مسئول خرید یا فروش</label>
                 <input
+                  id="party-contactPerson"
                   type="text"
                   value={contactPerson}
                   onChange={(e) => setContactPerson(e.target.value)}
@@ -337,8 +349,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد ملی / شناسه اقتصادی</label>
+                <label htmlFor="party-nationalOrEconomicId" className="text-xs text-[var(--text-secondary)]">کد ملی / شناسه اقتصادی</label>
                 <input
+                  id="party-nationalOrEconomicId"
                   type="text"
                   value={nationalOrEconomicId}
                   onChange={(e) => setNationalOrEconomicId(e.target.value)}
@@ -348,8 +361,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">ایمیل</label>
+                <label htmlFor="party-email" className="text-xs text-[var(--text-secondary)]">ایمیل</label>
                 <input
+                  id="party-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -365,8 +379,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">سطح تعرفه قیمت</label>
+                <label htmlFor="party-pricingTier" className="text-xs text-[var(--text-secondary)]">سطح تعرفه قیمت</label>
                 <select
+                  id="party-pricingTier"
                   value={pricingTier}
                   onChange={(e) => setPricingTier(e.target.value as PricingTier)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -378,42 +393,21 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">تخفیف قراردادی (درصد)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={50}
-                  value={contractDiscountPct}
-                  onChange={(e) => setContractDiscountPct(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
+              <TypedNumberInput
+                label="تخفیف قراردادی (درصد)"
+                placeholder="اگر ندارد، خالی"
+                decimals={1}
+                value={contractDiscountBps === null ? null : contractDiscountBps / 100}
+                onChange={(pct) => setContractDiscountBps(pct === null ? null : Math.round(pct * 100))}
+              />
 
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">سقف اعتبار نسیه (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={creditLimitToman}
-                  onChange={(e) => setCreditLimitToman(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">شرایط تسویه پیش‌فرض (روز)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={paymentTermsDays}
-                  onChange={(e) => setPaymentTermsDays(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
+              <MoneyInput label="سقف اعتبار نسیه" required valueRial={creditLimitRial} onChange={setCreditLimitRial} />
+              <QuantityInput label="مهلت تسویهٔ معمول" unit="روز" required value={paymentTermsDays} onChange={setPaymentTermsDays} />
 
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">مسئول فروش / بازاریاب اختصاصی</label>
+                <label htmlFor="party-assignedSalespersonId" className="text-xs text-[var(--text-secondary)]">مسئول فروش / بازاریاب اختصاصی</label>
                 <select
+                  id="party-assignedSalespersonId"
                   value={assignedSalespersonId}
                   onChange={(e) => setAssignedSalespersonId(e.target.value)}
                   className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -430,8 +424,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
               {(type === 'supplier' || type === 'both') && (
                 <>
                   <div>
-                    <label className="text-xs text-[var(--text-secondary)]">گروه کالاهای تأمینی (با ویرگول جدا کنید)</label>
+                    <label htmlFor="party-suppliedCategoriesText" className="text-xs text-[var(--text-secondary)]">گروه کالاهای تأمینی (با ویرگول جدا کنید)</label>
                     <input
+                      id="party-suppliedCategoriesText"
                       type="text"
                       value={suppliedCategoriesText}
                       onChange={(e) => setSuppliedCategoriesText(e.target.value)}
@@ -440,8 +435,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-[var(--text-secondary)]">برندهای قابل تأمین (با ویرگول جدا کنید)</label>
+                    <label htmlFor="party-suppliedBrandsText" className="text-xs text-[var(--text-secondary)]">برندهای قابل تأمین (با ویرگول جدا کنید)</label>
                     <input
+                      id="party-suppliedBrandsText"
                       type="text"
                       value={suppliedBrandsText}
                       onChange={(e) => setSuppliedBrandsText(e.target.value)}
@@ -459,8 +455,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">شهر / منطقه</label>
+                <label htmlFor="party-city" className="text-xs text-[var(--text-secondary)]">شهر / منطقه</label>
                 <input
+                  id="party-city"
                   type="text"
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
@@ -469,8 +466,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">کد پستی</label>
+                <label htmlFor="party-postalCode" className="text-xs text-[var(--text-secondary)]">کد پستی</label>
                 <input
+                  id="party-postalCode"
                   type="text"
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
@@ -478,8 +476,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">نشانی دقیق</label>
+                <label htmlFor="party-address" className="text-xs text-[var(--text-secondary)]">نشانی دقیق</label>
                 <input
+                  id="party-address"
                   type="text"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
@@ -488,17 +487,17 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">تاریخ پیگیری بعدی</label>
-                <input
-                  type="date"
+                <DateInput
+                  label="تاریخ پیگیری بعدی"
                   value={nextFollowUpIso}
-                  onChange={(e) => setNextFollowUpIso(e.target.value)}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                  onChange={setNextFollowUpIso}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label className="text-xs text-[var(--text-secondary)]">موضوع پیگیری بعدی</label>
+                <label htmlFor="party-followUpNote" className="text-xs text-[var(--text-secondary)]">موضوع پیگیری بعدی</label>
                 <input
+                  id="party-followUpNote"
                   type="text"
                   value={followUpNote}
                   onChange={(e) => setFollowUpNote(e.target.value)}
@@ -507,8 +506,9 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-xs text-[var(--text-secondary)]">توضیحات کلی پرونده</label>
+                <label htmlFor="party-notes" className="text-xs text-[var(--text-secondary)]">توضیحات کلی پرونده</label>
                 <textarea
+                  id="party-notes"
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
@@ -522,7 +522,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="min-h-[42px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
           >
             انصراف
@@ -536,6 +536,7 @@ export function PartyFormModal({ open, party, users, onClose, onSave }: PartyFor
           </button>
         </div>
       </motion.form>
+      {leaveQuestion}
     </div>
   );
 }

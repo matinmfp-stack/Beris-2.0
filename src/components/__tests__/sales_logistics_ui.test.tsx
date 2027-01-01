@@ -69,6 +69,7 @@ describe('SalesLogisticsTab — real user interaction', () => {
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
 
     const dialog = screen.getByRole('dialog', { name: 'ثبت سفارش فروش' });
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'party-1' } });
     const productSelects = within(dialog).getAllByLabelText('کالا');
     fireEvent.change(productSelects[0], { target: { value: 'product-1' } });
     fireEvent.change(within(dialog).getAllByLabelText('تعداد')[0], { target: { value: '2' } });
@@ -122,7 +123,7 @@ describe('SalesLogisticsTab — real user interaction', () => {
         createdAtIso: '2026-12-21T08:00:00.000Z',
         invoiceId: null,
         invoiceNumber: null,
-        invoiceReady: false,
+        toInvoiceQty: 0, invoiceReady: false,
       }],
     });
     renderSalesTab(data);
@@ -156,6 +157,7 @@ describe('SalesLogisticsTab — real user interaction', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /ثبت سفارش جدید/ }));
     const dialog = screen.getByRole('dialog', { name: 'ثبت سفارش فروش' });
+    fireEvent.change(within(dialog).getByLabelText('مشتری'), { target: { value: 'party-1' } });
     fireEvent.change(within(dialog).getAllByLabelText('کالا')[0], { target: { value: 'product-1' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'ثبت پیش‌نویس سفارش' }));
 
@@ -218,5 +220,22 @@ describe('GlassSheet — keyboard and focus behavior', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Test sheet' })).toBeNull());
     expect(document.activeElement).toBe(trigger);
     expect(document.body.style.overflow).toBe('');
+  });
+
+  it('offers an invoice for what was delivered, and can show only the orders that wait for one', async () => {
+    mutateApiJsonMock.mockResolvedValue({ invoice: { id: 'inv-2' } });
+    const order = (n: number, over: Partial<SalesLogisticsOverview['orders'][number]>): SalesLogisticsOverview['orders'][number] => ({
+      id: `so-${n}`, number: `SO-${n}`, partyId: 'party-1', partyName: 'داروخانه بهار', warehouseId: 'wh-1', status: 'reserved',
+      lines: [{ productId: 'product-1', productName: 'سرنگ ۵ سی‌سی', qty: 10, unitPriceRial: 50_000, deliveredQty: 0 }],
+      totalAmountRial: 500_000, expectedDeliveryIso: null, notes: '', createdAtIso: '2026-12-21T08:00:00.000Z',
+      invoiceId: null, invoiceNumber: null, toInvoiceQty: 0, invoiceReady: false, ...over,
+    });
+    renderSalesTab(makeData({
+      orders: [order(1, {}), order(2, { status: 'partially_delivered', toInvoiceQty: 4, invoiceReady: true, invoiceId: 'inv-1', invoiceNumber: 'F-1001' })],
+    }));
+    fireEvent.click(screen.getByRole('button', { name: /تحویل‌شدهٔ بدون فاکتور \(۱\)/ }));
+    expect(screen.queryByText('SO-1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ایجاد پیش‌نویس فاکتور برای ۴ عدد تحویل‌شده' }));
+    await waitFor(() => expect(mutateApiJsonMock).toHaveBeenCalledWith(expect.objectContaining({ url: '/api/enterprise/sales-orders/so-2/invoice-draft' })));
   });
 });

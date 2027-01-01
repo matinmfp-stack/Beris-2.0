@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
+import { computePartyBalances } from '../../src/engine/accounting.ts';
+import { todayIsoDate } from '../../src/engine/jalali.ts';
 import type { RoleId, UserPolicy } from '../../src/engine/osContracts.ts';
 import {
   ROLE_WORKSPACE_CONFIGS,
@@ -15,22 +17,17 @@ import type {
   UserRole,
 } from '../../src/engine/types.ts';
 import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
-import { getInternalBusinessSnapshot, loadUserPolicyRow, prepareCached } from '../db.ts';
+import { internalSnapshotOf, loadUserPolicyRow, prepareCached } from '../db.ts';
 import { effectiveRoleOf } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
+import { listWarehouseStock } from './batchStockService.ts';
+import { listStockClaims } from './stockClaimsService.ts';
+import { withoutCost } from './costVisibility.ts';
+import { heldDraftsFor } from './heldDraftService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { canSeeAuditEntry, canSeeReviewItem, isPayrollText } from './recordVisibility.ts';
+import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
 
-
-function isPayrollJournalEntry(entry: JournalEntry): boolean {
-  if (isPayrollText(entry.description)) return true;
-  if (entry.referenceId && entry.referenceId.startsWith('pr_')) return true;
-  if (entry.lines.some((l) => l.accountCode === '6100' && /حقوق|دستمزد/.test(l.accountName))) {
-    return true;
-  }
-  return false;
-}
 
 function sanitizeAuditLog(log: AuditLogEntry, includeRawDiff: boolean): AuditLogEntry {
   if (includeRawDiff) return log;
@@ -126,14 +123,7 @@ export function getUserScopedWorkspaceSnapshot(
   options: ScopedSnapshotOptions = {}
 ): WorkspaceSnapshot {
   const { effectiveRoleId, policy, userRole } = resolveUserAndPolicy(targetDb, actor);
-  const full = getInternalBusinessSnapshot(
-    actor.businessId,
-    {
-      id: actor.userId,
-      role: actor.role,
-    },
-    { includeAllBusinesses: false }
-  );
+  const full = internalSnapshotOf(actor.businessId, { id: actor.userId, role: actor.role });
 
   if (!full) {
     throw new HttpServiceError(404, 'کسب‌وکار یافت نشد.');
@@ -245,6 +235,11 @@ export function getUserScopedWorkspaceSnapshot(
         ? full.warehouses.filter((w) => allowedWarehouseIds.includes(w.id))
         : full.warehouses;
 
+  const transferTargets =
+    hasStockRole && hasWarehouseRestriction && warehouses.length > 0 && authContext.permissions.includes('inventory.transfer.create')
+      ? full.warehouses.map(({ id, name }) => ({ id, name }))
+      : undefined;
+
   const costVisible = authContext.scopes.costPriceAllowed;
   const visibleBatches =
     !hasStockRole
@@ -261,6 +256,13 @@ export function getUserScopedWorkspaceSnapshot(
         ? full.inventoryMovements.filter((m) => warehouseAllowed(m.warehouseId))
         : full.inventoryMovements;
   const inventoryMovements = costVisible ? visibleMovements : visibleMovements.map((m) => ({ ...m, unitCostRial: 0 }));
+
+  const warehouseStock = hasStockRole
+    ? listWarehouseStock(targetDb, actor.businessId)?.filter((row) => !hasWarehouseRestriction || warehouseAllowed(row.warehouseId))
+    : undefined;
+  const stockClaims = hasStockRole
+    ? listStockClaims(targetDb, actor.businessId).filter((row) => !hasWarehouseRestriction || warehouseAllowed(row.warehouseId))
+    : [];
 
   const stockValuationLayers =
     isAdmin || isAccountant || isBuyer
@@ -289,6 +291,7 @@ export function getUserScopedWorkspaceSnapshot(
         ? (isSales || isMedical) && (inv.createdBy === actor.userId || ownCustomerIds.has(inv.partyId))
         : (isBuyer || isWarehouse) && warehouseAllowed(inv.warehouseId)
     );
+    if (!costVisible) invoices = invoices.map(withoutCost);
   }
 
   // 9. Accounting, Expenses, Loans, Fixed Assets
@@ -297,12 +300,25 @@ export function getUserScopedWorkspaceSnapshot(
     : isAccountant
       ? payrollAllowed
         ? full.journalEntries
-        : full.journalEntries.filter((j) => !isPayrollJournalEntry(j))
+        : full.journalEntries.map((j) => withoutPayrollDetail(j, actor.userId))
       : [];
 
   const expenses = isAdmin || isAccountant ? full.expenses : [];
   const loans = isAdmin || isAccountant ? full.loans : [];
   const fixedAssets = isAdmin || isAccountant ? full.fixedAssets : [];
+
+  // Without the journal a balance cannot be worked out in the browser, so it is worked out here for the
+  // parties this person deals with. A keeper sees suppliers by name only and gets no figure.
+  const partyBalances =
+    isAdmin || isAccountant
+      ? undefined
+      : computePartyBalances(
+          parties.filter((p) => ownCustomerIds.has(p.id) || (isBuyer && p.type !== 'customer')),
+          full.invoices,
+          full.checks,
+          full.journalEntries,
+          todayIsoDate()
+        );
 
   // 10. Checks & Payment Promises
   const checks =
@@ -375,15 +391,20 @@ export function getUserScopedWorkspaceSnapshot(
     businesses,
     users,
     parties,
+    partyBalances,
     partyActivities,
     products,
     productSuppliers,
     warehouses,
+    transferTargets,
     batches,
     stockValuationLayers,
     inventoryMovements,
+    warehouseStock,
+    stockClaims,
     contracts,
     invoices,
+    heldDrafts: heldDraftsFor(targetDb, actor, invoices, authContext),
     checks,
     expenses,
     journalEntries,

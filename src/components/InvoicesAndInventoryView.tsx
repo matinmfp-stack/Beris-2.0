@@ -17,6 +17,8 @@ import {
   computeProfitAndLoss,
   invoiceOpenBalanceRial,
 } from '../engine/accounting.ts';
+import { invoiceStatusLabelFa, wasSentBack } from '../engine/approvals.ts';
+import { invoiceStages } from '../engine/documentStages.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, rialToToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
@@ -25,6 +27,7 @@ import { downloadBusinessExcelWorkbook, downloadCsvFile } from '../lib/excel.ts'
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
 import { ListPager, LIST_PAGE_SIZE, usePagedList } from './os/ListPager.tsx';
 
 
@@ -32,12 +35,15 @@ interface InvoicesViewProps {
   mode: 'sales' | 'purchases';
   workspace: WorkspaceSnapshot;
   searchQuery: string;
-  onCreateInvoice: () => void;
-  onCreateReturn: () => void;
+  /** Each is left out for a person who may not record it. */
+  onCreateInvoice?: () => void;
+  onCreateReturn?: () => void;
   onCreateExpense?: () => void;
   onConfirmDraft: (id: string) => void;
+  /** Sends a returned or rejected draft for approval again. */
+  onSendAgain?: (id: string) => void;
   onConvertToInvoice?: (id: string) => void;
-  onReverseInvoice: (id: string) => void;
+  onReverseExpense?: (id: string, reason: string) => Promise<void>;
   onSelectInvoice: (inv: InvoiceRecord) => void;
   onInspectTrace: (trace: SourceTrace) => void;
   /** Summaries that belong to this list but are not the list (stock readiness, the purchase chain). */
@@ -54,14 +60,15 @@ export function InvoicesListView({
   onCreateReturn,
   onCreateExpense,
   onConfirmDraft,
+  onSendAgain,
   onConvertToInvoice,
-  onReverseInvoice,
+  onReverseExpense,
   onSelectInvoice,
   onInspectTrace,
   details,
   detailsHint,
 }: InvoicesViewProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'draft' | 'reversed'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'draft' | 'sent_back' | 'reversed'>('all');
   const [subSection, setSubSection] = useState<'invoices' | 'expenses'>('invoices');
 
   const baseList = useMemo(() => {
@@ -72,7 +79,8 @@ export function InvoicesListView({
           ? inv.type === 'sale' || inv.type === 'sale_return'
           : inv.type === 'purchase' || inv.type === 'purchase_return';
       if (!isModeMatch) return false;
-      if (statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'sent_back' ? !wasSentBack(inv) : statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'draft' && wasSentBack(inv)) return false;
       if (matches && !matches(inv.partyName) && !matches(inv.number)) {
         return false;
       }
@@ -95,17 +103,17 @@ export function InvoicesListView({
     }
     return { totalAmount: amount, totalRemaining: remaining };
   }, [workspace.invoices, mode]);
-  const draftCount = useMemo(
-    () =>
-      workspace.invoices.filter(
-        (inv) =>
-          inv.status === 'draft' &&
-          (mode === 'sales'
-            ? inv.type === 'sale' || inv.type === 'sale_return'
-            : inv.type === 'purchase' || inv.type === 'purchase_return')
-      ).length,
-    [workspace.invoices, mode]
-  );
+  const { draftCount, sentBackCount } = useMemo(() => {
+    let draftCount = 0;
+    let sentBackCount = 0;
+    for (const inv of workspace.invoices) {
+      const isSale = inv.type === 'sale' || inv.type === 'sale_return';
+      if (isSale !== (mode === 'sales')) continue;
+      if (wasSentBack(inv)) sentBackCount += 1;
+      else if (inv.status === 'draft') draftCount += 1;
+    }
+    return { draftCount, sentBackCount };
+  }, [workspace.invoices, mode]);
 
   return (
     <div className="space-y-5 pb-8">
@@ -121,6 +129,7 @@ export function InvoicesListView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onCreateReturn && (
           <button
             type="button"
             onClick={onCreateReturn}
@@ -129,6 +138,7 @@ export function InvoicesListView({
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{mode === 'sales' ? 'ثبت برگشت از فروش' : 'ثبت برگشت از خرید'}</span>
           </button>
+          )}
 
           {mode === 'purchases' && onCreateExpense && (
             <button
@@ -141,6 +151,7 @@ export function InvoicesListView({
             </button>
           )}
 
+          {onCreateInvoice && (
           <button
             type="button"
             onClick={onCreateInvoice}
@@ -149,6 +160,7 @@ export function InvoicesListView({
             <Plus className="w-4 h-4" />
             <span>{mode === 'sales' ? 'فاکتور فروش جدید' : 'فاکتور خرید جدید'}</span>
           </button>
+          )}
         </div>
       </div>
 
@@ -194,6 +206,9 @@ export function InvoicesListView({
                   id: 'draft' as const,
                   label: draftCount > 0 ? `پیش‌نویس منتظر تأیید (${toPersianDigits(draftCount)})` : 'پیش‌نویس',
                 },
+                ...(sentBackCount > 0 || statusFilter === 'sent_back'
+                  ? [{ id: 'sent_back' as const, label: `برگشت‌خورده یا ردشده (${toPersianDigits(sentBackCount)})` }]
+                  : []),
                 { id: 'reversed' as const, label: 'برگردان' },
               ].map((st) => (
                 <button
@@ -225,7 +240,7 @@ export function InvoicesListView({
             </div>
           ) : (
             expensePages.items.map((exp) => (
-              <div key={exp.id} className="px-4 py-3 flex items-center justify-between gap-3">
+              <div key={exp.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold text-sm">{exp.title}</div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
@@ -233,9 +248,17 @@ export function InvoicesListView({
                     {jalaliDateLabel(exp.dateIso)}
                   </div>
                 </div>
-                <div className="font-bold text-sm text-[var(--status-danger)] tabular-nums">
-                  {formatToman(exp.amountRial)}
+                <div className="flex items-center gap-2">
+                  {exp.status === 'reversed' && <span className="text-xs text-[var(--text-secondary)]">برگردانده شد</span>}
+                  <span className={`font-bold text-sm tabular-nums ${exp.status === 'reversed' ? 'line-through text-[var(--text-secondary)]' : 'text-[var(--status-danger)]'}`}>
+                    {formatToman(exp.amountRial)}
+                  </span>
                 </div>
+                {onReverseExpense && exp.status === 'confirmed' && (
+                  <div className="basis-full flex justify-end">
+                    <ReverseWithReason what={`هزینه «${exp.title}»`} onReverse={(reason) => onReverseExpense(exp.id, reason)} />
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -256,7 +279,10 @@ export function InvoicesListView({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm">{inv.partyName}</span>
+                    {/* The press itself is answered by the row. */}
+                    <button type="button" aria-label={`${inv.partyName}، فاکتور ${inv.number}`} className="font-semibold text-sm text-start cursor-pointer">
+                      {inv.partyName}
+                    </button>
                     <span
                       className={`text-xs px-2 py-0.5 rounded-md font-medium ${
                         inv.status === 'confirmed'
@@ -268,7 +294,7 @@ export function InvoicesListView({
                               : 'bg-red-500/12 text-red-700 dark:text-red-300'
                       }`}
                     >
-                      {inv.status === 'confirmed' ? 'ثبت قطعی' : inv.status === 'draft' ? 'پیش‌نویس' : inv.status === 'converted' ? 'تبدیل‌شده به فاکتور' : 'برگردان شده'}
+                      {invoiceStatusLabelFa(inv)}
                     </span>
                     {(inv.type === 'sale_return' || inv.type === 'purchase_return') && (
                       <span className="text-[12px] px-2 py-0.5 rounded-md bg-black/5 dark:bg-white/10">
@@ -295,6 +321,11 @@ export function InvoicesListView({
                       </>
                     )}
                   </div>
+                  {wasSentBack(inv) && inv.approval && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1">
+                      {inv.approval.decidedByName}: {inv.approval.reason}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
@@ -302,10 +333,27 @@ export function InvoicesListView({
                     <div className="text-base font-bold">{formatToman(inv.grandTotalRial)}</div>
                     <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1 justify-end">
                       <span>مانده: {formatToman(invoiceOpenBalanceRial(inv))}</span>
-                      <SourceTraceButton trace={inv.trace} onInspect={onInspectTrace} />
+                      <SourceTraceButton trace={{ ...inv.trace, stages: invoiceStages(inv, workspace.users) }} onInspect={onInspectTrace} />
                     </div>
                   </div>
-                  {inv.status === 'draft' && (
+                  {wasSentBack(inv) && onSendAgain && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSendAgain(inv.id);
+                      }}
+                      className="min-h-[38px] px-4 rounded-full border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
+                    >
+                      فرستادن دوباره برای تأیید
+                    </button>
+                  )}
+                  {inv.status === 'draft' && workspace.heldDrafts?.[inv.id] && (
+                    <span className="text-xs text-[var(--text-secondary)]" title={workspace.heldDrafts[inv.id].reasonFa}>
+                      {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل با همکار مجاز' : 'منتظر تأیید همکار'}
+                    </span>
+                  )}
+                  {inv.status === 'draft' && !wasSentBack(inv) && !workspace.heldDrafts?.[inv.id] && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -319,19 +367,6 @@ export function InvoicesListView({
                       className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-medium cursor-pointer"
                     >
                       {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل به فاکتور قطعی' : 'تأیید و ثبت'}
-                    </button>
-                  )}
-                  {inv.status === 'confirmed' && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onReverseInvoice(inv.id);
-                      }}
-                      className="min-h-[38px] px-3 rounded-full border border-[var(--border-hairline)] text-xs text-[var(--text-secondary)] hover:text-[var(--status-danger)] flex items-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>برگردان</span>
                     </button>
                   )}
                 </div>
@@ -495,9 +530,9 @@ export function ReportsView({
           <div className="text-xl font-bold mt-2 tabular-nums">{formatToman(pnl.netSalesRial)}</div>
         </div>
         <div className="soft-card p-4">
-          <div className="text-xs text-[var(--text-secondary)]">جمع خرید کالا و هزینه‌ها</div>
+          <div className="text-xs text-[var(--text-secondary)]">بهای کالای فروش‌رفته و هزینه‌ها</div>
           <div className="text-xl font-bold mt-2 tabular-nums text-[var(--status-danger)]">
-            {formatToman(pnl.purchasesRial + pnl.expensesRial)}
+            {formatToman(pnl.netSalesRial - pnl.operatingProfitRial)}
           </div>
         </div>
         <div className="soft-card p-4">

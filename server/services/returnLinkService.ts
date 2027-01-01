@@ -1,23 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import { applyBasisPoints, formatToman, shareOfRial } from '../../src/engine/money.ts';
+import { toPersianDigits } from '../../src/engine/persian.ts';
 import type { InvoiceLineInput, InvoiceRecord } from '../../src/engine/types.ts';
 import { createInvoiceTx, HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { goodQty, loadUninvoicedReceipts } from './receiptLinkService.ts';
 import { runInTransaction } from './transaction.ts';
 
 type ReturnInvoice = Pick<InvoiceRecord, 'id' | 'type' | 'partyId' | 'lines' | 'originalInvoiceId' | 'customerReturnId'>;
 
-function qtyByProduct(lines: InvoiceRecord['lines']): Map<string, number> {
+function qtyByProduct(lines: Array<Pick<InvoiceLineInput, 'productId' | 'qty'>>): Map<string, number> {
   const map = new Map<string, number>();
   for (const l of lines) if (l.productId) map.set(l.productId, (map.get(l.productId) ?? 0) + l.qty);
   return map;
 }
 
-/** Quantities confirmed returns already took back from a sale. */
+/** Quantities confirmed returns already took back from a sale, or gave back from a purchase. */
 function returnedQty(db: DatabaseSync, businessId: string, originalInvoiceId: string): Map<string, number> {
   const rows = db
     .prepare(
-      `SELECT data_json FROM invoices WHERE business_id = ? AND type = 'sale_return' AND status = 'confirmed'
+      `SELECT data_json FROM invoices WHERE business_id = ? AND type IN ('sale_return', 'purchase_return') AND status = 'confirmed'
          AND json_valid(data_json) AND json_extract(data_json, '$.originalInvoiceId') = ?`
     )
     .all(businessId, originalInvoiceId) as Array<{ data_json: string }>;
@@ -28,20 +30,116 @@ export function hasConfirmedReturns(db: DatabaseSync, businessId: string, invoic
   return returnedQty(db, businessId, invoiceId).size > 0;
 }
 
-function loadSale(db: DatabaseSync, businessId: string, id: string): InvoiceRecord | undefined {
+function loadOriginal(db: DatabaseSync, businessId: string, id: string, type: 'sale' | 'purchase'): InvoiceRecord | undefined {
   const row = db
-    .prepare("SELECT data_json FROM invoices WHERE id = ? AND business_id = ? AND type = 'sale' AND status = 'confirmed'")
-    .get(id, businessId) as { data_json: string } | undefined;
+    .prepare("SELECT data_json FROM invoices WHERE id = ? AND business_id = ? AND type = ? AND status = 'confirmed'")
+    .get(id, businessId, type) as { data_json: string } | undefined;
   return row ? (JSON.parse(row.data_json) as InvoiceRecord) : undefined;
 }
 
 /** Throws when the invoice is not a confirmed sale to the same party. */
 export function assertReturnSource(db: DatabaseSync, businessId: string, partyId: string, originalInvoiceId: string): InvoiceRecord {
-  const sale = loadSale(db, businessId, originalInvoiceId);
+  const sale = loadOriginal(db, businessId, originalInvoiceId, 'sale');
   if (!sale || sale.partyId !== partyId) {
     throw new HttpServiceError(400, 'فاکتور فروش اصلی این برگشت پیدا نشد یا متعلق به این طرف‌حساب نیست.');
   }
   return sale;
+}
+
+/** Confirmed invoices of one party that still have some of these goods to return, newest first. */
+function originalsOf(db: DatabaseSync, businessId: string, partyId: string, type: 'sale' | 'purchase', wanted: Map<string, number>): InvoiceRecord[] {
+  return (
+    db
+      .prepare(
+        `SELECT data_json FROM invoices WHERE business_id = ? AND party_id = ? AND type = ? AND status = 'confirmed' AND json_valid(data_json)
+         ORDER BY issue_date_iso DESC, created_at DESC, rowid DESC`
+      )
+      .all(businessId, partyId, type) as Array<{ data_json: string }>
+  )
+    .map((r) => JSON.parse(r.data_json) as InvoiceRecord)
+    .filter((s) => s.lines.some((l) => l.productId && wanted.has(l.productId)))
+    .filter((s) => {
+      const returned = returnedQty(db, businessId, s.id);
+      return [...qtyByProduct(s.lines)].some(([productId, qty]) => wanted.has(productId) && qty > (returned.get(productId) ?? 0));
+    });
+}
+
+const asCandidates = (invoices: InvoiceRecord[]) =>
+  invoices.slice(0, 50).map((s) => ({ id: s.id, number: s.number, issueDateIso: s.issueDateIso }));
+
+/**
+ * The purchase that goods sent back to a supplier came with. What the supplier owes back is what was paid for
+ * them, so a person has to say which purchase it was, or that it is not recorded here.
+ */
+export function findPurchaseOfReturn(
+  db: DatabaseSync,
+  businessId: string,
+  invoice: { partyId: string; lines: InvoiceLineInput[]; originalInvoiceId?: string },
+  withoutOriginalInvoice?: boolean
+): InvoiceRecord | null {
+  const wanted = qtyByProduct(invoice.lines);
+  let purchase: InvoiceRecord | undefined;
+  if (invoice.originalInvoiceId) {
+    purchase = loadOriginal(db, businessId, invoice.originalInvoiceId, 'purchase');
+    if (!purchase || purchase.partyId !== invoice.partyId) {
+      throw new HttpServiceError(400, 'فاکتور خرید اصلی این برگشت پیدا نشد یا متعلق به این طرف‌حساب نیست.');
+    }
+  } else {
+    if (withoutOriginalInvoice || wanted.size === 0) return null;
+    const candidates = originalsOf(db, businessId, invoice.partyId, 'purchase', wanted);
+    if (candidates.length === 0) {
+      const receipts = loadUninvoicedReceipts(db, businessId, invoice.partyId).filter((r) => r.lines.some((l) => wanted.has(l.productId) && goodQty(l) > 0));
+      throw new HttpServiceError(
+        409,
+        receipts.length > 0
+          ? `این کالا با رسید ${receipts.map((r) => r.number).join('، ')} رسیده و هنوز فاکتور خرید ندارد؛ نخست فاکتور همان رسید را ثبت کنید.`
+          : 'فاکتور خریدی از این تأمین‌کننده که این کالا را داشته باشد و هنوز برگشت نخورده باشد، ثبت نشده است. تأمین‌کننده و کالا را بازبینی کنید؛ اگر خرید پیش از استفاده از بریس بوده است، آن را تأیید کنید.',
+        { originalInvoiceCandidates: [] }
+      );
+    }
+    if (candidates.length > 1) {
+      throw new HttpServiceError(409, 'این کالا در چند فاکتور از همین تأمین‌کننده خریده شده است؛ برای اینکه فی برگشت درست باشد، فاکتور خرید اصلی را مشخص کنید.', {
+        originalInvoiceCandidates: asCandidates(candidates),
+      });
+    }
+    purchase = candidates[0];
+  }
+  const bought = qtyByProduct(purchase.lines);
+  const returned = returnedQty(db, businessId, purchase.id);
+  for (const [productId, qty] of wanted) {
+    const left = Math.max(0, (bought.get(productId) ?? 0) - (returned.get(productId) ?? 0));
+    if (qty > left) {
+      const name = invoice.lines.find((l) => l.productId === productId)?.description ?? '';
+      throw new HttpServiceError(409, `از «${name}» در فاکتور خرید ${purchase.number} فقط ${toPersianDigits(left)} عدد قابل برگشت است.`, {
+        originalInvoiceCandidates: asCandidates([purchase]),
+      });
+    }
+  }
+  return purchase;
+}
+
+/** A purchase return takes off the payable exactly what its purchase charged for these goods, never nothing. */
+export function assertReturnsAtPurchasePrice(
+  db: DatabaseSync,
+  businessId: string,
+  purchase: InvoiceRecord | null,
+  invoice: Pick<InvoiceRecord, 'lines' | 'taxableBaseRial' | 'taxRateBps'>
+): void {
+  if (!purchase) {
+    const free = invoice.lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.description}»`);
+    if (free.length === 0) return;
+    throw new HttpServiceError(400, `فی واحد ${free.join('، ')} صفر است. مبلغی را که برای هر واحد پرداخته‌اید بنویسید؛ با فی صفر، بدهی شما به فروشنده کم نمی‌شود.`);
+  }
+  const goods = invoice.lines.flatMap((l) => (l.productId ? [{ productId: l.productId, productName: l.description, qty: l.qty }] : []));
+  const atPurchasePrice = creditLinesFromSale(purchase, returnedQty(db, businessId, purchase.id), goods);
+  const net = (lines: InvoiceLineInput[]) => lines.reduce((s, l) => s + l.qty * l.unitPriceRial - (l.discountRial ?? 0), 0);
+  const expectedRial = net(atPurchasePrice) + net(invoice.lines.filter((l) => !l.productId));
+  if (invoice.taxableBaseRial === expectedRial && (invoice.taxRateBps ?? 0) === (purchase.taxRateBps ?? 0)) return;
+  throw new HttpServiceError(
+    409,
+    `فی این برگشت با فاکتور خرید ${purchase.number} یکی نیست. با فی همان فاکتور، مبلغ برگشت پیش از مالیات ${formatToman(expectedRial)} است.`,
+    { returnOrigin: { id: purchase.id, number: purchase.number }, returnLines: atPurchasePrice }
+  );
 }
 
 export interface ReturnSource {
@@ -68,26 +166,13 @@ export function resolveReturnSource(
     sale = assertReturnSource(db, businessId, invoice.partyId, invoice.originalInvoiceId);
   } else {
     if (withoutOriginalInvoice) return null;
-    const candidates = (
-      db
-        .prepare(
-          `SELECT data_json FROM invoices WHERE business_id = ? AND party_id = ? AND type = 'sale' AND status = 'confirmed' AND json_valid(data_json)
-           ORDER BY issue_date_iso DESC, created_at DESC, rowid DESC`
-        )
-        .all(businessId, invoice.partyId) as Array<{ data_json: string }>
-    )
-      .map((r) => JSON.parse(r.data_json) as InvoiceRecord)
-      .filter((s) => s.lines.some((l) => l.productId && wanted.has(l.productId)))
-      .filter((s) => {
-        const returned = returnedQty(db, businessId, s.id);
-        return [...qtyByProduct(s.lines)].some(([productId, qty]) => wanted.has(productId) && qty > (returned.get(productId) ?? 0));
-      });
+    const candidates = originalsOf(db, businessId, invoice.partyId, 'sale', wanted);
     if (candidates.length === 0) return null;
     if (candidates.length > 1) {
       throw new HttpServiceError(
         409,
         'این مشتری همین کالا را در چند فاکتور خریده است؛ برای اینکه بهای برگشت درست باشد، فاکتور فروش اصلی را مشخص کنید.',
-        { originalInvoiceCandidates: candidates.slice(0, 50).map((s) => ({ id: s.id, number: s.number, issueDateIso: s.issueDateIso })) }
+        { originalInvoiceCandidates: asCandidates(candidates) }
       );
     }
     sale = candidates[0];
@@ -139,7 +224,7 @@ export function resolveReturnSource(
 }
 
 /**
- * What the sale charged for goods that come back: its prices, less their share of its discounts. Units are
+ * What an invoice charged for goods that come back: its prices, less their share of its discounts. Units are
  * taken in the order they were sold, after the `returned` ones, and shares are cut from the running total,
  * so returning everything gives exactly the taxable amount of the sale.
  */
@@ -196,7 +281,7 @@ export function assertCreditWithinSale(
   invoice: Pick<InvoiceRecord, 'id' | 'type' | 'grandTotalRial'>,
   originalInvoiceId: string | undefined
 ): void {
-  const sale = invoice.type === 'sale_return' && originalInvoiceId ? loadSale(db, businessId, originalInvoiceId) : undefined;
+  const sale = invoice.type === 'sale_return' && originalInvoiceId ? loadOriginal(db, businessId, originalInvoiceId, 'sale') : undefined;
   if (!sale) return;
   const before = db
     .prepare(
@@ -421,7 +506,7 @@ export function createReturnCreditDraftTx(db: DatabaseSync, actor: LifecycleActo
 
     const unit = db.prepare('SELECT unit FROM products WHERE id = ? AND business_id = ?');
     // A return may name a sale that is no longer there (reversed since); the credit then stands on its own.
-    const named = ret.originalInvoiceId ? loadSale(db, actor.businessId, ret.originalInvoiceId) : undefined;
+    const named = ret.originalInvoiceId ? loadOriginal(db, actor.businessId, ret.originalInvoiceId, 'sale') : undefined;
     const sale = named?.partyId === ret.partyId ? named : undefined;
     return createInvoiceTx(db, {
       actor,

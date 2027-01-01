@@ -55,7 +55,7 @@ import {
   insertAuditLogRow,
   listAllBusinesses,
 } from './server/db.ts';
-import { assertActorAmountLimit, assertActorHolds, resolveActorAuth } from './server/services/actorAuthorization.ts';
+import { assertActorAmountLimit, assertActorHolds, assertAdjustmentValue, resolveActorAuth } from './server/services/actorAuthorization.ts';
 import { requirePermission, requireRole } from './server/services/authorizationService.ts';
 import { sodAudit } from './server/services/actorAuthorization.ts';
 import { isRegistrationOpen, registerBusinessTx } from './server/services/businessRegistrationService.ts';
@@ -67,7 +67,9 @@ import { createPartyTx } from './server/services/partyService.ts';
 import { createProductTx } from './server/services/productCatalogService.ts';
 import { createBackup, restoreBackupTx } from './server/services/backupService.ts';
 import { changeOwnPasswordTx, completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
+import { refuseOutsideWorkHours } from './server/services/workHours.ts';
 import { getUserScopedWorkspaceSnapshot } from './server/services/workspaceScopeService.ts';
+import { workspaceReply } from './server/services/workspaceSync.ts';
 import {
   dispatchBusinessMessage,
   isSupportedMessagingChannel,
@@ -86,7 +88,6 @@ import {
   VersionConflictError,
 } from './server/middleware/security.ts';
 import {
-  assertAdjustmentValue,
   registerExtensionRoutes,
   resolveAdjustmentWarehouse,
   warehouseStockQty,
@@ -198,6 +199,7 @@ app.use(attachRequestContext);
 app.use(markChangesOnSuccess);
 // Licensing: an installation that needs a licence answers nothing else until it has one for this computer.
 app.use(licenseGuard);
+app.use('/api', refuseOutsideWorkHours);
 registerLicenseRoutes(app);
 
 // Silence direct /favicon.ico requests with 204
@@ -598,7 +600,10 @@ app.get('/api/workspace', requireAuth, (req: AuthenticatedRequest, res) => {
       name: s.name,
       role: s.role,
     });
-    res.json({ ...snapshot, changeMark: changeMarkOf(s.businessId) });
+    const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+    const reply = workspaceReply(s, { ...snapshot, changeMark: changeMarkOf(s.businessId) }, since);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(reply);
   } catch (err) {
     if (err instanceof HttpServiceError) {
       res.status(err.statusCode).json({ error: err.message });
@@ -760,6 +765,7 @@ app.post(
       originalInvoiceId,
       withoutOriginalInvoice,
       separateFromReturns,
+      zeroPriceConfirmed,
     } = req.body ?? {};
 
 
@@ -796,6 +802,8 @@ app.post(
             originalInvoiceId: originalInvoiceId ? String(originalInvoiceId) : undefined,
             withoutOriginalInvoice: withoutOriginalInvoice === true,
             separateFromReturns: separateFromReturns === true,
+            zeroPriceConfirmed: zeroPriceConfirmed === true,
+            acceptOverCredit: req.body?.acceptOverCredit === true,
           }),
         }),
       });
@@ -834,6 +842,7 @@ app.post(
             originalInvoiceId: req.body?.originalInvoiceId ? String(req.body.originalInvoiceId) : undefined,
             withoutOriginalInvoice: req.body?.withoutOriginalInvoice === true,
             separateFromReturns: req.body?.separateFromReturns === true,
+            acceptOverCredit: req.body?.acceptOverCredit === true,
           }),
         }),
       });
@@ -966,7 +975,7 @@ app.post(
   requirePermission('finance.check.manage'),
   (req: AuthenticatedRequest, res) => {
     const s = req.session!;
-    const { nextStatus, endorsedToPartyId, expectedVersion } = req.body ?? {};
+    const { nextStatus, endorsedToPartyId, expectedVersion, reason, dateIso } = req.body ?? {};
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
 
     try {
@@ -978,6 +987,8 @@ app.post(
         execute: () => {
           changeCheckStatusTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
             checkId: String(req.params.id), nextStatus, endorsedToPartyId, expectedVersion,
+            // The person names the day of a bounce or a return only; every other step is dated today.
+            ...(nextStatus === 'bounced' || nextStatus === 'returned' ? { reason, dateIso } : {}),
           });
           return { statusCode: 200, body: { ok: true, status: nextStatus } };
         },
@@ -1041,7 +1052,7 @@ app.post(
   }
 );
 
-// Log & dispatch reminder / message (SMS, Bale, Eitaa — zero WhatsApp)
+// Keeps the words of a reminder on the party's file. The channels are not connected yet, so the person sends it.
 app.post(
   '/api/messages',
   requireAuth,
@@ -1095,10 +1106,10 @@ app.post(
       userId: s.userId,
       userName: s.name,
       userRole: s.role,
-      action: 'ارسال یادآوری',
+      action: 'ثبت متن یادآوری',
       targetType: 'message',
       targetId: id,
-      summary: `ارسال پیام (${delivery.providerName} - ${tone} · کد ${delivery.externalMessageId})`,
+      summary: `متن یادآوری (${tone}) برای «${party.name}» ثبت شد؛ بریس آن را نفرستاده است`,
     });
 
     res.json({ id, createdAt, delivery });
@@ -1183,7 +1194,16 @@ app.post(
       return;
     }
     try {
-      res.json(createProductTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { ...body, imageDataUrl: image }));
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          body: createProductTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { ...body, imageDataUrl: image }),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
     } catch (err) {
       if (!(err instanceof HttpServiceError)) throw err;
       res.status(err.statusCode).json({ error: err.message });
@@ -1802,14 +1822,10 @@ app.post('/api/ai/ocr-invoice', requireAuth, aiRateLimiter, async (req: Authenti
     const matchedParty = matchingPartyCandidates.length === 1 ? matchingPartyCandidates[0] : undefined;
     const reviewedLines = extracted.lines.map((line) => ({
       ...line,
-      ...(extracted.invoiceType === 'purchase'
-        ? {
-            productMatchCandidates: suggestPurchaseProductMatches(
-              line.description,
-              products.map((product) => ({ id: product.id, name: product.name, sku: product.sku }))
-            ),
-          }
-        : {}),
+      productMatchCandidates: suggestPurchaseProductMatches(
+        line.description,
+        products.map((product) => ({ id: product.id, name: product.name, sku: product.sku }))
+      ),
     }));
     const computedCheck =
       extracted.lines.length > 0
@@ -2282,7 +2298,8 @@ app.post(
           : biz.settings.currencyDisplay ?? 'toman',
       enabledModules: tradeSettings.enabledModules,
       ...(tradeSettings.trade ? { trade: tradeSettings.trade } : {}),
-      uiMode: uiMode === 'simple' || uiMode === 'pro' ? uiMode : biz.settings.uiMode ?? 'pro',
+      // Not chosen stays not chosen: the view then follows the number of people (SHL-06).
+      uiMode: uiMode === 'simple' || uiMode === 'pro' ? uiMode : biz.settings.uiMode,
       inventoryValuationMethod:
         inventoryValuationMethod === 'fifo' || inventoryValuationMethod === 'weighted_avg'
           ? inventoryValuationMethod

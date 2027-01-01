@@ -110,7 +110,7 @@ describe('the kind of an item is settled by its first use', () => {
     const { db, owner } = setup();
     const { invoice } = createInvoiceTx(db, { actor: owner, ...saleOf('prd_srv', true) });
     expect(refusal(change(db, 'prd_srv', 'goods'))).toContain('نوع «نصب کولر»');
-    reverseConfirmedInvoiceTx(db, { actor: owner, invoiceId: invoice.id });
+    reverseConfirmedInvoiceTx(db, { actor: owner, invoiceId: invoice.id, reason: 'ثبت اشتباه' });
     expect(refusal(change(db, 'prd_srv', 'goods'))).toContain('نوع «نصب کولر»');
   });
 

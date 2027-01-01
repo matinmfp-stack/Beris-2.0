@@ -1,6 +1,7 @@
 import { isWarehouseAllowedFailClosed, type EffectivePermissionContext } from '../../src/engine/authorization.ts';
 import type { RoleId } from '../../src/engine/osContracts.ts';
-import type { InvoiceType, OcrReviewItem } from '../../src/engine/types.ts';
+import { ACCOUNT_NAMES } from '../../src/engine/accounting.ts';
+import type { InvoiceType, JournalEntry, OcrReviewItem } from '../../src/engine/types.ts';
 
 /**
  * Who may see which audit entry, draft and scanned document. Used by both the workspace snapshot and
@@ -16,6 +17,28 @@ const WAREHOUSE_TARGETS = ['product', 'batch', 'inventory', 'pod_handoff', 'work
 
 export function isPayrollText(text: string): boolean {
   return PAYROLL_TEXT_RE.test(text);
+}
+
+/** As above without «حقوقی», which is a lawyer and not a salary. */
+const SALARY_ENTRY_RE = /حقوق(?!ی)|فیش\s*حقوق|دستمزد|payroll|مساعده|بیمه\s*ت[اأ]مین/i;
+export const RESTRICTED_ENTRY_FA = 'سند با جزئیات محدود';
+
+/**
+ * A journal entry for somebody without access to payroll. Its amounts stay, because a trial balance or a bank
+ * balance that leaves entries out is wrong; who was paid, and for what, does not. What the reader wrote
+ * themselves is theirs to read, but an entry that takes back another repeats the words of its writer.
+ */
+export function withoutPayrollDetail(entry: JournalEntry, readerId?: string): JournalEntry {
+  const isPayroll = entry.referenceId?.startsWith('pr_') || entry.lines.some((l) => l.accountCode === '1150');
+  const looksLikeIt =
+    (entry.isReversal || entry.createdBy !== readerId) &&
+    (SALARY_ENTRY_RE.test(entry.description) || entry.lines.some((l) => l.accountCode === '6100' && /حقوق(?!ی)|دستمزد/.test(l.accountName)));
+  if (!isPayroll && !looksLikeIt) return entry;
+  return {
+    ...entry,
+    description: RESTRICTED_ENTRY_FA,
+    lines: entry.lines.map((l) => ({ ...l, accountName: ACCOUNT_NAMES[l.accountCode] ?? l.accountCode })),
+  };
 }
 
 export interface AuditEntryFacts {

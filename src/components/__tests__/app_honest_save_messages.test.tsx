@@ -62,7 +62,7 @@ const openExpense = async (onPost: (attempt: number) => void = () => {}) => {
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: 'command' }, { timeout: 15000 }));
   const confirm = await screen.findByRole('button', { name: 'تأیید و ثبت هزینه' }, { timeout: 15000 });
-  await waitFor(() => expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('250000'));
+  await waitFor(() => expect((screen.getByLabelText('مبلغ (تومان)') as HTMLInputElement).value).toBe('۲۵۰٬۰۰۰'));
   messages.length = 0;
   return { confirm, keys, server };
 };

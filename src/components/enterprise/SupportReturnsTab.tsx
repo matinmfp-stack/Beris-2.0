@@ -1,12 +1,16 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { LifeBuoy, ShieldAlert } from 'lucide-react';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
 import { mutateApiJson } from '../../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
+import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { partyOption, productOption, SearchSelect } from '../forms/SearchSelect.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { statusWord } from './statusWords.ts';
 import { useAsyncAction } from './useAsyncAction.ts';
 
 export interface SupportOverview {
@@ -48,7 +52,7 @@ interface Props {
 }
 
 export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onError }: Props) {
-  const { lang, t } = useI18n();
+  const { lang, t, formatDate } = useI18n();
   const isEn = lang === 'en';
   const fmtNum = (n: number) => (isEn ? String(n) : toPersianDigits(n));
 
@@ -59,10 +63,14 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
   const [retPartyId, setRetPartyId] = useState('');
   const [retWhId, setRetWhId] = useState('');
   const [retProdId, setRetProdId] = useState('');
-  const [retQty, setRetQty] = useState('1');
+  const [retQty, setRetQty] = useState<number | null>(1);
+  const returnFormRef = useRef<HTMLDivElement>(null);
   const [retReason, setRetReason] = useState('');
 
   const warehouses = workspace.warehouses ?? [];
+  // With a single warehouse there is nothing to choose; otherwise nothing is chosen for the person.
+  const warehouseId = retWhId || (warehouses.length === 1 ? warehouses[0].id : '');
+  const customers = workspace.parties.filter((p) => p.type !== 'supplier');
 
   const { run, isBusy } = useAsyncAction();
 
@@ -77,7 +85,7 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
           body: {
             subject,
             priority,
-            partyId: ticketPartyId || workspace.parties[0]?.id || null,
+            partyId: ticketPartyId || null,
           },
         });
         setSubject('');
@@ -89,11 +97,15 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
   };
 
   const handleCreateReturn = async () => {
-    const partyId = retPartyId || workspace.parties[0]?.id;
-    const warehouseId = retWhId || warehouses[0]?.id;
-    const product = workspace.products.find((p) => p.id === retProdId) ?? workspace.products[0];
+    if (goToUnreadNumber(returnFormRef.current)) return;
+    const partyId = retPartyId;
+    const product = workspace.products.find((p) => p.id === retProdId);
     if (!partyId || !warehouseId || !product) {
       onError(t('مشتری، انبار و کالا الزامی است.', 'Select customer, warehouse, and product.'));
+      return;
+    }
+    if (retQty === null) {
+      onError(t('تعداد مرجوعی را بنویسید.', 'Write the returned quantity.'));
       return;
     }
     try {
@@ -107,10 +119,10 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
             partyId,
             warehouseId,
             reason: retReason,
-            lines: [{ productId: product.id, qty: Math.max(1, Math.trunc(Number(retQty) || 1)) }],
+            lines: [{ productId: product.id, qty: retQty }],
           },
         });
-        setRetQty('1');
+        setRetQty(1);
         setRetReason('');
         await onSuccess(
           t(
@@ -172,17 +184,11 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
               placeholder={t('موضوع شکایت یا درخواست', 'Ticket subject')}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs sm:col-span-2"
             />
-            <select
-              value={ticketPartyId}
-              onChange={(e) => setTicketPartyId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              {workspace.parties.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              ariaLabel={t('طرف‌حساب تیکت', 'Ticket party')} value={ticketPartyId} onChange={setTicketPartyId} placeholder={t('بدون طرف‌حساب', 'No party')}
+              options={[{ id: '', name: t('بدون طرف‌حساب', 'No party') }, ...workspace.parties.map(partyOption)]}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as 'critical' | 'high' | 'medium' | 'low')}
@@ -209,47 +215,36 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
             <ShieldAlert className="w-4 h-4 text-[var(--status-warning)]" />
             <span>{t('ثبت مرجوعی مشتری (ورود به قرنطینه QC)', 'Customer Return (Quarantine QC)')}</span>
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div ref={returnFormRef} className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
+            <SearchSelect
+              ariaLabel={t('مشتری مرجوعی', 'Returning customer')} value={retPartyId} onChange={setRetPartyId} options={customers.map(partyOption)}
+              placeholder={t('مشتری را انتخاب کنید…', 'Choose the customer…')}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
             <select
-              value={retPartyId}
-              onChange={(e) => setRetPartyId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              {workspace.parties.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={retWhId}
+              aria-label={t('انبار مرجوعی', 'Return warehouse')}
+              value={warehouseId}
               onChange={(e) => setRetWhId(e.target.value)}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             >
+              {!warehouseId && <option value="">{t('انبار را انتخاب کنید…', 'Choose the warehouse…')}</option>}
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
                 </option>
               ))}
             </select>
-            <select
-              value={retProdId}
-              onChange={(e) => setRetProdId(e.target.value)}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
-            >
-              {workspace.products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
+            <SearchSelect
+              ariaLabel={t('کالای مرجوعی', 'Returned goods')} value={retProdId} onChange={setRetProdId} options={workspace.products.map(productOption)}
+              placeholder={t('کالا را انتخاب کنید…', 'Choose the goods…')}
+              className="w-full min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
+            />
+            <QuantityInput
+              label={t('تعداد مرجوعی', 'Qty')}
               min={1}
               value={retQty}
-              onChange={(e) => setRetQty(e.target.value)}
-              placeholder={t('تعداد مرجوعی', 'Qty')}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
+              onChange={setRetQty}
+              className="w-full mt-1 min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
             />
             <input
               value={retReason}
@@ -285,8 +280,8 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
                   <div>
                     <span className="font-bold">{tk.number}</span> · {tk.subject}
                     <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-                      {tk.partyName || t('داخلی', 'Internal')} · {tk.priority} · {tk.status}
-                      {tk.slaDueIso ? ` · SLA: ${tk.slaDueIso}` : ''}
+                      {tk.partyName || t('داخلی', 'Internal')} · {statusWord(t, tk.priority)} · {statusWord(t, tk.status)}
+                      {tk.slaDueIso ? ` · ${t('مهلت پاسخ', 'Due')}: ${formatDate(tk.slaDueIso)}` : ''}
                     </div>
                   </div>
                   {tk.status !== 'resolved' && tk.status !== 'closed' && (
@@ -335,7 +330,7 @@ export function SupportReturnsTab({ data, workspace, authToken, onSuccess, onErr
                   <div>
                     <span className="font-bold">{ret.number}</span> · {ret.partyName} · {formatToman(ret.totalReturnRial)}
                     <div className="text-[12px] text-[var(--text-secondary)]">
-                      {ret.status} · {ret.reason} — {t('برای آزادسازی به تب تدارکات/QC بروید', 'Release from Procurement/QC tab')}
+                      {statusWord(t, ret.status)} · {ret.reason} — {t('برای آزادسازی به تب تدارکات/QC بروید', 'Release from Procurement/QC tab')}
                     </div>
                     {creditNote(ret) && <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">{creditNote(ret)}</div>}
                   </div>

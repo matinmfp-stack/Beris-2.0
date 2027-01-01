@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { CheckRecord, InvoiceRecord, Party, Product } from '../../engine/types.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { AccountantView } from '../AccountantView.tsx';
@@ -9,6 +9,7 @@ import { EnterpriseOpsView } from '../enterprise/EnterpriseOpsView.tsx';
 import { DetailPanel } from '../ModalsAndPanels.tsx';
 import { PartiesView } from '../PartiesView.tsx';
 import { ProductCatalogView } from '../ProductCatalogView.tsx';
+import { ApprovalInboxView } from '../ApprovalInboxView.tsx';
 import { TodayPulseView } from '../TodayPulseView.tsx';
 import { appSnapshot, jsonResponse } from './appTestKit.tsx';
 
@@ -112,6 +113,30 @@ describe('stock buttons', () => {
     expect(screen.getByRole('alert').textContent).toContain('انبار مشخص نیست');
   });
 
+  it('ask for order drafts of low goods once, and say when that fails (STK-16)', async () => {
+    const { save, finish } = pendingSave();
+    const view = (onGenerateLowStockDraft: () => Promise<void>) =>
+      render(
+        <ProductCatalogView
+          workspace={workspaceWith({ products: [{ ...product, stockQty: 0, minStockThreshold: 5 }] })}
+          searchQuery=""
+          onOrderRestock={vi.fn()} onAddProduct={vi.fn()} onEditProduct={vi.fn()} onAdjustStock={vi.fn(async () => {})}
+          onGenerateLowStockDraft={onGenerateLowStockDraft}
+          onSaveSupplierLink={vi.fn(async () => {})} onDeleteSupplierLink={vi.fn(async () => {})}
+        />
+      );
+    const first = view(save as unknown as () => Promise<void>);
+    const button = screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    first.unmount();
+    view(async () => { throw new Error('اجازهٔ این کار را ندارید.'); });
+    fireEvent.click(screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('اجازهٔ این کار را ندارید.');
+  });
+
   it('remove a supplier link once', async () => {
     const { save, finish } = pendingSave();
     render(catalogue({ onDeleteSupplierLink: save, initialSelectedProductId: 'prd_1' }));
@@ -210,8 +235,15 @@ describe('steps that are hard to undo', () => {
     await waitFor(() => expect(unlock).toHaveBeenCalledWith(null));
   });
 
-  it('party merge asks first and names both records', async () => {
+  it('SAL-03: party merge shows what moves, and the person chooses which file stays', async () => {
     const { save, finish } = pendingSave();
+    const onPreviewMerge = vi.fn(async () => ({
+      suggestedPrimaryId: 'p_2',
+      files: [
+        { id: 'p_1', name: 'فروشگاه امید', createdAt: '2026-12-01', documents: [] },
+        { id: 'p_2', name: 'فروشگاه اميد', createdAt: '2026-01-01', documents: [{ kindFa: 'فاکتور', count: 8 }, { kindFa: 'قول پرداخت', count: 1 }] },
+      ],
+    }));
     render(
       <PartiesView
         parties={[party('p_1', 'فروشگاه امید'), party('p_2', 'فروشگاه اميد')]}
@@ -225,23 +257,33 @@ describe('steps that are hard to undo', () => {
         onOpenNewParty={vi.fn()}
         onOpenSettlement={vi.fn()}
         onSendMessage={vi.fn(async () => {})}
+        onPreviewMerge={onPreviewMerge}
         onMergeDuplicate={save}
       />
     );
     fireEvent.click(screen.getAllByRole('button', { name: 'نمایش جزئیات بیشتر' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'ادغام در یک پرونده' }));
+    const fuller = (await screen.findByRole('radio', { name: /فروشگاه اميد.*۸ فاکتور، ۱ قول پرداخت/ })) as HTMLInputElement;
+    expect(onPreviewMerge).toHaveBeenCalledWith('p_1', 'p_2');
+    expect(fuller.checked).toBe(true);
+    expect(screen.getByText(/سندی برای جابه‌جایی ندارد/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /فروشگاه امید/ }));
+    expect(screen.getByText(/۸ فاکتور، ۱ قول پرداخت از «فروشگاه اميد» به «فروشگاه امید» می‌رود/)).toBeTruthy();
     expect(save).not.toHaveBeenCalled();
     clickTwice(screen.getByRole('button', { name: 'بله، ادغام شود' }));
     expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith('p_1', 'p_2');
     await act(async () => finish());
   });
 
-  it('settlement reversal asks first', async () => {
+  it('settlement reversal asks first, and asks why (FIN-43)', async () => {
     const calls: string[] = [];
+    let sent: unknown;
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: RequestInit) => {
         calls.push(url);
+        if (url.includes('/reverse')) sent = JSON.parse(String(init?.body));
         return jsonResponse({
           payments: [
             { id: 'st_1', partyName: 'فروشگاه امید', direction: 'receive', method: 'cash', totalAmountRial: 10, unallocatedAmountRial: 0, status: 'posted', dateIso: '2026-12-01' },
@@ -255,47 +297,49 @@ describe('steps that are hard to undo', () => {
       })
     );
     render(<EnterpriseOpsView workspace={workspaceWith()} authToken="t" initialTab="settlements" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'برگردان' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'برگرداندن دریافت از فروشگاه امید' }));
+    fireEvent.click(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
+    expect(screen.getByRole('alert').textContent).toContain('دلیل');
     expect(calls.some((url) => url.includes('/reverse'))).toBe(false);
-    clickTwice(screen.getByRole('button', { name: 'بله، برگردان شود' }));
+    fireEvent.change(screen.getByLabelText('دلیل'), { target: { value: 'دو بار ثبت شد' } });
+    clickTwice(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
     await waitFor(() => expect(calls.filter((url) => url.includes('/st_1/reverse'))).toHaveLength(1));
+    expect(sent).toMatchObject({ reason: 'دو بار ثبت شد' });
   });
 });
 
-describe('discarding a draft on Today', () => {
-  it('sends one request for a double click', async () => {
+const draftSale = {
+  id: 'inv_1', number: 'F-1', type: 'sale', status: 'draft', partyId: 'p_1', partyName: 'فروشگاه امید',
+  issueDateIso: '2026-12-20', dueDateIso: '2026-12-20', grandTotalRial: 1_000_000, lines: [],
+} as unknown as InvoiceRecord;
+const withDraft = () => workspaceWith({ invoices: [draftSale], parties: [party('p_1', 'فروشگاه امید')] });
+
+describe('WRK-13: a draft is deleted after a question', () => {
+  const today = (save: () => Promise<void>) => (
+    <TodayPulseView
+      workspace={withDraft()} userName="مالک" activeRoleId="admin" uiMode="pro" showBriefing={false}
+      onOpenPillar={vi.fn()} onOpenQuickScan={vi.fn()} onOpenNewSale={vi.fn()} onOpenAdvisor={vi.fn()}
+      onConfirmDraft={vi.fn()} onDiscardDraft={save} onInspectTrace={vi.fn()} onSelectInvoice={vi.fn()}
+    />
+  );
+  const approvals = (save: () => Promise<void>) => (
+    <ApprovalInboxView
+      workspace={withDraft()} activeRoleId="admin" recentApprovalTimestampsMs={[]}
+      onConfirmDraft={vi.fn()} onDiscardDraft={save} onTransitionHandoff={vi.fn()} onOpenOcrReview={vi.fn()}
+      onOpenPods={vi.fn()} onOpenChecks={vi.fn()} onInspectTrace={vi.fn()}
+    />
+  );
+
+  it.each([['Today', today], ['the approval inbox', approvals]] as const)('on %s: names the draft, and a double click sends one request', async (_name, page) => {
     const { save, finish } = pendingSave();
-    const draft = {
-      id: 'inv_1',
-      number: 'F-1',
-      type: 'sale',
-      status: 'draft',
-      partyId: 'p_1',
-      partyName: 'فروشگاه امید',
-      issueDateIso: '2026-12-20',
-      dueDateIso: '2026-12-20',
-      grandTotalRial: 1_000_000,
-      lines: [],
-    } as unknown as InvoiceRecord;
-    render(
-      <TodayPulseView
-        workspace={workspaceWith({ invoices: [draft], parties: [party('p_1', 'فروشگاه امید')] })}
-        userName="مالک"
-        activeRoleId="admin"
-        uiMode="pro"
-        onOpenPillar={vi.fn()}
-        onOpenQuickScan={vi.fn()}
-        onOpenNewSale={vi.fn()}
-        onOpenAdvisor={vi.fn()}
-        onConfirmDraft={vi.fn()}
-        onDiscardDraft={save}
-        onReverseInvoice={vi.fn()}
-        onInspectTrace={vi.fn()}
-        onSelectInvoice={vi.fn()}
-        showBriefing={false}
-      />
-    );
-    clickTwice(screen.getByRole('button', { name: 'لغو' }));
+    render(page(save));
+    fireEvent.click(screen.getByRole('button', { name: 'حذف' }));
+    expect(save).not.toHaveBeenCalled();
+    const question = screen.getByRole('group', { name: /F-1.*فروشگاه امید.*حذف شود/ });
+    fireEvent.click(within(question).getByRole('button', { name: 'انصراف' }));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'حذف' }));
+    clickTwice(screen.getByRole('button', { name: 'بله، حذف شود' }));
     expect(save).toHaveBeenCalledTimes(1);
     await act(async () => finish());
   });

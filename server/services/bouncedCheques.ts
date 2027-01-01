@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * What bounced cheques leave unpaid again, by invoice. A bounce puts the money back on the party's account
+ * What bounced cheques, and cheques that were given back, leave unpaid again, by invoice. A bounce puts the money back on the party's account
  * (1100/2100), so the invoice the cheque paid is open again until the cheque is presented again or the
  * payment is reversed. Read from the cheques each time; nothing about it is stored.
  */
@@ -12,7 +12,7 @@ export function loadBouncedByInvoice(db: DatabaseSync, businessId: string): Map<
   const cheques = db
     .prepare(
       `SELECT invoice_id, settlement_payment_id, SUM(amount_rial) AS total FROM checks
-       WHERE business_id = ? AND status = 'bounced' AND (invoice_id IS NOT NULL OR settlement_payment_id IS NOT NULL)
+       WHERE business_id = ? AND status IN ('bounced', 'returned') AND (invoice_id IS NOT NULL OR settlement_payment_id IS NOT NULL)
        GROUP BY invoice_id, settlement_payment_id`
     )
     .all(businessId) as Array<{ invoice_id: string | null; settlement_payment_id: string | null; total: number }>;

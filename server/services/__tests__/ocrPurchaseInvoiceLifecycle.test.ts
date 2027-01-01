@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
+import { addDaysIso, todayIsoDate } from '../../../src/engine/jalali.ts';
 import type { OcrReviewItem } from '../../../src/engine/types.ts';
 import { runMigrations } from '../../migrations.ts';
 import {
@@ -196,7 +197,7 @@ describe('OCR supplier purchase invoice lifecycle', () => {
     });
     expect(match.status).toBe('discrepancy');
     expect(() => confirmDraftInvoiceTx(db!, { actor, invoiceId: draft.id }))
-      .toThrow('فاکتور خرید دارای مغایرت است و تا رفع مغایرت یا ثبت استثنای مجاز قابل تأیید نیست.');
+      .toThrow('این فاکتور با سفارش یا رسید یکی نیست.');
     const stored = db.prepare('SELECT status FROM invoices WHERE id = ?').get(draft.id) as { status: string };
     const journal = db.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number };
     expect(stored.status).toBe('draft');
@@ -220,8 +221,19 @@ describe('OCR supplier purchase invoice lifecycle', () => {
     }] });
     expect(() => resolveReviewItemTx(db!, {
       actor, reviewId: 'rev_purchase_1', decision: 'approve',
-    })).toThrow('برای هر ردیف فاکتور خرید، کالا را از فهرست بریس انتخاب کنید');
+    })).toThrow('کالا را از فهرست انتخاب کنید');
     const invoices = db.prepare('SELECT COUNT(*) AS count FROM invoices').get() as { count: number };
     expect(invoices.count).toBe(0);
+  });
+
+  it('SAL-40: a photographed bill is not dated in the future, nor due before it was issued', () => {
+    db = makeDatabase();
+    addReview(db);
+    const approve = (editedIssueDateIso: string) =>
+      resolveReviewItemTx(db!, { actor, reviewId: 'rev_purchase_1', decision: 'approve', editedIssueDateIso });
+    expect(() => approve(addDaysIso(todayIsoDate(), 1))).toThrow(/تاریخ آینده/);
+    approve('2026-12-24');
+    const saved = db.prepare('SELECT issue_date_iso AS issued, due_date_iso AS due FROM invoices').all();
+    expect(saved).toEqual([{ issued: '2026-12-24', due: '2026-12-24' }]);
   });
 });

@@ -53,7 +53,8 @@ interface OnboardingStateDto {
 // Session cache: the onboarding endpoint is heavy and views remount on every tab switch.
 const ONBOARDING_CACHE_TTL_MS = 60_000;
 const onboardingCache = new Map<string, { at: number; data: OnboardingStateDto }>();
-const isOnboardingFinished = (d: OnboardingStateDto) => d.dismissed || d.isComplete;
+/** Setting the business up belongs to the owner and the accountant; the server refuses it from others. */
+const isOnboardingFinished = (d: OnboardingStateDto) => d.dismissed || d.isComplete || !d.canEdit;
 
 // One state for the guide and for whoever gives it a place on a page.
 const onboardingListeners = new Set<() => void>();
@@ -172,7 +173,7 @@ export function OnboardingGuideCard({
     }
   };
 
-  if (!state || state.dismissed || state.isComplete) return null;
+  if (!state || isOnboardingFinished(state)) return null;
 
   return (
     <GlassCard as="section" className="girih-subtle-bg space-y-4" aria-label={t('راه‌اندازی هوشمند', 'Guided Onboarding')}>

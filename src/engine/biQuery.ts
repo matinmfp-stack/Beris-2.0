@@ -9,7 +9,7 @@
  *
  * Pure: no React, no DOM, no clock of its own (the snapshot carries its date), so the server can call it too.
  */
-import { ageOpenBalance, computePartyBalances, computeProfitAndLoss, invoiceOpenBalanceRial } from './accounting.ts';
+import { ageOpenBalance, knownPartyBalances, computeProfitAndLoss, invoiceOpenBalanceRial } from './accounting.ts';
 import type { EffectivePermissionContext } from './authorization.ts';
 import {
   allocatePurchaseCostsToLines,
@@ -25,7 +25,6 @@ import type {
   AgingBuckets,
   CheckRecord,
   ExpenseRecord,
-  InventoryMovement,
   InvoiceRecord,
   InvoiceType,
   JournalEntry,
@@ -33,6 +32,7 @@ import type {
   PartyBalanceSummary,
   Product,
   Warehouse,
+  WarehouseStockRow,
 } from './types.ts';
 
 // ───────────────────────────── The query ─────────────────────────────
@@ -176,7 +176,7 @@ export interface BiData {
   checks?: CheckRecord[];
   products?: Product[];
   warehouses?: Warehouse[];
-  inventoryMovements?: InventoryMovement[];
+  warehouseStock?: WarehouseStockRow[];
   users?: ReadonlyArray<{ id: string; name: string }>;
   journalEntries?: JournalEntry[];
 }
@@ -211,25 +211,26 @@ export function buildBiData(
   snapshot: {
     invoices: InvoiceRecord[];
     parties: Party[];
+    partyBalances?: PartyBalanceSummary[];
     checks: CheckRecord[];
     journalEntries: JournalEntry[];
     expenses?: ExpenseRecord[];
     products?: Product[];
     warehouses?: Warehouse[];
-    inventoryMovements?: InventoryMovement[];
+    warehouseStock?: WarehouseStockRow[];
     users?: ReadonlyArray<{ id: string; name: string }>;
   },
   asOfIso: string
 ): BiData {
   return {
     invoices: snapshot.invoices,
-    partyBalances: computePartyBalances(snapshot.parties, snapshot.invoices, snapshot.checks, snapshot.journalEntries, asOfIso),
+    partyBalances: knownPartyBalances(snapshot, asOfIso),
     asOfIso,
     expenses: snapshot.expenses,
     checks: snapshot.checks,
     products: snapshot.products,
     warehouses: snapshot.warehouses,
-    inventoryMovements: snapshot.inventoryMovements,
+    warehouseStock: snapshot.warehouseStock,
     users: snapshot.users,
     journalEntries: snapshot.journalEntries,
   };
@@ -1293,7 +1294,7 @@ function answerStock(query: BiQuery, env: Env): BiResult {
   let allRows: BiRow[];
   if (dimension === 'warehouse') {
     const warehouses = data.warehouses ?? [];
-    const stock = computeWarehouseStockMap(goods, warehouses, data.inventoryMovements ?? [], access?.wholeBusiness === true);
+    const stock = computeWarehouseStockMap(goods, warehouses, data.warehouseStock);
     allRows = warehouses.map((warehouse) => ({
       label: warehouse.name,
       value: goods.reduce((sum, product) => sum + Math.max(0, stock[product.id]?.[warehouse.id] ?? 0) * Math.max(0, product.costPriceRial), 0),

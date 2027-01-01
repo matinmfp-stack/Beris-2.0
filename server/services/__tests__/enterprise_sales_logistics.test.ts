@@ -9,8 +9,10 @@ import {
   reserveSalesOrderInventoryTx,
   updateDeliveryStatusTx,
 } from '../salesLogisticsService.ts';
+import { addDaysIso } from '../../../src/engine/jalali.ts';
+import { computeInventoryLedgerPosition } from '../inventoryAdjustmentService.ts';
 import { createQuarantineReturnTx } from '../supportDocsService.ts';
-import { confirmDraftInvoiceTx, createSalesOrderInvoiceDraftTx, HttpServiceError } from '../invoiceLifecycleService.ts';
+import { confirmDraftInvoiceTx, createInvoiceTx, createSalesOrderInvoiceDraftTx, discardDraftInvoiceTx, HttpServiceError } from '../invoiceLifecycleService.ts';
 
 const owner = { userId: 'usr_owner', businessId: 'biz_test', name: 'مدیر', role: 'owner' as const };
 const seller = { userId: 'usr_sales', businessId: 'biz_test', name: 'فروشنده', role: 'salesperson' as const };
@@ -183,6 +185,17 @@ describe('partial and repeated deliveries', () => {
     expect(confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id }).invoice.cogsTotalRial).toBe(5000);
   });
 
+  it('SAL-30: the invoice of an order is due after the days in the file of the customer', () => {
+    const db = makeDb();
+    for (const [days, due] of [[45, 45], [0, 0], [null, 30]] as const) {
+      db.prepare("UPDATE parties SET payment_terms_days = ? WHERE id = 'pty_mine'").run(days);
+      const so = order(db);
+      updateDeliveryStatusTx(db, owner, { deliveryId: ship(db, so.id, 10), status: 'delivered' });
+      const draft = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+      expect([days, draft.dueDateIso]).toEqual([days, addDaysIso(draft.issueDateIso, due)]);
+    }
+  });
+
   it('repairs the status of orders an older version locked', () => {
     const db = makeDb();
     const partial = order(db);
@@ -201,5 +214,136 @@ describe('partial and repeated deliveries', () => {
     runMigrations(db);
     expect([partial, again, open].map((o) => statusOf(db, o.id))).toEqual(['partially_delivered', 'delivered', 'partially_delivered']);
     expect((db.prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE id LIKE 'aud_mig029_%'").get() as { c: number }).c).toBe(2);
+  });
+});
+
+describe('SAL-04: what was delivered can be invoiced, whatever happened to the other deliveries', () => {
+  const order = (db: DatabaseSync) =>
+    createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 10, unitPriceRial: 900 }] });
+  const ship = (db: DatabaseSync, salesOrderId: string, qty: number) =>
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId, lines: [{ productId: 'prd_a', qty }] }).id;
+  const deliver = (db: DatabaseSync, deliveryId: string) => updateDeliveryStatusTx(db, owner, { deliveryId, status: 'delivered' });
+  const comeBack = (db: DatabaseSync, deliveryId: string) => {
+    updateDeliveryStatusTx(db, owner, { deliveryId, status: 'failed', failureReason: 'نبود مشتری' });
+    updateDeliveryStatusTx(db, owner, { deliveryId, status: 'returned', failureReason: 'بازگشت به انبار' });
+  };
+  const seen = (db: DatabaseSync, id: string) => getSalesLogisticsOverview(db, owner).orders.find((o) => o.id === id)!;
+  const invoice = (db: DatabaseSync, id: string) =>
+    confirmDraftInvoiceTx(db, { actor: owner, invoiceId: createSalesOrderInvoiceDraftTx(db, owner, id).invoice.id }).invoice;
+
+  it('the button comes for an order that was delivered at the second try', () => {
+    const db = makeDb();
+    const so = order(db);
+    comeBack(db, ship(db, so.id, 10));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
+    deliver(db, ship(db, so.id, 10));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: true, toInvoiceQty: 10 });
+    expect(invoice(db, so.id).grandTotalRial).toBe(9000);
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
+  });
+
+  it('a partly delivered order is invoiced for what arrived, and the rest when it arrives, each unit once', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    comeBack(db, ship(db, so.id, 6));
+    expect(seen(db, so.id)).toMatchObject({ status: 'partially_delivered', invoiceReady: true, toInvoiceQty: 4 });
+    const first = invoice(db, so.id);
+    expect(first).toMatchObject({ grandTotalRial: 3600, cogsTotalRial: 2000, lines: [{ qty: 4 }] });
+    expect(() => createSalesOrderInvoiceDraftTx(db, owner, so.id)).toThrow(/قبلاً فاکتور/);
+
+    const onTheRoad = ship(db, so.id, 6);
+    expect(seen(db, so.id).invoiceReady).toBe(false);
+    deliver(db, onTheRoad);
+    const second = invoice(db, so.id);
+    expect(second).toMatchObject({ grandTotalRial: 5400, cogsTotalRial: 3000, lines: [{ qty: 6 }] });
+    expect(seen(db, so.id)).toMatchObject({ status: 'delivered', invoiceReady: false, invoiceNumber: `${first.number}، ${second.number}` });
+  });
+
+  it('a draft holds its deliveries; a later delivery does not change it, and deleting it frees them', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    const draft = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+    deliver(db, ship(db, so.id, 6));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: true, toInvoiceQty: 6 });
+    expect(confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id }).invoice).toMatchObject({ cogsTotalRial: 2000, grandTotalRial: 3600 });
+    const rest = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+    discardDraftInvoiceTx(db, owner, rest.id);
+    expect(seen(db, so.id).toInvoiceQty).toBe(6);
+  });
+
+  it('nothing delivered, nothing to invoice', () => {
+    const db = makeDb();
+    const so = order(db);
+    ship(db, so.id, 4);
+    expect(() => createSalesOrderInvoiceDraftTx(db, owner, so.id)).toThrow(/تحویل/);
+  });
+
+  it('the stock account says what is delivered and not invoiced, delivery by delivery', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    invoice(db, so.id);
+    deliver(db, ship(db, so.id, 6));
+    const waiting = (db.prepare("SELECT lines_json FROM journal_entries WHERE business_id = 'biz_test'").all() as Array<{ lines_json: string }>)
+      .flatMap((r) => JSON.parse(r.lines_json) as Array<{ accountCode: string; debitRial: number; creditRial: number }>)
+      .filter((l) => l.accountCode === '1210')
+      .reduce((sum, l) => sum + l.debitRial - l.creditRial, 0);
+    // The first four went to the cost of the sale with their invoice; six wait for theirs.
+    expect(waiting).toBe(3000);
+    expect(computeInventoryLedgerPosition(db, 'biz_test').pendingDeliveriesRial).toBe(0);
+  });
+
+  it('orders invoiced before deliveries were linked are not offered again', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 10));
+    invoice(db, so.id);
+    db.exec("UPDATE delivery_orders SET invoice_id = NULL; DELETE FROM schema_migrations WHERE name = '057_delivery_invoice_link'");
+    runMigrations(db);
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
+  });
+});
+
+describe('SAL-41: goods held for an order are not sold to somebody else', () => {
+  const sell = (db: DatabaseSync, qty: number, confirmNow = true) =>
+    createInvoiceTx(db, {
+      actor: owner, type: 'sale', partyId: 'pty_other', confirmNow,
+      lines: [{ productId: 'prd_a', description: 'کالا', qty, unit: 'عدد', unitPriceRial: 1000 }],
+    }).invoice;
+  const refusal = (run: () => unknown) => {
+    try { run(); } catch (e) { if (e instanceof HttpServiceError) return e; throw e; }
+    throw new Error('was accepted');
+  };
+
+  it('a direct sale takes only what no order holds, and says which order holds the rest', () => {
+    const db = makeDb();
+    const so = createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 45 }] });
+    reserveSalesOrderInventoryTx(db, owner, so.id);
+
+    const error = refusal(() => sell(db, 6));
+    expect([error.statusCode, error.details?.availableQty]).toEqual([409, 5]);
+    expect(error.message).toContain(so.number);
+    const draft = sell(db, 6, false);
+    expect(refusal(() => confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id })).statusCode).toBe(409);
+
+    expect(sell(db, 5).status).toBe('confirmed');
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId: so.id, lines: [{ productId: 'prd_a', qty: 45 }] });
+  });
+
+  it('what was sent or let go is not held any more', () => {
+    const db = makeDb();
+    const so = createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 40 }] });
+    reserveSalesOrderInventoryTx(db, owner, so.id);
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId: so.id, lines: [{ productId: 'prd_a', qty: 30 }] });
+    expect(refusal(() => sell(db, 11)).details?.availableQty).toBe(10);
+    expect(sell(db, 10).status).toBe('confirmed');
+
+    const other = makeDb();
+    const cancelled = createSalesOrderTx(other, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 50 }] });
+    reserveSalesOrderInventoryTx(other, owner, cancelled.id);
+    cancelSalesOrderTx(other, owner, cancelled.id);
+    expect(sell(other, 50).status).toBe('confirmed');
   });
 });

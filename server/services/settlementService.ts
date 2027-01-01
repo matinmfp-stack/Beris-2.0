@@ -14,13 +14,16 @@ import {
   assertActorAmountLimit,
   assertActorPermission,
   enforceSegregationOfDuties,
+  ownPartyIds,
   sodAuditJson,
 } from './actorAuthorization.ts';
 import { loadBouncedByInvoice } from './bouncedCheques.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { partySplitLines, splitPartyMoney } from './partyAccounts.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
+import { releasePaymentStatementsTx } from './treasuryService.ts';
 
 export type PaymentInstrumentKind = 'cash' | 'bank_transfer' | 'card_pos' | 'cheque';
 
@@ -167,9 +170,19 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
   const auth = assertActorPermission(db, actor, 'finance.settlement.read', {}, 'مجوز مشاهده تسویه مالی را ندارید.');
   const canReverse = auth.permissions.includes('finance.settlement.reverse');
 
+  // Applied before the limits, so a person's own rows are never pushed out by rows they may not see.
+  const own = ownPartyIds(db, actor, auth);
+  const ownParams = own ? [JSON.stringify(own.customers), JSON.stringify(own.suppliers)] : [];
   const payments = db
-    .prepare('SELECT * FROM settlement_payments WHERE business_id = ? ORDER BY created_at_iso DESC LIMIT 100')
-    .all(actor.businessId) as Array<Record<string, unknown>>;
+    .prepare(
+      `SELECT * FROM settlement_payments WHERE business_id = ?${
+        own
+          ? ` AND ((direction = 'receive' AND party_id IN (SELECT value FROM json_each(?)))
+                OR (direction = 'pay' AND party_id IN (SELECT value FROM json_each(?))))`
+          : ''
+      } ORDER BY created_at_iso DESC LIMIT 100`
+    )
+    .all(actor.businessId, ...ownParams) as Array<Record<string, unknown>>;
 
   // One set-based query for the allocations of all listed payments.
   const allocsByPayment = new Map<
@@ -256,12 +269,17 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
            WHERE business_id = ? AND status = 'active'
            GROUP BY invoice_id
          ) a ON a.invoice_id = i.id
-         WHERE i.business_id = ? AND i.status = 'confirmed'
+         WHERE i.business_id = ? AND i.status = 'confirmed'${
+           own
+             ? ` AND ((i.type IN ('sale', 'sale_return') AND i.party_id IN (SELECT value FROM json_each(?)))
+                   OR (i.type IN ('purchase', 'purchase_return') AND i.party_id IN (SELECT value FROM json_each(?))))`
+             : ''
+         }
        )
        WHERE grand - upfront - allocated > 0 OR id IN (SELECT value FROM json_each(?))
        ORDER BY issue_date_iso DESC`
     )
-    .all(actor.businessId, actor.businessId, JSON.stringify([...bounced.keys()])) as Array<{
+    .all(actor.businessId, actor.businessId, ...ownParams, JSON.stringify([...bounced.keys()])) as Array<{
     id: string;
     number: string;
     type: string;
@@ -318,7 +336,9 @@ export function createMixedSettlementTx(
     referenceNumber?: string;
     bankAccountLabel?: string;
     notes?: string;
-  }
+  },
+  /** Kept apart from `params`, which a route fills from the request. */
+  options: { repeatedSayad?: boolean } = {}
 ) {
   const auth = assertActorPermission(db, actor, 'finance.settlement.create', {}, 'مجوز ثبت دریافت یا پرداخت وجه را ندارید.');
   const dateIso = params.dateIso || todayIsoDate();
@@ -356,6 +376,8 @@ export function createMixedSettlementTx(
 
     // Validate invoice allocations
     const cleanAllocations: InvoiceAllocationInput[] = [];
+    // Sales and their returns are open on 1100, purchases and their returns on 2100.
+    const settledAccounts = { '1100': 0, '2100': 0 };
     let allocatedAmountRial = 0;
     const seenInv = new Set<string>();
 
@@ -401,6 +423,7 @@ export function createMixedSettlementTx(
         );
       }
       cleanAllocations.push({ invoiceId: al.invoiceId, amountRial });
+      settledAccounts[bal.type === 'sale' || bal.type === 'sale_return' ? '1100' : '2100'] += amountRial;
       allocatedAmountRial += amountRial;
     }
 
@@ -426,6 +449,13 @@ export function createMixedSettlementTx(
       instrumentBuckets.set(acc, (instrumentBuckets.get(acc) ?? 0) + inst.amountRial);
     }
 
+    const partySplit = splitPartyMoney(db, {
+      businessId: actor.businessId,
+      partyId: party.id,
+      direction: params.direction,
+      freeRial: unallocatedAmountRial,
+      decided: settledAccounts,
+    });
     const lines: JournalLine[] = [];
     if (params.direction === 'receive') {
       for (const [acc, amt] of instrumentBuckets.entries()) {
@@ -437,21 +467,9 @@ export function createMixedSettlementTx(
           creditRial: 0,
         });
       }
-      lines.push({
-        accountCode: '1100',
-        accountName: ACCOUNT_NAMES['1100'],
-        partyId: party.id,
-        debitRial: 0,
-        creditRial: totalAmountRial,
-      });
+      lines.push(...partySplitLines(party.id, partySplit, 'credit'));
     } else {
-      lines.push({
-        accountCode: '2100',
-        accountName: ACCOUNT_NAMES['2100'],
-        partyId: party.id,
-        debitRial: totalAmountRial,
-        creditRial: 0,
-      });
+      lines.push(...partySplitLines(party.id, partySplit, 'debit'));
       for (const [acc, amt] of instrumentBuckets.entries()) {
         lines.push({
           accountCode: acc,
@@ -528,6 +546,7 @@ export function createMixedSettlementTx(
         cheque: inst,
         settlementPaymentId: paymentId,
         documentLabel: 'سند تسویه',
+        repeatedSayad: options.repeatedSayad,
       });
     }
 
@@ -602,6 +621,7 @@ export function recordPartySettlementTx(
 /**
  * Reverses a posted settlement payment atomically:
  * - Marks payment & all its invoice allocations as 'reversed'
+ * - Frees the bank line it was matched with
  * - Inserts a balanced reversing journal entry linked to the original
  * - Writes an immutable audit log entry
  */
@@ -705,6 +725,7 @@ export function reverseSettlementPaymentTx(
     db.prepare(
       `UPDATE settlement_allocations SET status = 'reversed' WHERE payment_id = ? AND business_id = ?`
     ).run(pay.id, actor.businessId);
+    releasePaymentStatementsTx(db, actor, pay.id);
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,

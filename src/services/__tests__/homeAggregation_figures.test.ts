@@ -71,3 +71,23 @@ describe('due cheques on the home', () => {
     expect(trace?.formula).not.toContain('واگذار');
   });
 });
+
+describe('SAL-08: overdue debt on the home', () => {
+  it('adds up what is past its due date, not the whole balance of a late customer', () => {
+    const sale = (id: string, dueDateIso: string, remainingCreditRial: number) =>
+      doc(id, { dueDateIso, remainingCreditRial, grandTotalRial: remainingCreditRial, partyId: 'p1' });
+    const bundle = buildHomeDataBundle(
+      workspace({
+        parties: [{ id: 'p1', businessId: 'b', name: 'کلینیک', type: 'customer' }] as never,
+        invoices: [sale('late', '2026-12-10', 60_000_000), sale('open', '2027-01-20', 400_000_000)],
+        journalEntries: [
+          { id: 'j', referenceId: 'late', dateIso: AS_OF, lines: [{ accountCode: '1100', debitRial: 460_000_000, creditRial: 0, partyId: 'p1' }] },
+        ] as never,
+      }),
+      'admin', 'all', AS_OF
+    );
+    const insight = bundle.insights.find((i) => i.id === 'ins_overdue_aging');
+    expect(insight?.observationFa).toContain('۶٬۰۰۰٬۰۰۰ تومان');
+    expect(insight?.observationFa).not.toContain('۴۶٬۰۰۰٬۰۰۰');
+  });
+});

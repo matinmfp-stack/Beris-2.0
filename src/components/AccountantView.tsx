@@ -2,17 +2,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, CheckCircle2, Copy, FileSpreadsheet, Link2, Lock, Plus, Share2, ShieldCheck, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { ACCOUNT_NAMES, computeTrialBalance } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, tomanToRial } from '../engine/money.ts';
+import { formatToman, parseTomanToRial } from '../engine/money.ts';
 import { humanizeAuditText } from '../engine/auditText.ts';
 import { toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
-import type { AccountCode } from '../engine/types.ts';
+import type { AccountCode, JournalEntry } from '../engine/types.ts';
 import { fetchApiJson, mutateApiJson } from '../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
+import { amountProblem } from './LabeledForm.tsx';
 import { LedgerGapNotice } from './LedgerGapNotice.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
+import { DateInput } from './forms/DateInput.tsx';
 
 interface AccountantViewProps {
   workspace: WorkspaceSnapshot;
@@ -23,6 +26,7 @@ interface AccountantViewProps {
     description: string;
     lines: Array<{ accountCode: AccountCode; debitRial: number; creditRial: number }>;
   }) => Promise<void>;
+  onReverseEntry?: (entryId: string, reason: string) => Promise<void>;
 }
 
 
@@ -46,6 +50,7 @@ export function AccountantView({
   token,
   onUpdatePeriodLock,
   onCreateManualJournal,
+  onReverseEntry,
 }: AccountantViewProps) {
   const [tab, setTab] = useState<'journal' | 'trial' | 'ledger' | 'reconcile' | 'audit' | 'share'>('journal');
   const [selectedAccount, setSelectedAccount] = useState<AccountCode>('1010');
@@ -153,6 +158,17 @@ export function AccountantView({
   const ledgerPages = usePagedList(ledgerLines, 12, selectedAccount);
   const auditPages = usePagedList(workspace.auditLogs, LIST_PAGE_SIZE, 'audit');
 
+  /** Entries of other documents are taken back from the document itself. */
+  const canReverse = (entry: JournalEntry) =>
+    !entry.isReversal &&
+    !entry.reversedByEntryId &&
+    (entry.referenceType === 'manual' ||
+      (entry.referenceType === 'expense' && workspace.expenses.some((expense) => expense.id === entry.referenceId)));
+  const reversalNote = (reversalId: string) => {
+    const reversal = workspace.journalEntries.find((entry) => entry.id === reversalId);
+    return reversal ? `برگردانده شد در ${jalaliDateLabel(reversal.dateIso)}` : 'برگردانده شد';
+  };
+
   const openDrafts = workspace.invoices.filter((i) => i.status === 'draft').length;
   const bouncedChecks = workspace.checks.filter((c) => c.status === 'bounced').length;
   const moadianIssues = workspace.invoices.filter(
@@ -171,14 +187,17 @@ export function AccountantView({
   const manualTotals = useMemo(() => {
     let debitRial = 0;
     let creditRial = 0;
+    let complete = true;
     for (const l of manLines) {
-      const tom = parseInt(toAsciiDigits(l.amountToman).replace(/[^\d]/g, ''), 10) || 0;
-      const rial = tomanToRial(tom);
-      if (l.side === 'debit') debitRial += rial;
+      const rial = parseTomanToRial(l.amountToman);
+      if (!rial) complete = false;
+      else if (l.side === 'debit') debitRial += rial;
       else creditRial += rial;
     }
-    return { debitRial, creditRial, balanced: debitRial > 0 && debitRial === creditRial };
+    return { debitRial, creditRial, balanced: complete && debitRial > 0 && debitRial === creditRial };
   }, [manLines]);
+
+  const unreadable = (line: DraftManualLine) => line.amountToman.trim() !== '' && parseTomanToRial(line.amountToman) === null;
 
   const bankReconciliation = useMemo(() => {
     const ledgerBankRows = workspace.journalEntries.flatMap((entry) =>
@@ -236,15 +255,18 @@ export function AccountantView({
       setManErr('شرح سند الزامی است.');
       return;
     }
+    if (!manDateIso) {
+      setManErr('تاریخ سند را بنویسید.');
+      return;
+    }
     if (!manualTotals.balanced) {
-      setManErr('جمع بدهکار و بستانکار باید دقیقاً برابر و غیرصفر باشد.');
+      setManErr('مبلغ همهٔ ردیف‌ها را وارد کنید؛ جمع بدهکار و بستانکار باید دقیقاً برابر باشد.');
       return;
     }
     setManBusy(true);
     try {
       const lines = manLines.map((l) => {
-        const tom = parseInt(toAsciiDigits(l.amountToman).replace(/[^\d]/g, ''), 10) || 0;
-        const rial = tomanToRial(tom);
+        const rial = parseTomanToRial(l.amountToman) ?? 0;
         return {
           accountCode: l.accountCode,
           debitRial: l.side === 'debit' ? rial : 0,
@@ -306,14 +328,15 @@ export function AccountantView({
           {manErr && <div className="text-xs text-[var(--status-danger)]">{manErr}</div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-            <input
-              type="date"
+            <DateInput
+              ariaLabel="تاریخ سند"
               value={manDateIso}
-              onChange={(e) => setManDateIso(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+              onChange={setManDateIso}
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
             <input
               type="text"
+              aria-label="شرح سند"
               value={manDesc}
               onChange={(e) => setManDesc(e.target.value)}
               placeholder="شرح سند حسابداری (مثلاً تعدیل افتتاحیه یا انتقال بین صندوق و بانک)"
@@ -325,6 +348,7 @@ export function AccountantView({
             {manLines.map((line, idx) => (
               <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs items-center">
                 <select
+                  aria-label={`حساب ردیف ${toPersianDigits(idx + 1)}`}
                   value={line.accountCode}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -340,6 +364,7 @@ export function AccountantView({
                   ))}
                 </select>
                 <select
+                  aria-label={`بدهکار یا بستانکار، ردیف ${toPersianDigits(idx + 1)}`}
                   value={line.side}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -355,6 +380,9 @@ export function AccountantView({
                 </select>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  aria-label={`مبلغ ردیف ${toPersianDigits(idx + 1)} (تومان)`}
+                  aria-invalid={unreadable(line)}
                   value={line.amountToman}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -373,6 +401,11 @@ export function AccountantView({
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
+                {unreadable(line) && (
+                  <p role="alert" className="sm:col-span-12 text-[var(--status-danger)]">
+                    {amountProblem(`مبلغ ردیف ${toPersianDigits(idx + 1)}`)}
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -479,15 +512,15 @@ export function AccountantView({
           ) : (
             <>
               <Unlock className="w-4 h-4 text-[var(--status-success)]" />
-              <input
-                type="date"
-                aria-label="تاریخ قفل دوره"
+              <DateInput
+                ariaLabel="تاریخ قفل دوره"
                 value={lockInput}
-                onChange={(e) => setLockInput(e.target.value)}
-                className="min-h-[32px] text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-lg px-2 py-1"
+                onChange={setLockInput}
+                className="w-36 min-h-[32px] text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-lg px-2 py-1"
               />
               <ConfirmAction
                 key="lock"
+                disabled={!lockInput}
                 question={`تا ${lockInput ? jalaliDateLabel(lockInput) : 'این تاریخ'} دیگر سندی ثبت یا برگردان نمی‌شود. قفل شود؟`}
                 confirmLabel="بله، قفل شود"
                 onConfirm={() => onUpdatePeriodLock(lockInput)}
@@ -514,6 +547,11 @@ export function AccountantView({
                   {entry.isReversal && (
                     <span className="text-[12px] px-2 py-0.5 rounded bg-red-500/12 text-[var(--status-danger)]">
                       سند برگردان
+                    </span>
+                  )}
+                  {entry.reversedByEntryId && (
+                    <span className="text-[12px] px-2 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] tabular-nums">
+                      {reversalNote(entry.reversedByEntryId)}
                     </span>
                   )}
                 </div>
@@ -545,6 +583,11 @@ export function AccountantView({
                   ))}
                 </tbody>
               </table>
+              {onReverseEntry && canReverse(entry) && (
+                <div className="flex justify-end pt-2">
+                  <ReverseWithReason what={`سند «${entry.description}»`} onReverse={(reason) => onReverseEntry(entry.id, reason)} />
+                </div>
+              )}
             </div>
           ))}
           <ListPager paged={journalPages} />
