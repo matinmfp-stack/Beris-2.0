@@ -323,6 +323,18 @@ function getShiftFormatter(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
+/**
+ * Whether the person is inside their working hours, said beside the page name. Nothing for hours that cover every
+ * day from midnight to midnight. The hours stand in parentheses: the bar separates its parts with a dot, and a dot
+ * beside a Persian number reads as a zero.
+ */
+export function shiftWordsFa(shift: Pick<ShiftWindow, 'startTime' | 'endTime' | 'daysOfWeek'>, inShift: boolean): string {
+  const wholeDay = parseMinutes(shift.startTime) === 0 && (/^24/.test(shift.endTime) || parseMinutes(shift.endTime) >= 23 * 60 + 59);
+  if (wholeDay && shift.daysOfWeek.length >= 7) return '';
+  const hour = (time: string) => toPersianDigits(time.replace(/^0(\d)/, '$1'));
+  return `${inShift ? 'در شیفت' : 'خارج از شیفت'} (${hour(shift.startTime)} تا ${hour(shift.endTime)})`;
+}
+
 export function isWithinShiftWindow(shift: ShiftWindow, nowDate: Date = new Date()): boolean {
   try {
     const formatter = getShiftFormatter(shift.timezone || 'Asia/Tehran');

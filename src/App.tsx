@@ -55,6 +55,7 @@ import { formatToman } from './engine/money.ts';
 import {
   checkApprovalFatigue,
   isWithinShiftWindow,
+  shiftWordsFa,
   parseNaturalPolicyCommand,
   ROLE_WORKSPACES,
   roleIdToUserRole,
@@ -1817,8 +1818,8 @@ export default function App() {
     workspace.activeUserPolicy ?? workspace.userPolicies?.find((p) => p.role === effectiveRoleId);
   const isInShift = activePolicyForShift ? isWithinShiftWindow(activePolicyForShift.shift) : true;
   const shiftLabelFa = activePolicyForShift
-    ? `${activePolicyForShift.shift.startTime} تا ${activePolicyForShift.shift.endTime} · ${isInShift ? 'در شیفت' : 'خارج از شیفت'}`
-    : 'شیفت آزاد';
+    ? shiftWordsFa(activePolicyForShift.shift, isInShift)
+    : '';
 
   const approvalBadgeCount =
     workQueueCounts.draftInvoices +

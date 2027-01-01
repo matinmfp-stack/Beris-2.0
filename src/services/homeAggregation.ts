@@ -17,7 +17,7 @@ import { stockBuckets } from '../lib/stockBuckets.ts';
 import { diffDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId, UserPolicy } from '../engine/osContracts.ts';
-import { toPersianDigits } from '../engine/persian.ts';
+import { formatNumberFa, toPersianDigits } from '../engine/persian.ts';
 import { isWithinShiftWindow, ROLE_WORKSPACES } from '../engine/policies.ts';
 import type {
   AuditLogEntry,
@@ -278,7 +278,8 @@ function moneyText(rial: number | null, lang: 'fa' | 'en'): string {
 
 function countText(n: number | null, lang: 'fa' | 'en'): string {
   if (n === null) return lang === 'en' ? 'No data' : 'بدون داده';
-  return lang === 'en' ? String(n) : toPersianDigits(n);
+  // Grouped: «۱۰۹٬۲۱۵» is read at a glance, «۱۰۹۲۱۵» is counted digit by digit.
+  return lang === 'en' ? n.toLocaleString('en-US') : formatNumberFa(n);
 }
 
 function filterInvoicesByWarehouse(invoices: InvoiceRecord[], warehouseId: string): InvoiceRecord[] {

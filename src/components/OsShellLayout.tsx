@@ -1413,7 +1413,7 @@ export function OsShellLayout({
       <GlassSheet
         open={mobileProfileOpen}
         title={userName}
-        subtitle={isSolo ? businessName : `${businessName} · ${shiftLabelFa}`}
+        subtitle={isSolo || !shiftLabelFa ? businessName : `${businessName}، ${shiftLabelFa}`}
         onClose={() => setMobileProfileOpen(false)}
         maxWidthClass="max-w-[420px]"
       >

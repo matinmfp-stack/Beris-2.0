@@ -58,6 +58,20 @@
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 .calm-btn:hover { border-color: color-mix(in srgb, var(--brand-primary) 45%, var(--border-hairline)); }
+/* The work of the job stands out; the rest of the desk's buttons stay quiet beside it. */
+.calm-btn.is-primary {
+  border-color: transparent;
+  background: var(--brand-primary);
+  color: var(--text-on-brand, #fff);
+  font-weight: 600;
+  padding-inline: 20px;
+}
+.calm-btn.is-primary:hover { border-color: transparent; filter: brightness(1.06); }
+@media (max-width: 639px) {
+  .calm-head-side { width: 100%; }
+  .calm-btn { min-height: 44px; flex: 1 1 calc(50% - var(--space-3)); justify-content: center; }
+  .calm-btn.is-primary { flex-basis: 100%; }
+}
 .calm-btn:focus-visible,
 .calm-row:focus-visible,
 .calm-figure:focus-visible,
@@ -185,6 +199,8 @@
 @media (max-width: 479px) {
   .calm-pulse { grid-template-columns: minmax(0, 1fr); }
 }
+.calm-pulse.is-figures-only { grid-template-columns: minmax(0, 1fr); }
+.calm-pulse.is-figures-only .calm-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .calm-figures { display: grid; }
 .calm-figure {
   display: block;

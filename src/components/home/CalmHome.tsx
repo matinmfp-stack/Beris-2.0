@@ -1,11 +1,11 @@
 /**
- * The calm home: a greeting, what needs a decision, the money pulse, and the latest insight and activity.
- * Everything else the detailed home shows stays one click away (progressive disclosure).
+ * The calm home is each person's own desk: the buttons of their job, what waits for them, the figures that job
+ * watches, and the latest insight and activity. Everything else the detailed home shows stays one click away.
  */
-import { CheckCircle2, ChevronLeft, Lightbulb, Plus, TrendingDown, TrendingUp } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, Lightbulb, TrendingDown, TrendingUp } from 'lucide-react';
 import { useMemo } from 'react';
 import type { BiAccess, BiData } from '../../engine/biQuery.ts';
-import { jalaliDateLabel } from '../../engine/jalali.ts';
+import { jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
 import type { InvoiceRecord } from '../../engine/types.ts';
 import type {
@@ -15,6 +15,7 @@ import type {
   IntelligenceInsightItem,
 } from '../../services/homeAggregation.ts';
 import type { PartyBalanceSummary } from '../../engine/types.ts';
+import type { DeskActionId, RoleDesk, WaitingRow } from '../../lib/roleDesk.ts';
 import { AskYourData } from './AskYourData.tsx';
 import { dailyNetSales, pickAttention, sparklinePath, trendPct } from './calmHomeModel.ts';
 import './calmHome.css';
@@ -22,6 +23,8 @@ import './calmHome.css';
 const PULSE_DAYS = 14;
 const SPARK_W = 300;
 const SPARK_H = 96;
+/** People signing in and out are not the work of the business. */
+const NOT_WORK = /^(ورود به سیستم|خروج از )/;
 
 interface CalmHomeProps {
   greeting: string;
@@ -29,6 +32,12 @@ interface CalmHomeProps {
   roleLabel: string;
   asOfIso: string;
   isEn: boolean;
+  /** The buttons, figures and questions of this person's job. */
+  desk: RoleDesk;
+  /** What waits for this person and nobody else; said before anything the business as a whole needs. */
+  waiting: WaitingRow[];
+  onDeskAction: (id: DeskActionId) => void;
+  onOpenWaiting: (row: WaitingRow) => void;
   priorities: HomePriorityItem[];
   kpis: HomeKpiItem[];
   insights: IntelligenceInsightItem[];
@@ -43,7 +52,6 @@ interface CalmHomeProps {
   formatMoney: (rial: number) => string;
   onOpenTarget: (pillar: HomePriorityItem['target']['pillar'], subTarget?: string) => void;
   onOpenAllAttention: () => void;
-  onScan: () => void;
   onInspectKpi: (kpi: HomeKpiItem) => void;
   onInspectInsight: (insight: IntelligenceInsightItem) => void;
 }
@@ -54,6 +62,10 @@ export function CalmHome({
   roleLabel,
   asOfIso,
   isEn,
+  desk,
+  waiting,
+  onDeskAction,
+  onOpenWaiting,
   priorities,
   kpis,
   insights,
@@ -66,7 +78,6 @@ export function CalmHome({
   formatMoney,
   onOpenTarget,
   onOpenAllAttention,
-  onScan,
   onInspectKpi,
   onInspectInsight,
 }: CalmHomeProps) {
@@ -74,7 +85,7 @@ export function CalmHome({
   const num = (value: number) => (isEn ? String(value) : toPersianDigits(value));
 
   const attention = useMemo(() => pickAttention(priorities), [priorities]);
-  const openCount = attention.shown.length + attention.moreCount;
+  const openCount = waiting.length + attention.shown.length + attention.moreCount;
 
   // Two figures only: the role's first two money figures, or its first two figures when it has no money ones.
   const figures = useMemo(() => {
@@ -88,46 +99,49 @@ export function CalmHome({
 
   const biData = useMemo(() => widerBiData ?? { invoices, partyBalances, asOfIso }, [widerBiData, invoices, partyBalances, asOfIso]);
   const insight = insights[0];
-  const recent = activities.slice(0, 3);
-
-  const summary =
-    openCount > 0
-      ? tr(`${num(openCount)} مورد نیازمند تصمیم امروز`, `${openCount} item(s) need a decision today`)
-      : tr('امروز مورد بازی برای تصمیم ندارید', 'Nothing is waiting for a decision today');
+  const recent = useMemo(() => activities.filter((event) => !NOT_WORK.test(event.eventType)).slice(0, 3), [activities]);
 
   return (
     <section className="calm-home" data-testid="calm-home" aria-label={tr('خانه', 'Home')}>
       <header className="calm-head">
         <div className="min-w-0">
           <h1 className="calm-title">{greeting}</h1>
-          <p className="calm-sub tabular-nums">
-            {dateLabel} · {roleLabel}
-          </p>
+          <p className="calm-sub tabular-nums">{[dateLabel, roleLabel].filter(Boolean).join(isEn ? ', ' : '، ')}</p>
         </div>
-        <div className="calm-head-side">
-          <span className="calm-summary">{summary}</span>
-          <button type="button" className="calm-btn" onClick={onScan}>
-            <Plus className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
-            <span>{tr('اسکن فاکتور', 'Scan an invoice')}</span>
-          </button>
-        </div>
+        {desk.actions.length > 0 && (
+          <div className="calm-head-side" role="group" aria-label={tr('کارهای من', 'My work')}>
+            {desk.actions.map((action, at) => (
+              <button key={action.id} type="button" className={`calm-btn ${at === 0 ? 'is-primary' : ''}`} onClick={() => onDeskAction(action.id)}>
+                {isEn ? action.labelEn : action.labelFa}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       <div className="calm-grid">
         <section className="calm-card" aria-labelledby="calm-attention-title">
           <div className="calm-card-head">
             <h2 id="calm-attention-title" className="calm-card-title">
-              {tr('نیازمند توجه', 'Needs attention')}
+              {tr('منتظر من', 'Waiting for me')}
             </h2>
             {openCount > 0 && <span className="calm-chip tabular-nums">{tr(`${num(openCount)} مورد`, `${openCount}`)}</span>}
           </div>
-          {attention.shown.length === 0 ? (
+          {waiting.length + attention.shown.length === 0 ? (
             <p className="calm-empty">
               <CheckCircle2 className="w-4 h-4 text-[var(--status-success)]" aria-hidden="true" />
-              {tr('همه‌چیز رسیدگی شده است.', 'Everything is taken care of.')}
+              {tr('چیزی منتظر شما نیست.', 'Nothing is waiting for you.')}
             </p>
           ) : (
             <div className="calm-rows">
+              {waiting.map((row) => (
+                <button key={row.id} type="button" className="calm-row" onClick={() => onOpenWaiting(row)}>
+                  <span className={`calm-dot is-${row.tone === 'warn' ? 'critical' : row.tone === 'act' ? 'warning' : 'info'}`} aria-hidden="true" />
+                  <span className="calm-row-text">{isEn ? row.textEn : row.textFa}</span>
+                  <span className="calm-row-cta">{row.open === 'resume' ? tr('ادامه', 'Resume') : row.tone === 'quiet' ? tr('دیدن', 'See') : tr('بررسی', 'Review')}</span>
+                  <ChevronLeft className="calm-row-chevron" strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              ))}
               {attention.shown.map((item) => (
                 <button
                   key={item.id}
@@ -154,16 +168,16 @@ export function CalmHome({
         <section className="calm-card" aria-labelledby="calm-pulse-title">
           <div className="calm-card-head">
             <h2 id="calm-pulse-title" className="calm-card-title">
-              {tr('نبض مالی و نقدینگی', 'Money pulse')}
+              {isEn ? desk.figuresEn : desk.figuresFa}
             </h2>
-            {trend !== null && (
+            {desk.salesTrend && trend !== null && (
               <span className={`calm-chip tabular-nums ${trend >= 0 ? 'is-up' : 'is-down'}`} dir="ltr">
                 {trend >= 0 ? <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" /> : <TrendingDown className="w-3.5 h-3.5" aria-hidden="true" />}
                 {`${trend >= 0 ? '+' : '−'}${num(Math.abs(trend))}٪`}
               </span>
             )}
           </div>
-          <div className="calm-pulse">
+          <div className={`calm-pulse ${desk.salesTrend ? '' : 'is-figures-only'}`}>
             <div className="calm-figures">
               {figures.length === 0 && <p className="calm-empty">{tr('هنوز عددی برای نمایش نیست.', 'No figures yet.')}</p>}
               {figures.map((kpi) => (
@@ -192,6 +206,7 @@ export function CalmHome({
                 </button>
               ))}
             </div>
+            {desk.salesTrend && (
             <div>
               {line ? (
                 <>
@@ -207,6 +222,7 @@ export function CalmHome({
                 </p>
               )}
             </div>
+            )}
           </div>
         </section>
       </div>
@@ -231,7 +247,7 @@ export function CalmHome({
               <p key={event.id} className="calm-event">
                 <span>{event.titleFa}</span>
                 <span className="calm-event-meta tabular-nums">
-                  · {event.actorName} · {isEn ? event.timestampIso.slice(0, 10) : jalaliDateLabel(event.timestampIso.slice(0, 10))}
+                  {`${event.actorName}${isEn ? ', ' : '، '}${isEn ? todayIsoDate(new Date(event.timestampIso)) : jalaliDateLabel(todayIsoDate(new Date(event.timestampIso)))}`}
                 </span>
               </p>
             ))}
@@ -239,7 +255,7 @@ export function CalmHome({
         )}
       </section>
 
-      <AskYourData data={biData} access={biAccess} isEn={isEn} formatMoney={formatMoney} onOpenInvoice={onOpenInvoice} />
+      <AskYourData data={biData} access={biAccess} prefer={desk.ask} isEn={isEn} formatMoney={formatMoney} onOpenInvoice={onOpenInvoice} />
     </section>
   );
 }

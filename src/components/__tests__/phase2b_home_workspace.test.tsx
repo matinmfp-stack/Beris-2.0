@@ -378,7 +378,12 @@ describe('Phase 2B: Intelligent Home & Role-Aware Personal Workspace', () => {
         expect(screen.getByTestId('beris-field-mode-home').getAttribute('data-experience-mode')).toBe('mobile-field');
       });
       expect(screen.getByTestId('simple-workspace-guide-ceo')).toBeTruthy();
-      expect(screen.getByRole('region', { name: 'عملیات سریع' })).toBeTruthy();
+      // The same desk as on a wide screen: the buttons of this person's job, named for the job.
+      const mine = screen.getByRole('region', { name: 'کارهای من' });
+      expect(Array.from(mine.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['فاکتور فروش جدید', 'فاکتور خرید جدید', 'دریافت و پرداخت', 'ثبت هزینه']);
+      const home = screen.getByTestId('beris-field-mode-home');
+      expect(home.textContent).not.toContain('بدون منوها و گزارش‌های اضافی');
+      expect(home.querySelector('header, section')!.textContent).not.toMatch(/[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/);
       expect(screen.queryByLabelText('نبض کسب‌وکار')).toBeNull();
       expect(screen.queryByText('نمای حرفه‌ای')).toBeNull();
     } finally {
