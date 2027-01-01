@@ -159,6 +159,9 @@ const InvoicesListView = lazy(() =>
 const PartiesView = lazy(() =>
   import('./components/PartiesView.tsx').then((m) => ({ default: m.PartiesView }))
 );
+const RecordedSettlements = lazy(() =>
+  import('./components/SettlementList.tsx').then((m) => ({ default: m.RecordedSettlements }))
+);
 const PhotoReviewView = lazy(() =>
   import('./components/PhotoReviewView.tsx').then((m) => ({ default: m.PhotoReviewView }))
 );
@@ -2749,6 +2752,17 @@ export default function App() {
                           setQuickModal('check');
                         }}
                         onScanCheckPhoto={handleScanCheckPhoto}
+                      />
+                    )}
+
+                    {financeSubTab === 'receivables' && grantedPermissions.has('finance.settlement.read') && (
+                      <RecordedSettlements
+                        token={token}
+                        changed={workspace.journalEntries}
+                        onReverse={async (paymentId, reason) => {
+                          await apiMutate(`/api/enterprise/settlements/${paymentId}/reverse`, 'POST', { reason }, 'برگرداندن دریافت یا پرداخت');
+                          showToast(i18n.t('دریافت یا پرداخت برگردانده شد ✓', 'Receipt or payment reversed ✓'));
+                        }}
                       />
                     )}
 

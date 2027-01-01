@@ -276,12 +276,14 @@ describe('steps that are hard to undo', () => {
     await act(async () => finish());
   });
 
-  it('settlement reversal asks first', async () => {
+  it('settlement reversal asks first, and asks why (FIN-43)', async () => {
     const calls: string[] = [];
+    let sent: unknown;
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: RequestInit) => {
         calls.push(url);
+        if (url.includes('/reverse')) sent = JSON.parse(String(init?.body));
         return jsonResponse({
           payments: [
             { id: 'st_1', partyName: 'فروشگاه امید', direction: 'receive', method: 'cash', totalAmountRial: 10, unallocatedAmountRial: 0, status: 'posted', dateIso: '2026-12-01' },
@@ -295,10 +297,14 @@ describe('steps that are hard to undo', () => {
       })
     );
     render(<EnterpriseOpsView workspace={workspaceWith()} authToken="t" initialTab="settlements" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'برگردان' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'برگرداندن دریافت از فروشگاه امید' }));
+    fireEvent.click(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
+    expect(screen.getByRole('alert').textContent).toContain('دلیل');
     expect(calls.some((url) => url.includes('/reverse'))).toBe(false);
-    clickTwice(screen.getByRole('button', { name: 'بله، برگردان شود' }));
+    fireEvent.change(screen.getByLabelText('دلیل'), { target: { value: 'دو بار ثبت شد' } });
+    clickTwice(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
     await waitFor(() => expect(calls.filter((url) => url.includes('/st_1/reverse'))).toHaveLength(1));
+    expect(sent).toMatchObject({ reason: 'دو بار ثبت شد' });
   });
 });
 

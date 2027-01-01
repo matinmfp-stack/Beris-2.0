@@ -8,7 +8,6 @@ import {
   LifeBuoy,
   PackageCheck,
   RefreshCw,
-  RotateCcw,
   Scale,
   ShieldCheck,
   ShoppingCart,
@@ -26,13 +25,13 @@ import { QuantityInput } from '../forms/QuantityInput.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard, GlassSheet } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { SettlementList, type SettlementPayment } from '../SettlementList.tsx';
 import { DocumentCenterTab, type DocumentsOverview } from './DocumentCenterTab.tsx';
 import { SalesLogisticsTab, type SalesLogisticsOverview } from './SalesLogisticsTab.tsx';
 import { SupportReturnsTab, type SupportOverview } from './SupportReturnsTab.tsx';
 import { TreasuryReconcileTab, type TreasuryOverview } from './TreasuryReconcileTab.tsx';
 import { statusWord } from './statusWords.ts';
 import { useAsyncAction } from './useAsyncAction.ts';
-import { ConfirmAction } from '../os/ConfirmAction.tsx';
 
 type EnterpriseTab =
   | 'sales'
@@ -114,18 +113,7 @@ interface ProcurementOverview {
 }
 
 interface SettlementOverview {
-  payments: Array<{
-    id: string;
-    direction: string;
-    partyName: string;
-    dateIso: string;
-    method: string;
-    totalAmountRial: number;
-    allocatedAmountRial: number;
-    unallocatedAmountRial: number;
-    status: string;
-    notes: string;
-  }>;
+  payments: SettlementPayment[];
   openInvoices: Array<{
     invoiceId: string;
     number: string;
@@ -203,7 +191,7 @@ export function EnterpriseOpsView({
   onToast,
   initialTab = 'procurement',
 }: EnterpriseOpsViewProps) {
-  const { lang, t, formatDate } = useI18n();
+  const { lang, t } = useI18n();
   const isEn = lang === 'en';
   const fmtNum = (n: number) => (isEn ? String(n) : toPersianDigits(n));
 
@@ -1201,58 +1189,25 @@ export function EnterpriseOpsView({
             <h3 className="text-sm font-bold">
               {t('اسناد تسویه ثبت‌شده', 'Posted Settlement Payments')} ({fmtNum(settlements?.payments.length ?? 0)})
             </h3>
-            {(settlements?.payments.length ?? 0) === 0 ? (
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('هنوز سند تسویه مستقلی ثبت نشده است.', 'No independent settlement payments posted yet.')}
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)] text-xs tabular-nums">
-                <PagedItems items={settlements?.payments ?? []}>{(p) => (
-                  <div key={p.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold">{p.partyName}</span>
-                      <span className="text-[var(--text-secondary)]">
-                        {' · '}{p.direction === 'receive' ? t('دریافت', 'Receipt') : t('پرداخت', 'Payment')}
-                        {' · '}{statusWord(t, p.method)}
-                        {' · '}{t('کل:', 'Total:')} {formatToman(p.totalAmountRial)}
-                        {' · '}{t('آزاد:', 'Unalloc:')} {formatToman(p.unallocatedAmountRial)}
-                      </span>
-                      <div className="text-[12px] text-[var(--text-secondary)]">{statusWord(t, p.status)} · {formatDate(p.dateIso)}</div>
-                    </div>
-                    {settlements?.canReverse && p.status === 'posted' && (
-                      <ConfirmAction
-                        disabled={isBusy(`settlement:reverse:${p.id}`)}
-                        question={t(
-                          `سند ${formatToman(p.totalAmountRial)} با «${p.partyName}» با یک سند معکوس خنثی می‌شود. برگردان شود؟`,
-                          `This ${formatToman(p.totalAmountRial)} settlement with ${p.partyName} will be offset by a reversing entry. Reverse it?`
-                        )}
-                        confirmLabel={t('بله، برگردان شود', 'Yes, reverse it')}
-                        onConfirm={async () => {
-                          try {
-                            await runAction(`settlement:reverse:${p.id}`, async (idempotencyKey) => {
-                              await mutateApiJson({
-                                url: `/api/enterprise/settlements/${p.id}/reverse`,
-                                method: 'POST',
-                                token: authToken,
-                                idempotencyKey,
-                                body: { reason: 'اصلاح سند تسویه از مرکز کنترل مالی' },
-                              });
-                              await notifyOk(t('سند تسویه برگردان شد ✓', 'Settlement reversed ✓'), 'settlements');
-                            });
-                          } catch (err) {
-                            setErrorMsg(err instanceof Error ? err.message : t('برگردان ناموفق بود.', 'Reverse failed.'));
-                          }
-                        }}
-                        className="min-h-[30px] px-2.5 rounded-lg border border-[var(--status-danger)]/40 text-[var(--status-danger)] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{t('برگردان', 'Reverse')}</span>
-                      </ConfirmAction>
-                    )}
-                  </div>
-                )}</PagedItems>
-              </div>
-            )}
+            <SettlementList
+              payments={settlements?.payments ?? []}
+              onReverse={
+                settlements?.canReverse
+                  ? async (paymentId, reason) => {
+                      await runAction(`settlement:reverse:${paymentId}`, async (idempotencyKey) => {
+                        await mutateApiJson({
+                          url: `/api/enterprise/settlements/${paymentId}/reverse`,
+                          method: 'POST',
+                          token: authToken,
+                          idempotencyKey,
+                          body: { reason },
+                        });
+                        await notifyOk(t('سند تسویه برگردان شد ✓', 'Settlement reversed ✓'), 'settlements');
+                      });
+                    }
+                  : undefined
+              }
+            />
           </GlassCard>
         </div>
       )}
