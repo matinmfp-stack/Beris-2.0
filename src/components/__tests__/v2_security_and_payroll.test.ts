@@ -221,9 +221,9 @@ describe('V2.0 Security & Centralized Authorization Architecture', () => {
     expect(totalDebit).toBe(totalCredit);
     expect(totalDebit).toBe(120_000_000); // 100M base + 20M overtime gross
 
-    // Must contain separate lines for tax/insurance liability (2100), advance recovery (1100), and net bank (1020)
+    // Must contain separate lines for tax/insurance liability (2100), advance recovery (1150), and net bank (1020)
     expect(lines.some((l) => l.accountCode === '2100' && l.creditRial === 7_000_000)).toBe(true);
-    expect(lines.some((l) => l.accountCode === '1100' && l.creditRial === 10_000_000)).toBe(true);
+    expect(lines.some((l) => l.accountCode === '1150' && l.creditRial === 10_000_000)).toBe(true);
     expect(lines.some((l) => l.accountCode === '1020' && l.creditRial === 103_000_000)).toBe(true);
 
     // Effective server context for warehouse user with empty allowedWarehouseIds stays strictly denied

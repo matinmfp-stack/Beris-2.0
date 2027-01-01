@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
-import { shareOfRial } from '../../src/engine/money.ts';
-import type { InvoiceRecord } from '../../src/engine/types.ts';
+import { applyBasisPoints, formatToman, shareOfRial } from '../../src/engine/money.ts';
+import type { InvoiceLineInput, InvoiceRecord } from '../../src/engine/types.ts';
 import { createInvoiceTx, HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -138,6 +138,84 @@ export function resolveReturnSource(
   };
 }
 
+/**
+ * What the sale charged for goods that come back: its prices, less their share of its discounts. Units are
+ * taken in the order they were sold, after the `returned` ones, and shares are cut from the running total,
+ * so returning everything gives exactly the taxable amount of the sale.
+ */
+function creditLinesFromSale(
+  sale: InvoiceRecord,
+  returned: Map<string, number>,
+  lines: Array<{ productId: string; productName: string; qty: number }>
+): InvoiceLineInput[] {
+  const cut = (amount: number, from: number, to: number, whole: number) =>
+    shareOfRial(amount, to, whole) - shareOfRial(amount, from, whole);
+  const netTotal = sale.lines.reduce((s, l) => s + l.netRial, 0);
+  let netBefore = 0;
+  const open = sale.lines.map((line) => {
+    const start = netBefore;
+    netBefore += line.netRial;
+    // The line's own discount and its share, by value, of the discount on the whole invoice.
+    const discountRial = (line.discountRial ?? 0) + (netTotal > 0 ? cut(sale.invoiceDiscountRial ?? 0, start, netBefore, netTotal) : 0);
+    return { line, discountRial, taken: 0 };
+  });
+  const take = (productId: string, qty: number, use?: (sold: (typeof open)[number], part: number) => void) => {
+    let left = qty;
+    for (const sold of open) {
+      if (sold.line.productId !== productId || left <= 0) continue;
+      const part = Math.min(left, sold.line.qty - sold.taken);
+      if (part <= 0) continue;
+      use?.(sold, part);
+      sold.taken += part;
+      left -= part;
+    }
+    return left;
+  };
+  for (const [productId, qty] of returned) take(productId, qty);
+  const credit: InvoiceLineInput[] = [];
+  for (const l of lines) {
+    const left = take(l.productId, l.qty, ({ line, discountRial, taken }, part) =>
+      credit.push({
+        productId: l.productId,
+        description: l.productName,
+        qty: part,
+        unit: line.unit,
+        unitPriceRial: line.unitPriceRial,
+        discountRial: cut(discountRial, taken, taken + part, line.qty),
+      })
+    );
+    if (left > 0) throw new HttpServiceError(409, `تعداد برگشتی «${l.productName}» از مانده قابل برگشت فاکتور ${sale.number} بیشتر است.`);
+  }
+  return credit;
+}
+
+/** A confirmed return may not credit more than is left of its sale. */
+export function assertCreditWithinSale(
+  db: DatabaseSync,
+  businessId: string,
+  invoice: Pick<InvoiceRecord, 'id' | 'type' | 'grandTotalRial'>,
+  originalInvoiceId: string | undefined
+): void {
+  const sale = invoice.type === 'sale_return' && originalInvoiceId ? loadSale(db, businessId, originalInvoiceId) : undefined;
+  if (!sale) return;
+  const before = db
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(json_extract(data_json, '$.grandTotalRial')), 0) AS total FROM invoices
+       WHERE business_id = ? AND type = 'sale_return' AND status = 'confirmed' AND id <> ?
+         AND json_valid(data_json) AND json_extract(data_json, '$.originalInvoiceId') = ?`
+    )
+    .get(businessId, invoice.id, sale.id) as { n: number; total: number };
+  const leftRial = Math.max(0, sale.grandTotalRial - Number(before.total));
+  // The tax of each part is rounded on its own, so the parts may pass the whole by a rial each.
+  const roundingRial = (sale.taxTotalRial ?? 0) > 0 ? Number(before.n) : 0;
+  if (invoice.grandTotalRial > leftRial + roundingRial) {
+    throw new HttpServiceError(
+      409,
+      `مبلغ این برگشت (${formatToman(invoice.grandTotalRial)}) از مانده قابل برگشت فاکتور ${sale.number} (${formatToman(leftRial)}) بیشتر است؛ قیمت، تخفیف و مالیات را مطابق فاکتور فروش وارد کنید.`
+    );
+  }
+}
+
 export interface UncreditedReturn {
   id: string;
   number: string;
@@ -195,7 +273,7 @@ function waitingWarehouseReturnQty(
 
 /**
  * A warehouse return may name the sale its goods come from: that has to be a confirmed sale of these
- * goods to this customer, with at least that many still to take back.
+ * goods to this customer, with at least that many still to take back. Gives what the sale charged for them.
  */
 export function assertWarehouseReturnFitsSale(
   db: DatabaseSync,
@@ -203,7 +281,7 @@ export function assertWarehouseReturnFitsSale(
   partyId: string,
   originalInvoiceId: string,
   lines: Array<{ productId: string; productName: string; qty: number }>
-): void {
+): { creditRial: number } {
   const sale = assertReturnSource(db, businessId, partyId, originalInvoiceId);
   const sold = qtyByProduct(sale.lines);
   const returned = returnedQty(db, businessId, sale.id);
@@ -216,6 +294,9 @@ export function assertWarehouseReturnFitsSale(
       throw new HttpServiceError(409, `از «${name}» در فاکتور ${sale.number} فقط ${Math.max(0, left)} عدد قابل برگشت است.`);
     }
   }
+  for (const [productId, qty] of waiting) returned.set(productId, (returned.get(productId) ?? 0) + qty);
+  const netRial = creditLinesFromSale(sale, returned, lines).reduce((s, l) => s + l.qty * l.unitPriceRial - (l.discountRial ?? 0), 0);
+  return { creditRial: netRial + applyBasisPoints(netRial, sale.taxRateBps ?? 0) };
 }
 
 export type ReturnCreditState = 'not_needed' | 'waiting_qc' | 'open' | 'draft' | 'credited';
@@ -340,7 +421,8 @@ export function createReturnCreditDraftTx(db: DatabaseSync, actor: LifecycleActo
 
     const unit = db.prepare('SELECT unit FROM products WHERE id = ? AND business_id = ?');
     // A return may name a sale that is no longer there (reversed since); the credit then stands on its own.
-    const sale = ret.originalInvoiceId ? loadSale(db, actor.businessId, ret.originalInvoiceId) : undefined;
+    const named = ret.originalInvoiceId ? loadSale(db, actor.businessId, ret.originalInvoiceId) : undefined;
+    const sale = named?.partyId === ret.partyId ? named : undefined;
     return createInvoiceTx(db, {
       actor,
       type: 'sale_return',
@@ -348,9 +430,10 @@ export function createReturnCreditDraftTx(db: DatabaseSync, actor: LifecycleActo
       warehouseId: ret.warehouseId,
       issueDateIso: todayIsoDate(),
       customerReturnId: ret.id,
-      originalInvoiceId: sale && sale.partyId === ret.partyId ? sale.id : undefined,
+      originalInvoiceId: sale?.id,
+      taxRateBps: sale ? (sale.taxRateBps ?? 0) : undefined,
       notes: `فاکتور برگشت مرجوعی ${ret.number}`,
-      lines: ret.lines.map((l) => ({
+      lines: sale ? creditLinesFromSale(sale, returnedQty(db, actor.businessId, sale.id), ret.lines) : ret.lines.map((l) => ({
         productId: l.productId,
         description: l.productName,
         qty: l.qty,

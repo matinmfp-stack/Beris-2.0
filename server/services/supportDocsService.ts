@@ -309,7 +309,10 @@ export function createQuarantineReturnTx(
       resolvedLines.push({ productId: prod.id, productName: prod.name, qty, unitPriceRial });
     }
     // The sale decides what these goods cost and which lots they are, so it has to be the right one.
-    if (originalInvoiceId) assertWarehouseReturnFitsSale(db, actor.businessId, party.id, originalInvoiceId, resolvedLines);
+    // It also decides what the customer gets back for them, whatever the price list says today.
+    if (originalInvoiceId) {
+      totalReturnRial = assertWarehouseReturnFitsSale(db, actor.businessId, party.id, originalInvoiceId, resolvedLines).creditRial;
+    }
 
     db.prepare(
       `INSERT INTO customer_returns (

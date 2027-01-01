@@ -51,6 +51,7 @@ import { assertMatchesOwnReceipt, assertNoReceiptConflict } from './receiptLinkS
 import {
   assertNoReturnConflict,
   assertReturnSource,
+  assertCreditWithinSale,
   creditOfWarehouseReturn,
   hasConfirmedReturns,
   resolveReturnSource,
@@ -796,6 +797,7 @@ function applyConfirmedInventoryEffects(
   const targetWhId = inv.warehouseId ?? defaultWh;
 
   if (inv.type === 'sale_return' && inv.inventoryReturnManaged) {
+    assertCreditWithinSale(db, actor.businessId, inv, inv.originalInvoiceId);
     return { ...inv, ...creditOfWarehouseReturn(db, inv) };
   }
   assertNoReturnConflict(db, actor.businessId, inv, options.separateFromReturns);
@@ -818,6 +820,7 @@ function applyConfirmedInventoryEffects(
   let cogsTotalRial = 0;
   let stockCostRial: number | undefined;
   const returnSource = resolveReturnSource(db, actor.businessId, inv, options.withoutOriginalInvoice);
+  assertCreditWithinSale(db, actor.businessId, inv, inv.originalInvoiceId ?? returnSource?.originalInvoiceId);
 
   const insertMovement = db.prepare(
     `INSERT INTO inventory_movements (

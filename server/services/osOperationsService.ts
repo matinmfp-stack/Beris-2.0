@@ -16,6 +16,8 @@ import {
   buildOcrDocumentDraft,
   buildPodHandoffFromOcr,
   computePayrollRun,
+  payrollHeldBack,
+  payrollPeriodKey,
   type ComputePayrollRunInput,
   createDefaultUserPolicy,
   deriveDefaultHandoffStateFromStage,
@@ -890,6 +892,60 @@ export function handoffOcrReviewToPodTx(
   });
 }
 
+const PAYROLL_SETTLED = new Set<PayrollRun['status']>(['approved', 'batch_paid', 'posted']);
+
+interface PayrollRunRow {
+  id: string;
+  period_jalali: string;
+  status: PayrollRun['status'];
+  lines: PayrollLine[];
+}
+
+function loadPayrollRuns(db: DatabaseSync, businessId: string): PayrollRunRow[] {
+  return (
+    db.prepare('SELECT id, period_jalali, status, lines_json FROM payroll_runs WHERE business_id = ?').all(businessId) as Array<
+      Omit<PayrollRunRow, 'lines'> & { lines_json: string }
+    >
+  ).map(({ lines_json, ...r }) => ({ ...r, lines: JSON.parse(lines_json) as PayrollLine[] }));
+}
+
+/** People who are already in an approved, paid or posted list of this period. */
+function paidInPeriod(runs: PayrollRunRow[], periodKey: string, exceptRunId?: string): Set<string> {
+  return new Set(
+    runs
+      .filter((r) => r.id !== exceptRunId && PAYROLL_SETTLED.has(r.status) && payrollPeriodKey(r.period_jalali) === periodKey)
+      .flatMap((r) => r.lines.map((l) => l.employeeId))
+  );
+}
+
+/**
+ * The advance on a staff file becomes an asset in the ledger once, the first time payroll is posted for
+ * that person. Files hold advances given before or outside this app, so the other side is the opening balance.
+ */
+function openStaffAdvanceTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  employee: { id: string; name: string; advancesRial: number },
+  nowIso: string
+): void {
+  const id = `jrn_adv_open_${employee.id}`;
+  if (employee.advancesRial <= 0 || db.prepare('SELECT 1 FROM journal_entries WHERE id = ?').get(id)) return;
+  const lines: JournalEntry['lines'] = [
+    { accountCode: '1150', accountName: ACCOUNT_NAMES['1150'], debitRial: employee.advancesRial, creditRial: 0 },
+    { accountCode: '3100', accountName: ACCOUNT_NAMES['3100'], debitRial: 0, creditRial: employee.advancesRial },
+  ];
+  assertJournalBalanced(lines);
+  db.prepare(
+    `INSERT INTO journal_entries (
+      id, business_id, date_iso, reference_type, reference_id, description,
+      lines_json, created_by, created_at, is_reversal, reverses_entry_id
+    ) VALUES (?, ?, ?, 'opening', ?, ?, ?, ?, ?, 0, NULL)`
+  ).run(
+    id, actor.businessId, todayIsoDate(), employee.id, `مانده افتتاحیه مساعده ${employee.name}`,
+    JSON.stringify(lines), actor.userId, nowIso
+  );
+}
+
 export function createPayrollRunTx(
   db: DatabaseSync,
   actor: LifecycleActor,
@@ -940,11 +996,39 @@ export function createPayrollRunTx(
       throw new HttpServiceError(400, 'هیچ پرسنل فعالی برای محاسبه حقوق ثبت نشده است.');
     }
 
+    const runs = loadPayrollRuns(db, actor.businessId);
+    const periodKey = payrollPeriodKey(periodJalali);
+    const samePeriod = runs.filter((r) => payrollPeriodKey(r.period_jalali) === periodKey);
+    if (samePeriod.some((r) => r.status === 'accountant_review')) {
+      throw new HttpServiceError(409, `لیست حقوق ${periodJalali} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
+    }
+    const paid = paidInPeriod(runs, periodKey);
+    const unpaid = employees.filter((e) => e.status === 'active' && !paid.has(e.id));
+    if (unpaid.length === 0) {
+      throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای دوره ${periodJalali} قبلاً تأیید یا ثبت شده است.`);
+    }
+    // A draft is only a calculation: the new one takes its place.
+    const replaced = samePeriod.filter((r) => r.status === 'draft');
+    for (const r of replaced) db.prepare('DELETE FROM payroll_runs WHERE id = ? AND business_id = ?').run(r.id, actor.businessId);
+
+    // An advance that another open list already holds back is not there to be held back again.
+    const promised = new Map<string, number>();
+    for (const r of runs) {
+      if (r.status === 'posted' || replaced.includes(r)) continue;
+      for (const l of r.lines) promised.set(l.employeeId, (promised.get(l.employeeId) ?? 0) + payrollHeldBack(l).advanceRial);
+    }
+    const payable = unpaid.map((e) => ({ ...e, advancesRial: Math.max(0, e.advancesRial - (promised.get(e.id) ?? 0)) }));
+    for (const e of payable) {
+      if (Number(params.adjustmentsByEmployee?.[e.id]?.advanceDeductionRial ?? 0) > e.advancesRial) {
+        throw new HttpServiceError(400, `کسر مساعده «${e.fullName}» از مانده مساعده او (${formatToman(e.advancesRial)}) بیشتر است.`);
+      }
+    }
+
     const id = `pr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const run = computePayrollRun({
       id,
       periodJalali,
-      employees,
+      employees: payable,
       adjustmentsByEmployee: params.adjustmentsByEmployee,
     });
     const nowIso = new Date().toISOString();
@@ -974,7 +1058,8 @@ export function createPayrollRunTx(
       action: 'ایجاد پیش‌نویس حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: run.id,
-      summary: `لیست حقوق ${run.periodJalali} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}`,
+      summary: `لیست حقوق ${run.periodJalali} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}${replaced.length > 0 ? '؛ جایگزین پیش‌نویس قبلی همین دوره' : ''}`,
+      ...(replaced.length > 0 ? { beforeJson: JSON.stringify(replaced) } : {}),
     });
 
     return { payrollRun: run };
@@ -1039,6 +1124,16 @@ export function transitionPayrollRunTx(
         : null;
 
     const lines = JSON.parse(row.lines_json) as PayrollLine[];
+    if (params.nextStatus === 'approved') {
+      const paid = paidInPeriod(loadPayrollRuns(db, actor.businessId), payrollPeriodKey(row.period_jalali), row.id);
+      const twice = lines.filter((l) => paid.has(l.employeeId)).map((l) => `«${l.employeeName}»`);
+      if (twice.length > 0) {
+        throw new HttpServiceError(
+          409,
+          `حقوق ${twice.join('، ')} برای دوره ${row.period_jalali} قبلاً در لیست دیگری تأیید شده است؛ این لیست را به پیش‌نویس برگردانید و دوباره بسازید.`
+        );
+      }
+    }
     const nowIso = new Date().toISOString();
     let journalEntryId = row.journal_entry_id ?? undefined;
     let createdJournal: JournalEntry | undefined;
@@ -1049,19 +1144,23 @@ export function transitionPayrollRunTx(
         (s, l) => s + l.baseSalaryRial + l.overtimePayRial + l.commissionRial,
         0
       );
-      // No more can be held back from a person than the pay there is: insurance first, then advances and loans.
-      // What is owed beyond that stays owed; booking it here would make the cost larger than the pay.
       let totalTaxAndInsurance = 0;
       let totalAdvanceAndLoan = 0;
+      const selectEmployee = db.prepare('SELECT advances_rial FROM employees WHERE id = ? AND business_id = ?');
       for (const l of lines) {
-        const gross = l.baseSalaryRial + l.overtimePayRial + l.commissionRial;
-        if (l.netPayableRial > gross) {
+        if (l.netPayableRial > l.baseSalaryRial + l.overtimePayRial + l.commissionRial) {
           throw new HttpServiceError(400, `خالص پرداختی «${l.employeeName}» از حقوق ناخالص او بیشتر است؛ لیست را دوباره بسازید.`);
         }
-        const heldBack = gross - l.netPayableRial;
-        const taxAndInsurance = Math.min(l.taxAndInsuranceEstimateRial, heldBack);
-        totalTaxAndInsurance += taxAndInsurance;
-        totalAdvanceAndLoan += Math.min(l.advanceDeductionRial + l.loanDeductionRial, heldBack - taxAndInsurance);
+        const heldBack = payrollHeldBack(l);
+        const owedRial = (selectEmployee.get(l.employeeId, actor.businessId) as { advances_rial: number } | undefined)?.advances_rial ?? 0;
+        // Lists made by an older version can hold back more than is owed; the rest is owed back to the person (2100 below).
+        const recoveredRial = Math.min(heldBack.advanceRial, owedRial);
+        openStaffAdvanceTx(db, actor, { id: l.employeeId, name: l.employeeName, advancesRial: owedRial }, nowIso);
+        db.prepare('UPDATE employees SET advances_rial = advances_rial - ? WHERE id = ? AND business_id = ?').run(
+          recoveredRial, l.employeeId, actor.businessId
+        );
+        totalTaxAndInsurance += heldBack.taxAndInsuranceRial;
+        totalAdvanceAndLoan += recoveredRial + heldBack.loanRial;
       }
       const totalNet = lines.reduce((s, l) => s + l.netPayableRial, 0);
 
@@ -1095,8 +1194,8 @@ export function transitionPayrollRunTx(
       }
       if (totalAdvanceAndLoan > 0) {
         journalLines.push({
-          accountCode: '1100',
-          accountName: `${ACCOUNT_NAMES['1100']} (کسر مساعده و وام پرسنل)`,
+          accountCode: '1150',
+          accountName: `${ACCOUNT_NAMES['1150']} (کسر مساعده و وام پرسنل)`,
           debitRial: 0,
           creditRial: totalAdvanceAndLoan,
         });

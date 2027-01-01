@@ -624,6 +624,36 @@ export interface ComputePayrollRunInput {
   >;
 }
 
+/**
+ * What a payroll line really holds back from the pay: insurance first, then the advance, then the loan.
+ * No more can be held back than the pay there is; what is owed beyond that stays owed.
+ */
+export function payrollHeldBack(line: Omit<PayrollLine, 'employeeId' | 'employeeName' | 'costCenterId'>): {
+  taxAndInsuranceRial: number;
+  advanceRial: number;
+  loanRial: number;
+} {
+  const gross = line.baseSalaryRial + line.overtimePayRial + line.commissionRial;
+  let left = Math.max(0, gross - line.netPayableRial);
+  const take = (wanted: number) => {
+    const part = Math.min(wanted, left);
+    left -= part;
+    return part;
+  };
+  return {
+    taxAndInsuranceRial: take(line.taxAndInsuranceEstimateRial),
+    advanceRial: take(line.advanceDeductionRial),
+    loanRial: take(line.loanDeductionRial),
+  };
+}
+
+/** One spelling for a payroll period, so «۱۴۰۵/۹» and "1405-09" are the same month. Other text is only trimmed. */
+export function payrollPeriodKey(periodJalali: string): string {
+  const text = normalizeFaDigitsAndText(periodJalali).replace(/\s+/g, ' ');
+  const month = /^(\d{4})\s?[/\-.]\s?(\d{1,2})$/.exec(text);
+  return month ? `${month[1]}/${month[2].padStart(2, '0')}` : text;
+}
+
 export function computePayrollRun(input: ComputePayrollRunInput): PayrollRun {
   const activeEmployees = input.employees.filter((e) => e.status === 'active');
   const lines: PayrollLine[] = activeEmployees.map((emp) => {

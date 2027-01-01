@@ -1892,6 +1892,34 @@ const MIGRATIONS: Migration[] = [
       db.exec('ALTER TABLE idempotency_records ADD COLUMN request_hash TEXT');
     },
   },
+  {
+    id: 49,
+    name: '049_recovered_staff_advances',
+    run: (db) => {
+      // Posting payroll used to leave the advance of the person as it was, so the next month held it back
+      // again. Takes off what posted lists really held back. No journal entry is changed.
+      const runs = db.prepare("SELECT business_id, lines_json FROM payroll_runs WHERE status = 'posted'").all() as Array<{
+        business_id: string;
+        lines_json: string;
+      }>;
+      const lower = db.prepare('UPDATE employees SET advances_rial = MAX(0, advances_rial - ?) WHERE id = ? AND business_id = ?');
+      for (const run of runs) {
+        let lines: Array<Record<string, number | string>>;
+        try {
+          lines = JSON.parse(run.lines_json);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(lines)) continue;
+        for (const l of lines) {
+          const n = (key: string) => Number(l[key]) || 0;
+          const heldBack = n('baseSalaryRial') + n('overtimePayRial') + n('commissionRial') - n('netPayableRial');
+          const advance = Math.min(n('advanceDeductionRial'), Math.max(0, heldBack - n('taxAndInsuranceEstimateRial')));
+          if (advance > 0) lower.run(advance, String(l.employeeId), run.business_id);
+        }
+      }
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

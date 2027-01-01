@@ -459,6 +459,7 @@ export type AccountCode =
   | '1020' // بانک
   | '1100' // حساب‌های دریافتنی
   | '1120' // اسناد دریافتنی (چک‌ها)
+  | '1150' // مساعده و وام پرسنل
   | '1200' // موجودی کالا
   | '1310' // مالیات ارزش افزوده خرید (قابل تهاتر)
   | '2100' // حساب‌های پرداختنی
@@ -688,6 +689,8 @@ export interface BalanceSheetSummary {
     notesReceivableRial: number;
     inventoryCostRial: number;
     inputVatCreditRial?: number;
+    /** Advances and loans the staff still owe (1150). */
+    staffReceivableRial?: number;
     totalAssetsRial: number;
   };
   liabilities: {

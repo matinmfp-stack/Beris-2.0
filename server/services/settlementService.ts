@@ -16,6 +16,7 @@ import {
   enforceSegregationOfDuties,
   sodAuditJson,
 } from './actorAuthorization.ts';
+import { loadBouncedByInvoice } from './bouncedCheques.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
@@ -85,13 +86,14 @@ function loadReturnOffsets(db: DatabaseSync, businessId: string, scope?: { saleI
       settled.set(row.invoice_id, Number(row.total));
     }
   }
-  return computeReturnOffsets(invoices, (id) => settled.get(id) ?? 0);
+  const bounced = loadBouncedByInvoice(db, businessId);
+  return computeReturnOffsets(invoices, (id) => (settled.get(id) ?? 0) - (bounced.get(id) ?? 0));
 }
 
 /**
  * Computes authoritative outstanding balance of an invoice from:
  * grand_total_rial - (upfront paid_cash + paid_bank + paid_check) - SUM(active settlement_allocations),
- * less what a return credited against a sale covers of it.
+ * less what a return credited against a sale covers of it, plus what a bounced cheque left unpaid.
  */
 export function computeInvoiceOutstandingRial(
   db: DatabaseSync,
@@ -147,7 +149,8 @@ export function computeInvoiceOutstandingRial(
   const allocatedRial = Number(allocRow.total ?? 0);
   const saleId = inv.type === 'sale' ? inv.id : inv.type === 'sale_return' && data.originalInvoiceId ? String(data.originalInvoiceId) : null;
   const returnOffsetRial = saleId ? (loadReturnOffsets(db, businessId, { saleId, partyId: inv.party_id }).get(inv.id) ?? 0) : 0;
-  const outstandingRial = Math.max(0, grandTotalRial - upfrontPaidRial - allocatedRial - returnOffsetRial);
+  const bouncedRial = loadBouncedByInvoice(db, businessId).get(inv.id) ?? 0;
+  const outstandingRial = Math.max(0, grandTotalRial - upfrontPaidRial - allocatedRial - returnOffsetRial + bouncedRial);
 
   return {
     invoiceId: inv.id,
@@ -231,6 +234,7 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
     };
   });
 
+  const bounced = loadBouncedByInvoice(db, actor.businessId);
   // Authoritative open invoices with remaining balance
   // Set-based: allocation sums via GROUP BY, outstanding filter applied BEFORE the limit.
   const invoiceRows = db
@@ -254,10 +258,10 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
          ) a ON a.invoice_id = i.id
          WHERE i.business_id = ? AND i.status = 'confirmed'
        )
-       WHERE grand - upfront - allocated > 0
+       WHERE grand - upfront - allocated > 0 OR id IN (SELECT value FROM json_each(?))
        ORDER BY issue_date_iso DESC`
     )
-    .all(actor.businessId, actor.businessId) as Array<{
+    .all(actor.businessId, actor.businessId, JSON.stringify([...bounced.keys()])) as Array<{
     id: string;
     number: string;
     type: string;
@@ -283,7 +287,10 @@ export function getSettlementOverview(db: DatabaseSync, actor: LifecycleActor) {
         grandTotalRial,
         upfrontPaidRial,
         allocatedRial,
-        outstandingRial: Math.max(0, grandTotalRial - upfrontPaidRial - allocatedRial - (returnOffsets.get(inv.id) ?? 0)),
+        outstandingRial: Math.max(
+          0,
+          grandTotalRial - upfrontPaidRial - allocatedRial - (returnOffsets.get(inv.id) ?? 0) + (bounced.get(inv.id) ?? 0)
+        ),
         partyId: inv.party_id,
         partyName: inv.party_name,
         issueDateIso: inv.issue_date_iso,

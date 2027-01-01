@@ -232,3 +232,70 @@ describe('a warehouse return that names its sale', () => {
     expect(() => quarantine(db, 1)).not.toThrow();
   });
 });
+
+describe('the credit of a warehouse return follows the sale, not the price list of today', () => {
+  const addProduct = (db: DatabaseSync, id: string) =>
+    db.prepare(`INSERT INTO products (id, business_id, sku, name, unit, unit_price_rial, cost_price_rial, stock_qty, min_stock_threshold, track_batches)
+      VALUES (?, ?, ?, 'کالای دیگر', 'عدد', 500, 0, 0, 0, 0)`).run(id, actor.businessId, id);
+  const setVat = (db: DatabaseSync, bps: number) =>
+    db.prepare('UPDATE businesses SET settings_json = ?').run(JSON.stringify({ lockedUntilIso: null, defaultTaxRateBps: bps, inventoryValuationMethod: 'fifo' }));
+  const creditAll = (db: DatabaseSync, returnId: string) => {
+    for (const qc of db.prepare("SELECT id, quarantined_qty AS q FROM quality_inspections WHERE status = 'pending'").all() as Array<{ id: string; q: number }>) {
+      resolveQualityInspectionTx(db, actor, { inspectionId: qc.id, acceptedQty: qc.q, damagedQty: 0 });
+    }
+    const draft = createReturnCreditDraftTx(db, actor, returnId).invoice;
+    return confirmDraftInvoiceTx(db, { actor, invoiceId: draft.id }).invoice;
+  };
+
+  it('credits the price, discounts and tax of the sale, in parts that add up to the sale', () => {
+    const db = makeDb();
+    post(db, 'purchase', 10, 100);
+    const sale = post(db, 'sale', 3, 333, {
+      lines: [{ productId: 'prd', description: 'کالا', qty: 3, unit: 'عدد', unitPriceRial: 333, discountRial: 100 }],
+      invoiceDiscountRial: 200, taxRateBps: 900,
+    });
+    // Since then the price went up and the tax rate changed.
+    db.prepare("UPDATE products SET unit_price_rial = 5000 WHERE id = 'prd'").run();
+    setVat(db, 1000);
+    const first = creditAll(db, quarantine(db, 1, sale.id).id);
+    const second = creditAll(db, quarantine(db, 2, sale.id).id);
+    expect([first.taxRateBps, second.taxRateBps]).toEqual([900, 900]);
+    expect(first.taxableBaseRial + second.taxableBaseRial).toBe(sale.taxableBaseRial);
+    expect(Math.abs(balance(db, '1100'))).toBeLessThanOrEqual(1);
+  });
+
+  it('shares an invoice discount over the goods by their value, and keeps two prices of one product apart', () => {
+    const db = makeDb();
+    addProduct(db, 'prd2');
+    post(db, 'purchase', 10, 100);
+    post(db, 'purchase', 10, 100, { lines: [{ productId: 'prd2', description: 'دیگر', qty: 5, unit: 'عدد', unitPriceRial: 100 }] });
+    const sale = post(db, 'sale', 1, 1, {
+      lines: [
+        { productId: 'prd', description: 'کالا', qty: 1, unit: 'عدد', unitPriceRial: 600 },
+        { productId: 'prd2', description: 'دیگر', qty: 1, unit: 'عدد', unitPriceRial: 1000 },
+        { productId: 'prd', description: 'کالا', qty: 1, unit: 'عدد', unitPriceRial: 400 },
+      ],
+      invoiceDiscountRial: 200,
+    });
+    // 10% off everything: 600 + 400 becomes 900.
+    expect(creditAll(db, quarantine(db, 2, sale.id).id).grandTotalRial).toBe(900);
+    expect(balance(db, '1100')).toBe(900);
+  });
+
+  it('shows the amount of the sale on the return itself', () => {
+    const db = makeDb();
+    post(db, 'purchase', 10, 100);
+    const sale = post(db, 'sale', 2, 300, { invoiceDiscountRial: 100 });
+    expect(quarantine(db, 2, sale.id).totalReturnRial).toBe(500);
+  });
+
+  it('refuses a return invoice that would credit more than its sale was for', () => {
+    const db = makeDb();
+    post(db, 'purchase', 10, 100);
+    const sale = post(db, 'sale', 2, 300);
+    post(db, 'sale_return', 1, 300, { originalInvoiceId: sale.id });
+    const error = refusal(() => post(db, 'sale_return', 1, 301, { originalInvoiceId: sale.id }));
+    expect(error?.statusCode).toBe(409);
+    expect(() => post(db, 'sale_return', 1, 300, { originalInvoiceId: sale.id })).not.toThrow();
+  });
+});

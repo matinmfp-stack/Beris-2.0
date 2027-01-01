@@ -44,6 +44,7 @@ export const ACCOUNT_NAMES: Record<AccountCode, string> = {
   '1020': 'حساب بانکی',
   '1100': 'حساب‌های دریافتنی (بدهکاران)',
   '1120': 'اسناد دریافتنی (چک‌ها)',
+  '1150': 'مساعده و وام پرسنل',
   '1200': 'موجودی کالا',
   '1310': 'مالیات ارزش افزوده خرید (قابل تهاتر)',
   '2100': 'حساب‌های پرداختنی (بستانکاران)',
@@ -1616,6 +1617,7 @@ export function computeBalanceSheet(
   const notesReceivableRial = netDebit('1120');
   const ledgerInventoryRial = netDebit('1200');
   const inputVatCreditRial = netDebit('1310');
+  const staffReceivableRial = netDebit('1150');
   const catalogInventoryValuationRial = products.reduce(
     (sum, p) => sum + Math.max(0, p.stockQty) * Math.max(0, p.costPriceRial),
     0
@@ -1627,7 +1629,8 @@ export function computeBalanceSheet(
     accountsReceivableRial +
     notesReceivableRial +
     ledgerInventoryRial +
-    inputVatCreditRial;
+    inputVatCreditRial +
+    staffReceivableRial;
 
   const accountsPayableRial = netCredit('2100');
   const notesPayableRial = netCredit('2120');
@@ -1650,6 +1653,7 @@ export function computeBalanceSheet(
       notesReceivableRial,
       inventoryCostRial: ledgerInventoryRial,
       inputVatCreditRial,
+      ...(staffReceivableRial !== 0 ? { staffReceivableRial } : {}),
       totalAssetsRial,
     },
     liabilities: {

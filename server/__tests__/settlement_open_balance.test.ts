@@ -15,6 +15,8 @@ const { createInvoiceTx } = await import('../services/invoiceLifecycleService.ts
 const { computeInvoiceOutstandingRial, createMixedSettlementTx, getSettlementOverview, recordPartySettlementTx, reverseSettlementPaymentTx } =
   await import('../services/settlementService.ts');
 
+const { changeCheckStatusTx } = await import('../services/checkService.ts');
+
 const NOW = '2026-06-01T08:00:00.000Z';
 const DAY = '2026-06-01';
 let seq = 0;
@@ -169,5 +171,92 @@ describe('settled invoices are no longer expected money', () => {
       giveBack(t, sale.id, 4_000);
       expect(t.outstanding(other.id)).toBe(3_000);
     });
+  });
+});
+
+describe('a bounced cheque opens the invoice it was given for again', () => {
+  const cheque = { sayadId: '1234567890123456', serialNumber: '778', bankName: 'ملت', dueDateIso: '2026-06-20' };
+  const view = (t: ReturnType<typeof setup>, id: string) => {
+    const inv = getWorkspaceSnapshot(t.businessId)!.invoices.find((i: InvoiceRecord) => i.id === id)!;
+    return {
+      outstanding: t.outstanding(id),
+      snapshot: inv.openBalanceRial ?? inv.remainingCreditRial,
+      listed: getSettlementOverview(db, t.actor).openInvoices.find((i) => i.invoiceId === id)?.outstandingRial ?? 0,
+    };
+  };
+  const all = (rial: number) => ({ outstanding: rial, snapshot: rial, listed: rial });
+  const move = (t: ReturnType<typeof setup>, nextStatus: string, serial = cheque.serialNumber) => {
+    const { id } = db.prepare('SELECT id FROM checks WHERE business_id = ? AND serial_number = ?').get(t.businessId, serial) as { id: string };
+    changeCheckStatusTx(db, t.actor, { checkId: id, nextStatus, dateIso: DAY } as Parameters<typeof changeCheckStatusTx>[2]);
+  };
+  const receivable = (t: ReturnType<typeof setup>) =>
+    getWorkspaceSnapshot(t.businessId)!.journalEntries.flatMap((j) => j.lines).filter((l) => l.accountCode === '1100').reduce((s, l) => s + l.debitRial - l.creditRial, 0);
+
+  it('when the cheque was given with the invoice itself', () => {
+    const t = setup();
+    const inv = createInvoiceTx(db, {
+      actor: t.actor, type: 'sale', partyId: t.partyId, confirmNow: true, issueDateIso: DAY, paidCashRial: 3_000, paidCheckRial: 7_000, cheque,
+      lines: [{ description: 'خدمت', qty: 1, unit: 'عدد', unitPriceRial: 10_000 }],
+    }).invoice;
+    expect(view(t, inv.id)).toEqual(all(0));
+    move(t, 'bounced');
+    expect(view(t, inv.id)).toEqual(all(7_000));
+    expect(receivable(t)).toBe(7_000);
+
+    // The customer pays it another way; the invoice is settled and nothing is left over.
+    const res = recordPartySettlementTx(db, t.actor, { partyId: t.partyId, direction: 'receive', channel: 'cash', amountRial: 7_000, dateIso: DAY });
+    expect(res).toMatchObject({ allocatedAmountRial: 7_000, unallocatedAmountRial: 0 });
+    expect(view(t, inv.id)).toEqual(all(0));
+  });
+
+  it('when the cheque came in a settlement, and closes again once the cheque is presented again', () => {
+    const t = setup();
+    const inv = t.sell(10_000);
+    createMixedSettlementTx(db, t.actor, {
+      direction: 'receive', partyId: t.partyId, dateIso: DAY,
+      instruments: [{ kind: 'cheque', amountRial: 10_000, ...cheque }], allocations: [{ invoiceId: inv.id, amountRial: 10_000 }],
+    });
+    move(t, 'bounced');
+    expect(view(t, inv.id)).toEqual(all(10_000));
+    move(t, 'deposited');
+    expect(view(t, inv.id)).toEqual(all(0));
+  });
+
+  it('only for the part the rest of the payment does not cover, the last invoice first', () => {
+    const t = setup();
+    const older = t.sell(6_000, '2026-05-01');
+    const newer = t.sell(4_000);
+    // 5,000 cash and a cheque of 7,000 for invoices of 10,000: 2,000 of it was left over.
+    createMixedSettlementTx(db, t.actor, {
+      direction: 'receive', partyId: t.partyId, dateIso: DAY,
+      instruments: [{ kind: 'cash', amountRial: 5_000 }, { kind: 'cheque', amountRial: 7_000, ...cheque }],
+      allocations: [{ invoiceId: older.id, amountRial: 6_000 }, { invoiceId: newer.id, amountRial: 4_000 }],
+    });
+    move(t, 'bounced');
+    expect([view(t, older.id), view(t, newer.id)]).toEqual([all(1_000), all(4_000)]);
+    expect(receivable(t)).toBe(5_000);
+  });
+
+  it('and a reversed settlement is not counted twice', () => {
+    const t = setup();
+    const inv = t.sell(10_000);
+    const pay = createMixedSettlementTx(db, t.actor, {
+      direction: 'receive', partyId: t.partyId, dateIso: DAY,
+      instruments: [{ kind: 'cheque', amountRial: 10_000, ...cheque }], allocations: [{ invoiceId: inv.id, amountRial: 10_000 }],
+    });
+    move(t, 'bounced');
+    reverseSettlementPaymentTx(db, t.actor, { paymentId: pay.id, reason: 'چک برگشت خورد' });
+    expect(view(t, inv.id)).toEqual(all(10_000));
+    expect(receivable(t)).toBe(10_000);
+  });
+
+  it('on the buying side too: our own bounced cheque leaves the purchase unpaid', () => {
+    const t = setup();
+    const inv = createInvoiceTx(db, {
+      actor: t.actor, type: 'purchase', partyId: t.partyId, confirmNow: true, issueDateIso: DAY, paidCheckRial: 8_000, cheque,
+      lines: [{ description: 'خدمت', qty: 1, unit: 'عدد', unitPriceRial: 8_000 }],
+    }).invoice;
+    move(t, 'bounced');
+    expect(view(t, inv.id)).toEqual(all(8_000));
   });
 });

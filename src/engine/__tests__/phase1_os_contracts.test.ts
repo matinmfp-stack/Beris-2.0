@@ -361,7 +361,7 @@ describe('Phase 1 OS Contracts: Policies, ShiftWindow, OCR Lock, WorkPods & Payr
       expect(posted.journalEntry!.lines.some((l) => l.accountCode === '2100' && l.creditRial === totalTaxIns)).toBe(true);
     }
     if (totalAdvLoan > 0) {
-      expect(posted.journalEntry!.lines.some((l) => l.accountCode === '1100' && l.creditRial === totalAdvLoan)).toBe(true);
+      expect(posted.journalEntry!.lines.some((l) => l.accountCode === '1150' && l.creditRial === totalAdvLoan)).toBe(true);
     }
     db.close();
   });

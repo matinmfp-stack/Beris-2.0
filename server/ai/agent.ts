@@ -20,6 +20,7 @@ import {
   computePartyBalances,
   computeProfitAndLoss,
   getCheckReminderStage,
+  invoiceOpenBalanceRial,
   simulateCheckBounceImpact,
 } from '../../src/engine/accounting.ts';
 import { findExpiringBatches, isLowStock, isService } from '../../src/engine/inventory.ts';
@@ -664,7 +665,7 @@ function executeDeterministicTool(
           partyName: i.partyName,
           issueDateIso: i.issueDateIso,
           grandTotalFormatted: formatToman(i.grandTotalRial),
-          remainingCreditFormatted: formatToman(i.remainingCreditRial),
+          remainingCreditFormatted: formatToman(invoiceOpenBalanceRial(i)),
         })),
       };
     }

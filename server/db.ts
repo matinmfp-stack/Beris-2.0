@@ -42,6 +42,7 @@ import {
   userRoleToRoleId,
 } from '../src/engine/policies.ts';
 import { hashPassword, setSessionDatabase } from './auth.ts';
+import { loadBouncedByInvoice } from './services/bouncedCheques.ts';
 import { getRequestContext } from './services/requestContext.ts';
 import { runInTransaction } from './services/transaction.ts';
 
@@ -1554,6 +1555,8 @@ export function getWorkspaceSnapshot(
       ).all(businessId) as Array<{ invoice_id: string; total: number }>
     ).map((r) => [r.invoice_id, Number(r.total)])
   );
+  // A bounced cheque takes its payment back, so what it paid counts as not settled.
+  for (const [id, rial] of loadBouncedByInvoice(db, businessId)) settledByInvoice.set(id, (settledByInvoice.get(id) ?? 0) - rial);
   const invoices = (
     prepareCached(db, 'SELECT data_json, version, doc_kind FROM invoices WHERE business_id = ? ORDER BY issue_date_iso DESC, created_at DESC')
       .all(businessId) as Array<{ data_json: string; version?: number; doc_kind?: InvoiceRecord['docKind'] }>
@@ -1562,7 +1565,7 @@ export function getWorkspaceSnapshot(
     parsed.version = r.version ?? parsed.version ?? 1;
     parsed.docKind = parsed.docKind ?? r.doc_kind ?? 'invoice';
     const settledRial = settledByInvoice.get(parsed.id) ?? 0;
-    if (settledRial > 0) parsed.openBalanceRial = Math.max(0, parsed.remainingCreditRial - settledRial);
+    if (settledRial !== 0) parsed.openBalanceRial = Math.max(0, parsed.remainingCreditRial - settledRial);
     return parsed;
   });
   // A return credited against a sale lowers what that sale still owes.
