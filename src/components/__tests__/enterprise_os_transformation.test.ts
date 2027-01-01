@@ -193,7 +193,7 @@ describe('Enterprise OS Transformation — Integrity & End-to-End Scenarios', ()
         `INSERT INTO invoices (
           id, business_id, number, type, status, party_id, party_name, issue_date_iso, due_date_iso,
           data_json, created_by, created_at
-        ) VALUES ('inv_sup_1', 'biz_a', 'P-101', 'purchase', 'confirmed', 'sup_1', 'تأمین‌کننده پارس', ?, ?, ?, 'u_owner', ?)`
+        ) VALUES ('inv_sup_1', 'biz_a', 'DRAFT-101', 'purchase', 'draft', 'sup_1', 'تأمین‌کننده پارس', ?, ?, ?, 'u_owner', ?)`
       )
       .run(
         today,
@@ -237,7 +237,7 @@ describe('Enterprise OS Transformation — Integrity & End-to-End Scenarios', ()
         `INSERT INTO invoices (
           id, business_id, number, type, status, party_id, party_name, issue_date_iso, due_date_iso,
           data_json, created_by, created_at
-        ) VALUES ('inv_sup_2', 'biz_a', 'P-102', 'purchase', 'confirmed', 'sup_1', 'تأمین‌کننده پارس', ?, ?, ?, 'u_owner', ?)`
+        ) VALUES ('inv_sup_2', 'biz_a', 'DRAFT-102', 'purchase', 'draft', 'sup_1', 'تأمین‌کننده پارس', ?, ?, ?, 'u_owner', ?)`
       )
       .run(
         today,

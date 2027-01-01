@@ -40,6 +40,18 @@ const workspace = {
     dueDateIso: '2026-12-22',
     lines: [{ productId: 'prd_glove', description: 'دستکش نیتریل', qty: 10, unit: 'بسته', unitPriceRial: 100_000 }],
     grandTotalRial: 1_000_000,
+  }, {
+    id: 'inv_posted',
+    businessId: 'biz_1',
+    number: 'P-1001',
+    type: 'purchase',
+    status: 'confirmed',
+    partyId: 'supplier_1',
+    partyName: 'تأمین تجهیزات پارس',
+    issueDateIso: '2026-12-22',
+    dueDateIso: '2026-12-22',
+    lines: [],
+    grandTotalRial: 1_000_000,
   }],
 } as unknown as WorkspaceSnapshot;
 
@@ -407,6 +419,8 @@ describe('procurement goods receipt UI', () => {
     await screen.findByText('PO-1001');
     fireEvent.change(screen.getByLabelText('سفارش خرید برای تطبیق'), { target: { value: 'po_1' } });
     fireEvent.change(screen.getByLabelText('رسید کالا برای تطبیق'), { target: { value: 'grn_1' } });
+    // A posted invoice has its goods already; only drafts are offered.
+    expect([...(screen.getByLabelText('فاکتور تأمین‌کننده برای تطبیق') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'inv_supplier_1']);
     fireEvent.change(screen.getByLabelText('فاکتور تأمین‌کننده برای تطبیق'), { target: { value: 'inv_supplier_1' } });
     fireEvent.click(screen.getByRole('button', { name: 'اجرای تطبیق سه‌طرفه' }));
 

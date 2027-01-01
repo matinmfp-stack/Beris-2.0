@@ -1180,6 +1180,13 @@ export function runThreeWayMatchTx(
     if (inv.status === 'reversed') {
       throw new HttpServiceError(409, 'فاکتور برگردان‌شده قابل تطبیق نیست.');
     }
+    // A posted invoice has its goods already: its own, or those of the receipt it was matched with.
+    if (inv.status !== 'draft') {
+      throw new HttpServiceError(
+        409,
+        `فاکتور ${inv.number} ثبت قطعی شده است و با رسید دیگری تطبیق داده نمی‌شود. اگر فاکتور همین رسید است، آن را برگردانید و از خود رسید فاکتور بسازید؛ اگر خرید دیگری است، فاکتور این رسید را جداگانه ثبت کنید.`
+      );
+    }
     if (inv.party_id !== po.supplier_id) {
       throw new HttpServiceError(400, 'تأمین‌کننده فاکتور با تأمین‌کننده سفارش خرید یکسان نیست.');
     }

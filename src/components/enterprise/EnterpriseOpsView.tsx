@@ -578,7 +578,7 @@ export function EnterpriseOpsView({
   const availableMatchInvoices = (Array.isArray(workspace.invoices) ? workspace.invoices : []).filter(
     (invoice) =>
       invoice.type === 'purchase' &&
-      invoice.status !== 'reversed' &&
+      invoice.status === 'draft' &&
       Boolean(selectedMatchOrder) &&
       invoice.partyId === selectedMatchOrder?.supplierId
   );
@@ -590,7 +590,7 @@ export function EnterpriseOpsView({
     const grn = procurement.grns.find((item) => item.id === matchGrnId && item.poId === matchPoId);
     const invoice = workspace.invoices?.find((item) => item.id === matchInvoiceId);
     if (!order || !grn || !invoice || invoice.type !== 'purchase' ||
-        invoice.status === 'reversed' || invoice.partyId !== order.supplierId) {
+        invoice.status !== 'draft' || invoice.partyId !== order.supplierId) {
       setMatchError(t(
         'ترکیب سفارش، رسید و فاکتور معتبر نیست. تأمین‌کننده هر سه سند باید یکسان باشد.',
         'The selected PO, GRN and invoice are not a valid combination. All three documents must belong to the same supplier.'
@@ -945,7 +945,7 @@ export function EnterpriseOpsView({
                         <option value="">{t('انتخاب فاکتور خرید…', 'Select purchase invoice…')}</option>
                         {availableMatchInvoices.map((invoice) => (
                           <option key={invoice.id} value={invoice.id}>
-                            {invoice.number} · {invoice.status === 'draft' ? t('پیش‌نویس', 'Draft') : t('تأییدشده', 'Confirmed')} · {formatToman(invoice.grandTotalRial)}
+                            {invoice.number} · {formatToman(invoice.grandTotalRial)}
                             {alreadyMatchedInvoiceIds.has(invoice.id) ? ` · ${t('تطبیق‌شده، بررسی مجدد', 'Matched, recheck')}` : ''}
                           </option>
                         ))}
@@ -954,7 +954,7 @@ export function EnterpriseOpsView({
                   </div>
                   {selectedMatchOrder && availableMatchInvoices.length === 0 && (
                     <p className="text-[12px] text-[var(--text-secondary)]">
-                      {t('برای این تأمین‌کننده هنوز فاکتور خرید قابل تطبیقی در فضای کاری وجود ندارد.', 'No eligible supplier invoice is available for this supplier.')}
+                      {t('پیش‌نویس فاکتور خریدی از این تأمین‌کننده نیست. از خود رسید پیش‌نویس بسازید یا فاکتور او را به‌صورت پیش‌نویس ثبت کنید.', 'There is no draft purchase invoice from this supplier. Make one from the receipt, or enter the bill as a draft.')}
                     </p>
                   )}
                   {selectedMatchOrder && availableMatchGrns.length === 0 && (

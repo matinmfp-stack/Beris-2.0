@@ -122,6 +122,42 @@ describe('a purchase invoice for goods that already have a receipt', () => {
   });
 });
 
+describe('the three-way match takes only an invoice that is not posted yet', () => {
+  const match = (db: DatabaseSync, poId: string, grnId: string, invoiceId: string) => () =>
+    runThreeWayMatchTx(db, actor, { poId, grnId, invoiceId });
+
+  it('an invoice that put its own goods in stock does not become the invoice of a receipt', () => {
+    const db = makeDb();
+    const { poId, grnId } = receive(db, true);
+    const separate = buy(db, { separateFromReceipts: true });
+    const before = computeInventoryLedgerPosition(db, actor.businessId);
+    expect(before).toMatchObject({ gapRial: 0 });
+    expect(match(db, poId!, grnId, separate.id)).toThrow(separate.number);
+    expect(computeInventoryLedgerPosition(db, actor.businessId)).toEqual(before);
+    expect(getProcurementOverview(db, actor).matches).toEqual([]);
+
+    // The receipt can still get its own invoice, and then the books hold both purchases.
+    confirmDraftInvoiceTx(db, { actor, invoiceId: matched(db, poId!, grnId) });
+    expect([stock(db), ledger1200(db)]).toEqual([20, 2000]);
+  });
+
+  it('the posted invoice of one receipt is not moved to another receipt', () => {
+    const db = makeDb();
+    const first = receive(db, true);
+    const invoiceId = matched(db, first.poId!, first.grnId);
+    confirmDraftInvoiceTx(db, { actor, invoiceId });
+    const second = receive(db, true);
+    expect(match(db, second.poId!, second.grnId, invoiceId)).toThrow(HttpServiceError);
+    expect(getProcurementOverview(db, actor).matches).toMatchObject([{ grnId: first.grnId, invoiceId }]);
+  });
+
+  function matched(db: DatabaseSync, poId: string, grnId: string): string {
+    const draft = createReceiptInvoiceDraftTx(db, actor, grnId).invoice;
+    expect(match(db, poId, grnId, draft.id)().status).toBe('matched');
+    return draft.id;
+  }
+});
+
 describe('ACC-06: a receipt for goods a purchase invoice already put in stock', () => {
   afterEach(() => void vi.useRealTimers());
   const order = (db: DatabaseSync, qty = 10) =>
