@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { ACCOUNT_NAMES, assertJournalBalanced } from '../../src/engine/accounting.ts';
+import { ACCOUNT_NAMES, assertJournalBalanced, createReversalJournal } from '../../src/engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type {
@@ -41,7 +41,7 @@ import type {
 import { revokeAllUserSessions } from '../auth.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import { assertActorPermission, enforceSegregationOfDuties, resolveActorAuth, sodAudit } from './actorAuthorization.ts';
-import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { HttpServiceError, insertJournalEntryRow, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
 import { runInTransaction } from './transaction.ts';
@@ -81,7 +81,9 @@ const PAYROLL_TRANSITIONS: Record<PayrollRun['status'], PayrollRun['status'][]> 
   accountant_review: ['approved', 'draft'],
   approved: ['batch_paid'],
   batch_paid: ['posted'],
+  // A list that is settled is taken back by reversePayrollRunTx, not by a step.
   posted: [],
+  reversed: [],
 };
 
 /** Refuses to take the business away from its last active owner; only an owner could ever give it back. */
@@ -1051,7 +1053,7 @@ export function createPayrollRunTx(
     // An advance that another open list already holds back is not there to be held back again.
     const promised = new Map<string, number>();
     for (const r of runs) {
-      if (r.status === 'posted' || replaced.includes(r) || isUnreadableDraft(r)) continue;
+      if (r.status === 'posted' || r.status === 'reversed' || replaced.includes(r) || isUnreadableDraft(r)) continue;
       for (const l of r.lines) promised.set(l.employeeId, (promised.get(l.employeeId) ?? 0) + payrollHeldBack(l).advanceRial);
     }
     const payable = unpaid.map((e) => ({ ...e, advancesRial: Math.max(0, e.advancesRial - (promised.get(e.id) ?? 0)) }));
@@ -1100,6 +1102,111 @@ export function createPayrollRunTx(
     });
 
     return { payrollRun: run };
+  });
+}
+
+/**
+ * What a posted list took off the advance of each person. Lists posted before this was kept on the line answer
+ * only when it cannot have been anything else; null means it is not known.
+ */
+function recoveredAdvances(
+  db: DatabaseSync,
+  lines: PayrollLine[],
+  entry: { lines: JournalEntry['lines']; createdAt: string }
+): Map<string, number> | null {
+  if (lines.every((l) => l.advanceRecoveredRial !== undefined)) return new Map(lines.map((l) => [l.employeeId, l.advanceRecoveredRial!]));
+  const held = lines.map((l) => ({ employeeId: l.employeeId, ...payrollHeldBack(l) }));
+  const credited = entry.lines.filter((l) => l.accountCode === '1150').reduce((sum, l) => sum + l.creditRial, 0);
+  if (held.reduce((sum, h) => sum + h.advanceRial + h.loanRial, 0) !== credited) return null;
+  // Before advances were on the books, a list could hold back more than was owed without leaving a trace of it.
+  const opened = db.prepare('SELECT 1 FROM journal_entries WHERE id = ? AND created_at <= ?');
+  if (held.some((h) => h.advanceRial > 0 && !opened.get(`jrn_adv_open_${h.employeeId}`, entry.createdAt))) return null;
+  return new Map(held.map((h) => [h.employeeId, h.advanceRial]));
+}
+
+/**
+ * Takes back a list that was approved, paid or posted. What it posted gets a mirror entry dated today and the
+ * advances it recovered are owed again; the list stays, with the reason, and its month is free for a corrected one.
+ */
+export function reversePayrollRunTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  params: { runId: string; expectedStatus: unknown; reason: unknown }
+): { runId: string; status: 'reversed'; reversalEntryId?: string } {
+  const denied = 'برگرداندن لیست حقوق فقط برای مدیر یا حسابدارِ دارای دسترسی حقوق مجاز است.';
+  assertActorPermission(db, actor, 'finance.payroll.approve', {}, denied);
+  const reason = typeof params.reason === 'string' ? params.reason.trim().slice(0, 200) : '';
+  if (reason.length < 3) throw new HttpServiceError(400, 'دلیل برگرداندن لیست حقوق را بنویسید.');
+  if (typeof params.expectedStatus !== 'string' || !params.expectedStatus) throw new HttpServiceError(400, 'مرحلهٔ این لیست حقوق مشخص نیست.');
+
+  return runInTransaction(db, () => {
+    const row = db.prepare('SELECT id, period_jalali, status, lines_json, journal_entry_id FROM payroll_runs WHERE id = ? AND business_id = ?').get(params.runId, actor.businessId) as
+      | { id: string; period_jalali: string; status: PayrollRun['status']; lines_json: string; journal_entry_id: string | null }
+      | undefined;
+    if (!row) throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
+    if (row.status === 'reversed') throw new HttpServiceError(409, 'این لیست حقوق پیش‌تر برگردانده شده است.');
+    if (row.status !== params.expectedStatus) {
+      throw new HttpServiceError(409, `این لیست حقوق اکنون «${PAYROLL_STATUS_FA[row.status]}» است؛ چیزی عوض نشد. صفحه را تازه کنید.`);
+    }
+    if (!PAYROLL_SETTLED.has(row.status)) {
+      throw new HttpServiceError(409, 'این لیست هنوز تأیید نشده است و برگرداندن نمی‌خواهد؛ به پیش‌نویس برگردانید یا لیست تازه بسازید.');
+    }
+
+    const lines = JSON.parse(row.lines_json) as PayrollLine[];
+    const periodLabel = payrollPeriodLabel(row.period_jalali);
+    const nowIso = new Date().toISOString();
+    let reversalEntryId: string | undefined;
+    if (row.status === 'posted') {
+      assertActorPermission(db, actor, 'finance.payroll.post', {}, denied);
+      const entry = db
+        .prepare(
+          `SELECT * FROM journal_entries j WHERE j.id = ? AND j.business_id = ?
+             AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.business_id = j.business_id AND r.reverses_entry_id = j.id)`
+        )
+        .get(row.journal_entry_id, actor.businessId) as
+        | { id: string; date_iso: string; description: string; lines_json: string; created_by: string; created_at: string }
+        | undefined;
+      if (!entry) throw new HttpServiceError(409, 'سند این لیست حقوق در دفتر پیدا نشد و خودکار برگردانده نمی‌شود.');
+      const original: JournalEntry = {
+        id: entry.id, businessId: actor.businessId, dateIso: entry.date_iso, referenceType: 'expense', referenceId: row.id,
+        description: entry.description, lines: JSON.parse(entry.lines_json), createdBy: entry.created_by, createdAt: entry.created_at,
+      };
+      // Like an expense: a closed period is closed for taking back too.
+      assertPostingDateOpen(db, actor.businessId, original.dateIso);
+      assertPostingDateOpen(db, actor.businessId, todayIsoDate());
+
+      const recovered = recoveredAdvances(db, lines, original);
+      if (!recovered) {
+        throw new HttpServiceError(409, 'این لیست با نسخهٔ قدیمی برنامه ثبت شده و معلوم نیست از مساعدهٔ هر نفر دقیقاً چقدر کم شده است؛ خودکار برگردانده نمی‌شود.');
+      }
+      const giveBack = db.prepare('UPDATE employees SET advances_rial = advances_rial + ? WHERE id = ? AND business_id = ?');
+      for (const l of lines) {
+        const rial = recovered.get(l.employeeId) ?? 0;
+        if (rial > 0 && Number(giveBack.run(rial, l.employeeId, actor.businessId).changes) !== 1) {
+          throw new HttpServiceError(409, `پروندهٔ «${l.employeeName}» پیدا نشد و مساعدهٔ او برنگشت؛ چیزی عوض نشد.`);
+        }
+      }
+      const reversal = createReversalJournal(original, reason, actor.userId, todayIsoDate(), nowIso);
+      insertJournalEntryRow(db, reversal);
+      reversalEntryId = reversal.id;
+    }
+
+    db.prepare("UPDATE payroll_runs SET status = 'reversed', reversal_reason = ?, updated_at = ? WHERE id = ? AND business_id = ?").run(
+      reason, nowIso, row.id, actor.businessId
+    );
+    insertAuditLogRow(db, {
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'برگرداندن لیست حقوق',
+      targetType: 'payroll_run',
+      targetId: row.id,
+      summary: `لیست حقوق ${periodLabel} از «${PAYROLL_STATUS_FA[row.status]}» برگردانده شد (${reason})`,
+      beforeJson: JSON.stringify({ status: row.status }),
+      afterJson: JSON.stringify({ status: 'reversed', reason, reversalEntryId: reversalEntryId ?? null }),
+    });
+    return { runId: row.id, status: 'reversed', reversalEntryId };
   });
 }
 
@@ -1206,6 +1313,7 @@ export function transitionPayrollRunTx(
         db.prepare('UPDATE employees SET advances_rial = advances_rial - ? WHERE id = ? AND business_id = ?').run(
           recoveredRial, l.employeeId, actor.businessId
         );
+        l.advanceRecoveredRial = recoveredRial;
         totalTaxAndInsurance += heldBack.taxAndInsuranceRial;
         totalAdvanceAndLoan += recoveredRial + heldBack.loanRial;
       }
@@ -1296,8 +1404,8 @@ export function transitionPayrollRunTx(
     }
 
     const moved = db.prepare(
-      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, updated_at = ? WHERE id = ? AND business_id = ? AND status = ?'
-    ).run(params.nextStatus, journalEntryId ?? null, nowIso, row.id, actor.businessId, row.status);
+      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, lines_json = ?, updated_at = ? WHERE id = ? AND business_id = ? AND status = ?'
+    ).run(params.nextStatus, journalEntryId ?? null, JSON.stringify(lines), nowIso, row.id, actor.businessId, row.status);
     if (Number(moved.changes) !== 1) throw new HttpServiceError(409, 'وضعیت این لیست حقوق هم‌زمان عوض شد؛ صفحه را تازه کنید.');
 
     insertAuditLogRow(db, {

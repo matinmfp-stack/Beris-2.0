@@ -1944,6 +1944,13 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    id: 53,
+    name: '053_payroll_reversal_reason',
+    run: (db) => {
+      db.exec('ALTER TABLE payroll_runs ADD COLUMN reversal_reason TEXT');
+    },
+  },
+  {
     // An order was invoiced once, after everything had arrived. Now each delivery says which invoice it is on,
     // so what has arrived can be invoiced and the rest later. Existing invoices covered every delivery of their order.
     id: 57,

@@ -16,6 +16,7 @@ import { amountProblem, optionalRial } from './LabeledForm.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { payrollExtra, PayrollExtras, type TypedExtras } from './PayrollExtras.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
 
 /**
  * Automatic commission base for ONE salesperson and ONE payroll period:
@@ -54,6 +55,18 @@ export type PayrollAdjustmentsMap = Record<
   }
 >;
 
+/** What changes when a settled list is taken back; null for a list that is not settled. */
+const PAYROLL_TAKE_BACK_NOTE: Record<PayrollRun['status'], string | null> = {
+  draft: null,
+  accountant_review: null,
+  approved: 'این لیست هنوز سندی در دفتر ندارد. کنار گذاشته می‌شود و می‌توانید برای همین ماه لیست درست بسازید.',
+  batch_paid:
+    'این لیست هنوز سندی در دفتر ندارد. کنار گذاشته می‌شود و می‌توانید برای همین ماه لیست درست بسازید. پولی که به همکاران داده‌اید با این کار برنمی‌گردد.',
+  posted:
+    'سندی برعکس سند این لیست به تاریخ امروز ثبت می‌شود، مساعده‌ای که این لیست کم کرده بود برمی‌گردد و می‌توانید برای همین ماه لیست درست بسازید. پولی که به همکاران داده‌اید با این کار برنمی‌گردد.',
+  reversed: null,
+};
+
 interface HrAndAssetsViewProps {
   workspace: WorkspaceSnapshot;
   token: string;
@@ -61,6 +74,8 @@ interface HrAndAssetsViewProps {
   onToast: (msg: string) => void;
   onCreatePayrollRun?: (periodJalali: string, adjustmentsByEmployee?: PayrollAdjustmentsMap) => Promise<void>;
   onTransitionPayrollRun?: (runId: string, nextStatus: PayrollRun['status'], expectedStatus: PayrollRun['status']) => Promise<void>;
+  /** Takes a settled list back; absent when this person may not. */
+  onReversePayrollRun?: (runId: string, expectedStatus: PayrollRun['status'], reason: string) => Promise<void>;
 }
 
 interface PayslipPreviewResult {
@@ -85,6 +100,7 @@ export function HrAndAssetsView({
   onToast,
   onCreatePayrollRun,
   onTransitionPayrollRun,
+  onReversePayrollRun,
 }: HrAndAssetsViewProps) {
   const { t, formatNum } = useI18n();
   const enabled = workspace.business.settings.enabledModules ?? [];
@@ -539,6 +555,7 @@ export function HrAndAssetsView({
                             {toPersianDigits(run.lines.length)} نفر · جمع خالص قابل پرداخت: {formatToman(totalNet)}
                             {run.journalEntryId ? ` · سند: ${run.journalEntryId}` : ''}
                           </div>
+                          {run.reversalReason && <div className="text-xs text-[var(--text-secondary)]">دلیل برگرداندن: {run.reversalReason}</div>}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
@@ -567,11 +584,19 @@ export function HrAndAssetsView({
                             >
                               {nextTransition.label}
                             </button>
-                          ) : (
+                          ) : run.status !== 'reversed' ? (
                             <span className="text-xs text-[var(--status-success)] font-medium flex items-center gap-1">
                               <CheckCircle2 className="w-4 h-4" />
                               <span>نهایی‌شده</span>
                             </span>
+                          ) : null}
+                          {onReversePayrollRun && PAYROLL_TAKE_BACK_NOTE[run.status] && (
+                            <ReverseWithReason
+                              key={`${run.id}:${run.status}`}
+                              what={`لیست حقوق ${payrollPeriodLabel(run.periodJalali)}`}
+                              note={PAYROLL_TAKE_BACK_NOTE[run.status] ?? undefined}
+                              onReverse={(reason) => onReversePayrollRun(run.id, run.status, reason)}
+                            />
                           )}
                         </div>
                       </div>

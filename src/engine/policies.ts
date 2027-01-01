@@ -654,6 +654,7 @@ export const PAYROLL_STATUS_FA: Record<PayrollRun['status'], string> = {
   approved: 'تأییدشده',
   batch_paid: 'پرداخت‌شده',
   posted: 'ثبت‌شده در دفتر',
+  reversed: 'برگردانده‌شده',
 };
 
 const PERIOD_FILLER_WORDS = new Set(['ماه', 'سال', 'حقوق', 'لیست', 'دوره']);

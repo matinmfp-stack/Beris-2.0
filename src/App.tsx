@@ -2800,6 +2800,14 @@ export default function App() {
                               : i18n.t('وضعیت لیست حقوق به‌روز شد ✓', 'Payroll status updated ✓')
                           );
                         }}
+                        onReversePayrollRun={
+                          grantedPermissions.has('finance.payroll.approve')
+                            ? async (runId, expectedStatus, reason) => {
+                                await apiMutate(`/api/hr/payroll-runs/${runId}/reverse`, 'POST', { expectedStatus, reason }, 'برگرداندن لیست حقوق');
+                                showToast(i18n.t('لیست حقوق برگردانده شد ✓', 'Payroll list reversed ✓'));
+                              }
+                            : undefined
+                        }
                       />
                     )}
                       </>

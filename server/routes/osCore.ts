@@ -10,6 +10,7 @@ import {
   createPodHandoffTx,
   createWorkPodTx,
   handoffOcrReviewToPodTx,
+  reversePayrollRunTx,
   transitionPayrollRunTx,
   upsertUserPolicyTx,
   verifyOcrReviewFieldsTx,
@@ -285,6 +286,35 @@ export function registerOsCoreRoutes(app: Express): void {
         res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleRouteError(res, err, 'خطا در تغییر وضعیت لیست حقوق.');
+      }
+    }
+  );
+
+  // Take back a PayrollRun that was approved, paid or posted
+  app.post(
+    '/api/hr/payroll-runs/:id/reverse',
+    requireAuth,
+    requirePermission('finance.payroll.approve'),
+    (req: AuthenticatedRequest, res) => {
+      const s = req.session!;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: reversePayrollRunTx(
+              db,
+              { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+              { runId: String(req.params.id), expectedStatus: req.body?.expectedStatus, reason: req.body?.reason }
+            ),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        handleRouteError(res, err, 'لیست حقوق برگردانده نشد.');
       }
     }
   );

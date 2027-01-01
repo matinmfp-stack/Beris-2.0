@@ -2099,6 +2099,7 @@ export function getWorkspaceSnapshot(
       policy_disclaimer_fa: string;
       lines_json: string;
       journal_entry_id: string | null;
+      reversal_reason: string | null;
     }>
   ).map((r) => ({
     id: r.id,
@@ -2107,6 +2108,7 @@ export function getWorkspaceSnapshot(
     policyDisclaimerFa: r.policy_disclaimer_fa,
     lines: JSON.parse(r.lines_json) as PayrollLine[],
     journalEntryId: r.journal_entry_id ?? undefined,
+    reversalReason: r.reversal_reason ?? undefined,
   }));
 
   return {

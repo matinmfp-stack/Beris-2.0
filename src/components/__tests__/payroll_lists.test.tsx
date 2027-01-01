@@ -97,3 +97,40 @@ describe('FIN-32: overtime, commission and loan of each person', () => {
     expect(field('اضافه‌کار سارا احمدی (تومان)').value).toBe('');
   });
 });
+
+describe('taking a payroll list back', () => {
+  const settled = (status: string, over: object = {}) => ({ payrollRuns: [{ ...run('1405/10', status), ...over }] });
+
+  it('MEM-05f: an approved, paid or posted list is taken back with a reason, and it says what follows', async () => {
+    for (const [status, says] of [
+      ['approved', /هنوز سندی در دفتر ندارد/],
+      ['batch_paid', /پولی که به همکاران داده‌اید/],
+      ['posted', /مساعده‌ای که این لیست کم کرده بود برمی‌گردد/],
+    ] as const) {
+      const onReversePayrollRun = vi.fn(async () => {});
+      render(page(settled(status), { onReversePayrollRun }));
+      fireEvent.click(screen.getByRole('button', { name: 'برگرداندن لیست حقوق دی ۱۴۰۵' }));
+      expect(screen.getByText(says)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
+      expect(screen.getByRole('alert').textContent).toContain('دلیل');
+      fireEvent.change(screen.getByLabelText('دلیل'), { target: { value: 'حقوق یک نفر اشتباه بود' } });
+      fireEvent.click(screen.getByRole('button', { name: 'بله، برگردانده شود' }));
+      await waitFor(() => expect(onReversePayrollRun).toHaveBeenCalledWith('run_1405/10', status, 'حقوق یک نفر اشتباه بود'));
+      cleanup();
+    }
+  });
+
+  it('MEM-05f: is offered only for a settled list and only to who may do it; a reversed list says why', () => {
+    render(page(settled('accountant_review'), { onReversePayrollRun: async () => {} }));
+    expect(screen.queryByRole('button', { name: /برگرداندن لیست/ })).toBeNull();
+    cleanup();
+    render(page(settled('posted')));
+    expect(screen.queryByRole('button', { name: /برگرداندن لیست/ })).toBeNull();
+    cleanup();
+    render(page(settled('reversed', { reversalReason: 'حقوق یک نفر اشتباه بود' }), { onReversePayrollRun: async () => {} }));
+    expect(screen.getByText(/دوره دی ۱۴۰۵ · برگردانده‌شده/)).toBeTruthy();
+    expect(screen.getByText(/حقوق یک نفر اشتباه بود/)).toBeTruthy();
+    expect(screen.queryByText('نهایی‌شده')).toBeNull();
+    expect(screen.queryByRole('button', { name: /برگرداندن لیست/ })).toBeNull();
+  });
+});
