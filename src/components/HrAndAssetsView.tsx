@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Building2, Calculator, CheckCircle2, Download, Landmark, Plus, Users } from 'lucide-react';
-import { jalaliDateLabel, toJalali, todayIsoDate } from '../engine/jalali.ts';
+import { JALALI_MONTH_NAMES, jalaliDateLabel, toJalali, todayIsoDate } from '../engine/jalali.ts';
 import { applyBasisPoints, formatToman, tomanToRial } from '../engine/money.ts';
-import { toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
+import { toPersianDigits } from '../engine/persian.ts';
+import { parsePayrollPeriod, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
 import type { PayrollRun } from '../engine/osContracts.ts';
 import { useI18n } from '../i18n/index.tsx';
@@ -25,16 +26,14 @@ export function computeEmployeeCommissionRial(params: {
 }): number {
   const { invoices, salespersonUserId, ratePct } = params;
   if (!salespersonUserId || !ratePct || ratePct <= 0) return 0;
-  const period = toAsciiDigits(params.periodJalali.trim()).replace(/-/g, '/').split('/');
-  const jy = Number(period[0]);
-  const jm = Number(period[1]);
-  if (!Number.isInteger(jy) || !Number.isInteger(jm)) return 0;
+  const period = parsePayrollPeriod(params.periodJalali);
+  if (!period) return 0;
   let base = 0;
   for (const inv of invoices) {
     if (inv.status !== 'confirmed' || inv.createdBy !== salespersonUserId) continue;
     if (inv.type !== 'sale' && inv.type !== 'sale_return') continue;
     const j = toJalali(inv.issueDateIso);
-    if (j.jy !== jy || j.jm !== jm) continue;
+    if (j.jy !== period.year || j.jm !== period.month) continue;
     base += inv.type === 'sale' ? inv.grandTotalRial : -inv.grandTotalRial;
   }
   if (base <= 0) return 0;
@@ -100,7 +99,10 @@ export function HrAndAssetsView({
   const [bonusToman, setBonusToman] = useState('0');
   const [applyInsurance, setApplyInsurance] = useState(true);
   const [payslipPreview, setPayslipPreview] = useState<PayslipPreviewResult | null>(null);
-  const [payrollPeriod, setPayrollPeriod] = useState(() => jalaliDateLabel(todayIsoDate()).slice(0, 7));
+  const [thisMonth] = useState(() => toJalali(todayIsoDate()));
+  const [payrollYear, setPayrollYear] = useState(thisMonth.jy);
+  const [payrollMonth, setPayrollMonth] = useState(thisMonth.jm);
+  const payrollPeriod = `${payrollYear}/${String(payrollMonth).padStart(2, '0')}`;
   const [payrollBusy, setPayrollBusy] = useState(false);
   const [runOvertimeToman, setRunOvertimeToman] = useState('0');
   const [runCommissionToman, setRunCommissionToman] = useState('0');
@@ -133,7 +135,7 @@ export function HrAndAssetsView({
         .join(',')
     );
     const csv = `\uFEFF${[
-      csvEscape(`لیست حقوق دوره ${run.periodJalali} — نیازمند تأیید مشاور و منابع رسمی`),
+      csvEscape(`لیست حقوق ${payrollPeriodLabel(run.periodJalali)} — نیازمند تأیید مشاور و منابع رسمی`),
       headers.map(csvEscape).join(','),
       ...rows,
     ].join('\n')}`;
@@ -553,16 +555,29 @@ export function HrAndAssetsView({
               </div>
               {onCreatePayrollRun && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={payrollPeriod}
-                    onChange={(e) => setPayrollPeriod(e.target.value)}
-                    placeholder="مثلاً ۱۴۰۵/۱۰"
-                    className="w-28 min-h-[38px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs tabular-nums"
-                  />
+                  <select
+                    aria-label={t('ماه حقوق', 'Payroll month')}
+                    value={payrollMonth}
+                    onChange={(e) => setPayrollMonth(Number(e.target.value))}
+                    className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
+                  >
+                    {JALALI_MONTH_NAMES.map((name, index) => (
+                      <option key={name} value={index + 1}>{t(name, `${index + 1} (${name})`)}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={t('سال حقوق', 'Payroll year')}
+                    value={payrollYear}
+                    onChange={(e) => setPayrollYear(Number(e.target.value))}
+                    className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs tabular-nums"
+                  >
+                    {[thisMonth.jy + 1, thisMonth.jy, thisMonth.jy - 1, thisMonth.jy - 2].map((year) => (
+                      <option key={year} value={year}>{t(toPersianDigits(year), String(year))}</option>
+                    ))}
+                  </select>
                   <button
                     type="button"
-                    disabled={payrollBusy || workspace.employees.length === 0 || !payrollPeriod.trim()}
+                    disabled={payrollBusy || workspace.employees.length === 0}
                     onClick={async () => {
                       setPayrollBusy(true);
                       try {
@@ -588,7 +603,7 @@ export function HrAndAssetsView({
                             loanDeductionRial: loanRial,
                           };
                         }
-                        await onCreatePayrollRun(payrollPeriod.trim(), adjustments);
+                        await onCreatePayrollRun(payrollPeriod, adjustments);
                       } catch (err) {
                         sayFailure(err, t('خطا در ایجاد لیست حقوق', 'Payroll list could not be created'));
                       } finally {
@@ -678,7 +693,7 @@ export function HrAndAssetsView({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="space-y-0.5">
                           <div className="text-sm font-bold tabular-nums">
-                            دوره {run.periodJalali} · {stageLabel}
+                            دوره {payrollPeriodLabel(run.periodJalali)} · {stageLabel}
                           </div>
                           <div className="text-xs text-[var(--text-secondary)] tabular-nums">
                             {toPersianDigits(run.lines.length)} نفر · جمع خالص قابل پرداخت: {formatToman(totalNet)}

@@ -182,7 +182,7 @@ describe('People, assets and shared rooms', () => {
     expectPaged(/^کارمند \d+$/, 8, 25);
     expectPaged(/^حقوق‌بگیر \d+$/, 5, 12);
     expect(screen.getByText(/جمع خالص قابل پرداخت: ۱۲ تومان/)).toBeTruthy();
-    expectPaged(/^دوره ۱۴۰۵/, 3, 5);
+    expectPaged(/^دوره \S+ ۱۴۰۵/, 3, 5);
   });
 
   it('pages fixed assets and loans', () => {

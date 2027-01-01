@@ -16,8 +16,10 @@ import {
   buildOcrDocumentDraft,
   buildPodHandoffFromOcr,
   computePayrollRun,
+  parsePayrollPeriod,
   payrollHeldBack,
   payrollPeriodKey,
+  payrollPeriodLabel,
   type ComputePayrollRunInput,
   createDefaultUserPolicy,
   deriveDefaultHandoffStateFromStage,
@@ -893,6 +895,15 @@ export function handoffOcrReviewToPodTx(
 }
 
 const PAYROLL_SETTLED = new Set<PayrollRun['status']>(['approved', 'batch_paid', 'posted']);
+/** For each step: the stages another list of the month must not have reached with the same person. */
+const PAYROLL_TAKEN_BY: Partial<Record<PayrollRun['status'], ReadonlySet<PayrollRun['status']>>> = {
+  approved: PAYROLL_SETTLED,
+  batch_paid: new Set<PayrollRun['status']>(['batch_paid', 'posted']),
+  posted: new Set<PayrollRun['status']>(['posted']),
+};
+/** A list that is not approved yet and whose month cannot be read can go no further, so it holds nothing back either. */
+const isUnreadableDraft = (r: { period_jalali: string; status: PayrollRun['status'] }) =>
+  !PAYROLL_SETTLED.has(r.status) && !parsePayrollPeriod(r.period_jalali);
 
 interface PayrollRunRow {
   id: string;
@@ -909,11 +920,16 @@ function loadPayrollRuns(db: DatabaseSync, businessId: string): PayrollRunRow[] 
   ).map(({ lines_json, ...r }) => ({ ...r, lines: JSON.parse(lines_json) as PayrollLine[] }));
 }
 
-/** People who are already in an approved, paid or posted list of this period. */
-function paidInPeriod(runs: PayrollRunRow[], periodKey: string, exceptRunId?: string): Set<string> {
+/** People who are already in another list of this period that reached one of these stages: approved, paid or posted unless told otherwise. */
+function paidInPeriod(
+  runs: PayrollRunRow[],
+  periodKey: string,
+  exceptRunId?: string,
+  stages: ReadonlySet<PayrollRun['status']> = PAYROLL_SETTLED
+): Set<string> {
   return new Set(
     runs
-      .filter((r) => r.id !== exceptRunId && PAYROLL_SETTLED.has(r.status) && payrollPeriodKey(r.period_jalali) === periodKey)
+      .filter((r) => r.id !== exceptRunId && stages.has(r.status) && payrollPeriodKey(r.period_jalali) === periodKey)
       .flatMap((r) => r.lines.map((l) => l.employeeId))
   );
 }
@@ -957,10 +973,11 @@ export function createPayrollRunTx(
   return runInTransaction(db, () => {
     assertActorPermission(db, actor, 'hr.payroll.prepare', {}, 'دسترسی به ایجاد لیست حقوق و دستمزد مجاز نیست.');
 
-    const periodJalali = String(params.periodJalali || '').trim();
-    if (periodJalali.length < 4) {
-      throw new HttpServiceError(400, 'دوره شمسی لیست حقوق (مثلاً ۱۴۰۵/۱۰) الزامی است.');
+    if (!parsePayrollPeriod(params.periodJalali)) {
+      throw new HttpServiceError(400, 'دورهٔ لیست حقوق باید یک سال و یک ماه شمسی باشد، مثلاً ۱۴۰۵/۱۰.');
     }
+    const periodJalali = payrollPeriodKey(params.periodJalali);
+    const periodLabel = payrollPeriodLabel(periodJalali);
 
     const employees = (
       db
@@ -997,15 +1014,14 @@ export function createPayrollRunTx(
     }
 
     const runs = loadPayrollRuns(db, actor.businessId);
-    const periodKey = payrollPeriodKey(periodJalali);
-    const samePeriod = runs.filter((r) => payrollPeriodKey(r.period_jalali) === periodKey);
+    const samePeriod = runs.filter((r) => payrollPeriodKey(r.period_jalali) === periodJalali);
     if (samePeriod.some((r) => r.status === 'accountant_review')) {
-      throw new HttpServiceError(409, `لیست حقوق ${periodJalali} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
+      throw new HttpServiceError(409, `لیست حقوق ${periodLabel} در انتظار بررسی حسابدار است؛ اول همان را تعیین تکلیف کنید.`);
     }
-    const paid = paidInPeriod(runs, periodKey);
+    const paid = paidInPeriod(runs, periodJalali);
     const unpaid = employees.filter((e) => e.status === 'active' && !paid.has(e.id));
     if (unpaid.length === 0) {
-      throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای دوره ${periodJalali} قبلاً تأیید یا ثبت شده است.`);
+      throw new HttpServiceError(409, `حقوق همه پرسنل فعال برای ${periodLabel} قبلاً تأیید یا ثبت شده است.`);
     }
     // A draft is only a calculation: the new one takes its place.
     const replaced = samePeriod.filter((r) => r.status === 'draft');
@@ -1014,7 +1030,7 @@ export function createPayrollRunTx(
     // An advance that another open list already holds back is not there to be held back again.
     const promised = new Map<string, number>();
     for (const r of runs) {
-      if (r.status === 'posted' || replaced.includes(r)) continue;
+      if (r.status === 'posted' || replaced.includes(r) || isUnreadableDraft(r)) continue;
       for (const l of r.lines) promised.set(l.employeeId, (promised.get(l.employeeId) ?? 0) + payrollHeldBack(l).advanceRial);
     }
     const payable = unpaid.map((e) => ({ ...e, advancesRial: Math.max(0, e.advancesRial - (promised.get(e.id) ?? 0)) }));
@@ -1058,7 +1074,7 @@ export function createPayrollRunTx(
       action: 'ایجاد پیش‌نویس حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: run.id,
-      summary: `لیست حقوق ${run.periodJalali} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}${replaced.length > 0 ? '؛ جایگزین پیش‌نویس قبلی همین دوره' : ''}`,
+      summary: `لیست حقوق ${periodLabel} برای ${run.lines.length} نفر به جمع خالص ${formatToman(totalNet)}${replaced.length > 0 ? '؛ جایگزین پیش‌نویس قبلی همین دوره' : ''}`,
       ...(replaced.length > 0 ? { beforeJson: JSON.stringify(replaced) } : {}),
     });
 
@@ -1124,13 +1140,20 @@ export function transitionPayrollRunTx(
         : null;
 
     const lines = JSON.parse(row.lines_json) as PayrollLine[];
-    if (params.nextStatus === 'approved') {
-      const paid = paidInPeriod(loadPayrollRuns(db, actor.businessId), payrollPeriodKey(row.period_jalali), row.id);
+    const periodLabel = payrollPeriodLabel(row.period_jalali);
+    if (params.nextStatus !== 'draft' && isUnreadableDraft(row)) {
+      throw new HttpServiceError(409, `ماهِ لیست حقوق «${row.period_jalali}» معلوم نیست؛ با انتخاب سال و ماه لیست تازه بسازید.`);
+    }
+    const takenBy = PAYROLL_TAKEN_BY[params.nextStatus];
+    if (takenBy) {
+      const paid = paidInPeriod(loadPayrollRuns(db, actor.businessId), payrollPeriodKey(row.period_jalali), row.id, takenBy);
       const twice = lines.filter((l) => paid.has(l.employeeId)).map((l) => `«${l.employeeName}»`);
       if (twice.length > 0) {
         throw new HttpServiceError(
           409,
-          `حقوق ${twice.join('، ')} برای دوره ${row.period_jalali} قبلاً در لیست دیگری تأیید شده است؛ این لیست را به پیش‌نویس برگردانید و دوباره بسازید.`
+          params.nextStatus === 'approved'
+            ? `حقوق ${twice.join('، ')} برای ${periodLabel} قبلاً در لیست دیگری تأیید شده است؛ این لیست را به پیش‌نویس برگردانید و دوباره بسازید.`
+            : `حقوق ${twice.join('، ')} برای ${periodLabel} قبلاً در لیست دیگری پرداخت یا ثبت شده است؛ این لیست دوباره ثبت نمی‌شود.`
         );
       }
     }
@@ -1221,7 +1244,7 @@ export function transitionPayrollRunTx(
         dateIso: todayIsoDate(),
         referenceType: 'expense',
         referenceId: row.id,
-        description: `ثبت سند کامل حقوق و دستمزد ${row.period_jalali} (ناخالص ${formatToman(totalGross)} / خالص ${formatToman(totalNet)} / کسورات و تعهدات ${formatToman(totalTaxAndInsurance + totalAdvanceAndLoan)})`,
+        description: `ثبت سند کامل حقوق و دستمزد ${periodLabel} (ناخالص ${formatToman(totalGross)} / خالص ${formatToman(totalNet)} / کسورات و تعهدات ${formatToman(totalTaxAndInsurance + totalAdvanceAndLoan)})`,
         lines: journalLines,
         createdBy: actor.userId,
         createdAt: nowIso,
@@ -1260,7 +1283,7 @@ export function transitionPayrollRunTx(
       action: 'به‌روزرسانی وضعیت حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: row.id,
-      summary: `وضعیت لیست حقوق ${row.period_jalali} به «${params.nextStatus}» تغییر یافت`,
+      summary: `وضعیت لیست حقوق ${periodLabel} به «${params.nextStatus}» تغییر یافت`,
       beforeJson: JSON.stringify({ status: row.status }),
       afterJson: JSON.stringify({ status: params.nextStatus, journalEntryId, ...sodAudit(sodException) }),
     });

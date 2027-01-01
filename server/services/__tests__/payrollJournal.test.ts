@@ -135,6 +135,60 @@ describe('a payroll period and the advances of the staff', () => {
     for (const same of ['1405/9', '۱۴۰۵/۰۹', '1405-09', ' ۱۴۰۵/۹ ']) expect(statusOf(() => t.create(same)), same).toBe(409);
   });
 
+  it('FIN-01: a month written in words is the same month, and is kept in one spelling', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 0);
+    const first = t.create('دی ۱۴۰۵');
+    expect(first.periodJalali).toBe('1405/10');
+    t.advance(first, 'posted');
+    for (const same of ['1405/10', 'دی‌ماه ۱۴۰۵', '۱۴۰۵ دي', 'حقوق دی ماه 1405', '1405/10/30']) expect(statusOf(() => t.create(same)), same).toBe(409);
+  });
+
+  it('FIN-01: refuses a period that is not a year and a month', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 0);
+    for (const bad of ['', 'hello', '1405', '1405/13', '1405/0', '2026/12', 'دی', 'دی و بهمن ۱۴۰۵', '1405/10 تست']) expect(statusOf(() => t.create(bad)), bad).toBe(400);
+    expect(t.db.prepare('SELECT COUNT(*) AS n FROM payroll_runs').get()).toEqual({ n: 0 });
+  });
+
+  /** A list as an older version stored it, with the period as it was typed. */
+  const oldList = (db: DatabaseSync, id: string, period: string, status: string) =>
+    db.prepare(`INSERT INTO payroll_runs (id, business_id, period_jalali, status, policy_disclaimer_fa, lines_json, created_by, created_at, updated_at)
+      SELECT ?, business_id, ?, ?, policy_disclaimer_fa, lines_json, created_by, created_at, updated_at FROM payroll_runs LIMIT 1`).run(id, period, status);
+  const owner = { userId: 'u_owner', businessId: BIZ, name: 'u_owner', role: 'owner' as const };
+
+  it('FIN-01: an old list written in words counts as its month', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 0);
+    t.create('1405/10');
+    oldList(t.db, 'old', 'دی ۱۴۰۵', 'posted');
+    expect(statusOf(() => t.create('1405/10'))).toBe(409);
+  });
+
+  it('FIN-01: two lists of one month that were both approved before are not both paid or posted', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 0);
+    const first = t.create('1405/10');
+    oldList(t.db, 'twin', 'دی ۱۴۰۵', 'approved');
+    oldList(t.db, 'paid_twin', '1405-10', 'batch_paid');
+    t.db.prepare("UPDATE payroll_runs SET status = 'posted' WHERE id = ?").run(first.id);
+    expect(statusOf(() => transitionPayrollRunTx(t.db, owner, { runId: 'twin', nextStatus: 'batch_paid' }))).toBe(409);
+    expect(statusOf(() => transitionPayrollRunTx(t.db, owner, { runId: 'paid_twin', nextStatus: 'posted' }))).toBe(409);
+    expect(t.balance('6100')).toBe(0);
+  });
+
+  it('FIN-01: an old draft whose month cannot be read goes no further and holds no advance back', () => {
+    const t = setup();
+    employee(t.db, 'emp_1', 10_000_000, 3_000_000);
+    const first = t.create('1405/09');
+    oldList(t.db, 'hello', 'hello', 'draft');
+    oldList(t.db, 'hello_review', 'hello', 'accountant_review');
+    t.db.prepare('DELETE FROM payroll_runs WHERE id = ?').run(first.id);
+    expect(statusOf(() => transitionPayrollRunTx(t.db, owner, { runId: 'hello', nextStatus: 'accountant_review' }))).toBe(409);
+    expect(statusOf(() => transitionPayrollRunTx(t.db, owner, { runId: 'hello_review', nextStatus: 'approved' }))).toBe(409);
+    expect(t.create('1405/10').lines[0].advanceDeductionRial).toBe(3_000_000);
+  });
+
   it('lets somebody hired later be paid for the period, and only them', () => {
     const t = setup();
     employee(t.db, 'emp_1', 10_000_000, 0);

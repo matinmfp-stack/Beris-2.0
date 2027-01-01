@@ -1,5 +1,6 @@
-import { jalaliDateLabel, todayIsoDate } from './jalali.ts';
+import { JALALI_MONTH_NAMES, jalaliDateLabel, todayIsoDate } from './jalali.ts';
 import { applyBasisPoints, assertNonNegativeRial } from './money.ts';
+import { normalizePersianText, toPersianDigits } from './persian.ts';
 import type {
   OcrDocumentDraft,
   OcrFieldExtraction,
@@ -647,11 +648,40 @@ export function payrollHeldBack(line: Omit<PayrollLine, 'employeeId' | 'employee
   };
 }
 
-/** One spelling for a payroll period, so «۱۴۰۵/۹» and "1405-09" are the same month. Other text is only trimmed. */
-export function payrollPeriodKey(periodJalali: string): string {
-  const text = normalizeFaDigitsAndText(periodJalali).replace(/\s+/g, ' ');
-  const month = /^(\d{4})\s?[/\-.]\s?(\d{1,2})$/.exec(text);
-  return month ? `${month[1]}/${month[2].padStart(2, '0')}` : text;
+const PERIOD_FILLER_WORDS = new Set(['ماه', 'سال', 'حقوق', 'لیست', 'دوره']);
+const plainLetters = (text: string) => normalizePersianText(text).replace(/آ/g, 'ا');
+const MONTH_BY_NAME = new Map(JALALI_MONTH_NAMES.map((name, index) => [plainLetters(name), index + 1]));
+
+/** The one year and month a payroll period names, in digits («۱۴۰۵/۹», "1405-09") or words («دی ۱۴۰۵»); null when it does not name exactly one. */
+export function parsePayrollPeriod(period: string): { year: number; month: number } | null {
+  const text = plainLetters(String(period ?? ''));
+  const digits = /^(\d{4})\s?[/\-.]\s?(\d{1,2})(?:\s?[/\-.]\s?\d{1,2})?$/.exec(text);
+  let year = Number(digits?.[1]);
+  let month = Number(digits?.[2]);
+  if (!digits) {
+    const words = text
+      .split(' ')
+      .map((w) => (w.length > 3 && w.endsWith('ماه') ? w.slice(0, -3) : w))
+      .filter((w) => !PERIOD_FILLER_WORDS.has(w));
+    const numbers = words.filter((w) => /^\d{4}$/.test(w));
+    const names = words.filter((w) => MONTH_BY_NAME.has(w));
+    if (words.length !== 2 || numbers.length !== 1 || names.length !== 1) return null;
+    year = Number(numbers[0]);
+    month = MONTH_BY_NAME.get(names[0])!;
+  }
+  return year >= 1300 && year < 1500 && month >= 1 && month <= 12 ? { year, month } : null;
+}
+
+/** One spelling for a payroll period, so «۱۴۰۵/۹», "1405-09" and «آذر ۱۴۰۵» are the same month. Text that names no month is only trimmed. */
+export function payrollPeriodKey(period: string): string {
+  const read = parsePayrollPeriod(period);
+  return read ? `${read.year}/${String(read.month).padStart(2, '0')}` : normalizePersianText(String(period ?? ''));
+}
+
+/** The period as people say it: «دی ۱۴۰۵». Old text that names no month is shown as it was written. */
+export function payrollPeriodLabel(period: string): string {
+  const read = parsePayrollPeriod(period);
+  return read ? `${JALALI_MONTH_NAMES[read.month - 1]} ${toPersianDigits(read.year)}` : period;
 }
 
 export function computePayrollRun(input: ComputePayrollRunInput): PayrollRun {

@@ -26,6 +26,7 @@ import {
   HANDOFF_OPERATION_TRANSITIONS,
   hasPayrollAccess,
   isWithinShiftWindow,
+  payrollPeriodLabel,
   userRoleToRoleId,
 } from '../../src/engine/policies.ts';
 import type {
@@ -1347,7 +1348,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         id: `payroll_run:${r.id}`,
         domainKind: 'payroll_run',
         entityId: r.id,
-        title: `تأیید لیست حقوق ${r.period_jalali}`,
+        title: `تأیید لیست حقوق ${payrollPeriodLabel(r.period_jalali)}`,
         subtitle: `${toPersianDigits(lines.length)} پرسنل · ${r.status}`,
         requesterId: r.created_by,
         requesterName: usersMap.get(r.created_by)?.name ?? r.created_by,
