@@ -8,10 +8,12 @@ import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.t
 import { applyBasisPoints, formatToman } from '../../engine/money.ts';
 import { formatBpsFa, normalizePersianText, toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import { creditStanding } from '../../engine/saleCredit.ts';
-import type { InvoiceRecord, Party, PartyBalanceSummary, Product, StockClaimRow, WarehouseStockRow } from '../../engine/types.ts';
+import type { InvoiceLineInput, InvoiceRecord, InvoiceType, Party, PartyBalanceSummary, Product, StockClaimRow, WarehouseStockRow } from '../../engine/types.ts';
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
+import { ConflictHttpError } from '../../lib/apiClient.ts';
 import { ageWords, copyStore, reviveCopy, type WorkingCopy } from '../../lib/invoiceCopies.ts';
 import { isAnswerLost } from '../../lib/retryKeys.ts';
+import { DateInput } from '../forms/DateInput.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
 import { QuestionDialog } from '../os/QuestionDialog.tsx';
@@ -25,8 +27,11 @@ interface Line {
   product: Product;
   qty: number | null;
   unitPriceRial: number | null;
-  /** `typed`: somebody changed the price by hand, so choosing another customer leaves it alone. */
-  source: PriceSource | 'typed';
+  /** `typed`: somebody changed the price by hand, so choosing another customer leaves it alone. `purchase`: the server put it from the purchase being returned. */
+  source: PriceSource | 'typed' | 'purchase';
+  /** For goods kept by lot, on a document that brings them in. */
+  lotNumber?: string;
+  expiryDateIso?: string;
 }
 
 const SOURCE_FA: Record<Line['source'], string> = {
@@ -36,8 +41,21 @@ const SOURCE_FA: Record<Line['source'], string> = {
   vip: 'قیمت ویژه',
   last_cost: 'آخرین بهای خرید',
   typed: 'دستی',
+  purchase: 'از فاکتور خرید',
   none: 'قیمت ندارد',
 };
+/** What changes with the kind of document. Everything else on the screen is the same for the four of them. */
+const KIND: Record<
+  InvoiceType,
+  { title: string; who: string; newWho: string; side: 'customer' | 'supplier'; /** The goods leave the warehouse. */ out: boolean; isReturn: boolean; list: string; warehouse: string; sheetWho: string; total: string; bought: string }
+> = {
+  sale: { title: 'فاکتور فروش', who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: true, isReturn: false, list: 'فاکتورهای فروش', warehouse: 'از انبار', sheetWho: 'خریدار', total: 'قابل پرداخت', bought: '' },
+  purchase: { title: 'فاکتور خرید', who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: false, isReturn: false, list: 'فاکتورهای خرید', warehouse: 'به انبار', sheetWho: 'فروشنده', total: 'قابل پرداخت', bought: '' },
+  sale_return: { title: 'برگشت از فروش', who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: false, isReturn: true, list: 'برگشت‌های فروش', warehouse: 'به انبار', sheetWho: 'برگشت‌دهنده', total: 'مبلغ برگشت', bought: 'فروخته' },
+  purchase_return: { title: 'برگشت از خرید', who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: true, isReturn: true, list: 'برگشت‌های خرید', warehouse: 'از انبار', sheetWho: 'تأمین‌کننده', total: 'مبلغ برگشت', bought: 'خریده' },
+};
+/** What the server may ask before it posts; each answer is sent with the same invoice again. */
+type Answer = { zeroPriceConfirmed?: true; separateFromReceipts?: true; separateFromReturns?: true; originalInvoiceId?: string; withoutOriginalInvoice?: true };
 const PAYMENT_FA: Record<PaymentMode, string> = { credit: 'نسیه', cash: 'نقد', bank: 'کارت یا حواله', check: 'چک' };
 const LEVEL_COLOR: Record<StockPlaces['level'], string> = { ok: 'var(--status-success)', low: 'var(--status-warning)', out: 'var(--status-danger)' };
 const num = (n: number) => toPersianDigits(n.toLocaleString('en-US'));
@@ -45,9 +63,9 @@ const money = (rial: number) => formatToman(rial, { withUnit: false });
 const BARE = 'w-full bg-transparent border-0 outline-none text-[var(--text-primary)] tabular-nums placeholder:text-[var(--text-tertiary)]';
 
 const HIDE_COST_KEY = 'beris.invoice_hide_cost';
-/** «خرید ۷۰٬۰۰۰ · سود ۲۶٪», or the warning that replaces it on a row priced under its cost. */
+/** «خرید ۷۰٬۰۰۰، سود ۲۶٪», or the warning that replaces it on a row priced under its cost. */
 const costWords = (earned: RowProfit) =>
-  earned.belowCost ? `زیر قیمت خرید (${money(earned.costRial)})` : [`خرید ${money(earned.costRial)}`, earned.marginPct === null ? '' : `سود ${num(earned.marginPct)}٪`].filter(Boolean).join(' · ');
+  earned.belowCost ? `زیر قیمت خرید (${money(earned.costRial)})` : [`خرید ${money(earned.costRial)}`, earned.marginPct === null ? '' : `سود ${num(earned.marginPct)}٪`].filter(Boolean).join('، ');
 
 let lineCount = 0;
 const NO_CHEQUE = { sayadId: '', serialNumber: '', bankName: '' };
@@ -73,6 +91,7 @@ function useWide(): boolean {
  * the payment on the other. On a narrow screen the same parts follow each other and the sheet opens from the footer.
  */
 export function InvoiceEditor({
+  type = 'sale',
   parties,
   products,
   warehouseStock,
@@ -85,6 +104,7 @@ export function InvoiceEditor({
   onSubmitInvoice,
   onCreateParty,
 }: {
+  type?: InvoiceType;
   parties: Party[];
   products: Product[];
   warehouseStock?: WarehouseStockRow[];
@@ -97,10 +117,10 @@ export function InvoiceEditor({
   onClose: (kept?: boolean) => void;
   /** Answers `false` when nothing was saved and the form should stay open. `requestSeed` names this invoice to the server. */
   onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) => Promise<void | false>;
-  /** Adds a customer and answers with their id; nothing when they could not be added now (waiting to be sent). */
-  onCreateParty?: (party: { name: string; phone: string; type: 'customer' }) => Promise<string | null | undefined>;
+  /** Adds a customer or a supplier and answers with their id; nothing when they could not be added now (waiting to be sent). */
+  onCreateParty?: (party: { name: string; phone: string; type: 'customer' | 'supplier' }) => Promise<string | null | undefined>;
 }) {
-  const type = 'sale' as const;
+  const kind = KIND[type];
   const today = todayIsoDate();
   const { warehouses, authContext } = useWorkspaceContext();
   const credit = useContext(SaleCreditContext);
@@ -118,7 +138,16 @@ export function InvoiceEditor({
   const [warehouseId, setWarehouseId] = useState('');
   const [cheque, setCheque] = useState(NO_CHEQUE);
   const [error, setError] = useState<string | null>(null);
-  const [freeAsked, setFreeAsked] = useState(false);
+  /** The question the last press ended in; its answer is a button beside the message. */
+  const [asked, setAsked] = useState<'free' | 'receipts' | 'returns' | null>(null);
+  /** The goods a person said are free; another free row asks again. */
+  const [confirmedFree, setConfirmedFree] = useState('');
+  // «It is another return» has to survive the next question (which sale it was), or the two would ask in turns for ever.
+  const [returnsSeparate, setReturnsSeparate] = useState(false);
+  /** The invoices a return may belong to, when the server asks. An empty list: none is recorded. Null: it did not ask. */
+  const [candidates, setCandidates] = useState<Array<{ id: string; number: string; issueDateIso: string }> | null>(null);
+  /** The purchase whose prices stand in a purchase return. */
+  const [origin, setOrigin] = useState<{ id: string; number: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -147,7 +176,14 @@ export function InvoiceEditor({
         type,
         partyId,
         warehouseId,
-        lines: lines.map((l) => ({ productId: l.product.id, qty: l.qty, unitPriceRial: l.unitPriceRial, typed: l.source === 'typed' })),
+        lines: lines.map((l) => ({
+          productId: l.product.id,
+          qty: l.qty,
+          unitPriceRial: l.unitPriceRial,
+          typed: l.source === 'typed',
+          ...(l.lotNumber ? { lotNumber: l.lotNumber } : {}),
+          ...(l.expiryDateIso ? { expiryDateIso: l.expiryDateIso } : {}),
+        })),
         paymentMode,
         ...(typedDueDays !== undefined ? { dueDays: typedDueDays } : {}),
         ...(typedDiscountRial !== undefined ? { discountRial: typedDiscountRial } : {}),
@@ -159,8 +195,9 @@ export function InvoiceEditor({
   }, [store, copy, type, partyId, warehouseId, lines, paymentMode, typedDueDays, typedDiscountRial, cheque, unansweredAt]);
   /** Nothing would be lost by closing: there are no rows, or this device holds them. */
   const safe = lines.length === 0 || (store !== null && stored);
-  const others = copies.filter((c) => c.id !== copy.id);
-  const nameOf = (c: WorkingCopy) => parties.find((p) => p.id === c.partyId)?.name ?? 'بدون مشتری';
+  // A half-written purchase is taken up from the purchase screen, a sale from the sale screen.
+  const others = copies.filter((c) => c.id !== copy.id && c.type === type);
+  const nameOf = (c: WorkingCopy) => parties.find((p) => p.id === c.partyId)?.name ?? `بدون ${kind.who}`;
 
   const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open: true, panelRef, onClose: () => onClose(lines.length > 0 && safe), busy, kept: safe });
 
@@ -177,14 +214,17 @@ export function InvoiceEditor({
       return false;
     }
   });
-  const showCost = mayCost && !costHidden;
-  // The server decides who may add a customer; the offer is made only to somebody it will not refuse.
-  const mayAddCustomer =
+  // What a row earns is a matter of a sale; a purchase says instead how its price stands against the last one.
+  const showCost = mayCost && !costHidden && type === 'sale';
+  // The server decides who may add a customer or a supplier; the offer is made only to somebody it will not refuse.
+  const roles = authContext ? [authContext.effectiveRoleId, ...(authContext.activeRoles ?? [])] : [];
+  const mayAddParty =
     !!authContext &&
     authContext.active === true &&
     (authContext.isOwnerOrAdmin === true ||
-      [authContext.effectiveRoleId, ...(authContext.activeRoles ?? [])].some((role) => role === 'admin' || role === 'accountant') ||
-      authContext.permissions.includes('sales.customer.manage'));
+      roles.some((role) => role === 'admin' || role === 'accountant') ||
+      (kind.side === 'customer' ? authContext.permissions.includes('sales.customer.manage') : roles.includes('buyer')));
+  const needsLot = (l: Line) => (type === 'purchase' || type === 'sale_return') && l.product.trackBatches === true;
   const toggleCost = () => {
     setCostHidden((was) => {
       try {
@@ -197,9 +237,11 @@ export function InvoiceEditor({
     });
   };
 
-  const dueDays = typedDueDays === undefined ? party?.paymentTermsDays ?? 30 : typedDueDays;
+  // The terms in the file of the party are theirs for a sale or a purchase; a return has none of its own.
+  const termsFromFile = type === 'sale' || type === 'purchase' ? party?.paymentTermsDays : undefined;
+  const dueDays = typedDueDays === undefined ? termsFromFile ?? 30 : typedDueDays;
   const subtotalRial = lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPriceRial ?? 0), 0);
-  const contractBps = party?.contractDiscountBps ?? 0;
+  const contractBps = type === 'sale' ? party?.contractDiscountBps ?? 0 : 0;
   const contractDiscountRial = Number.isSafeInteger(subtotalRial) ? applyBasisPoints(subtotalRial, contractBps) : 0;
   const discountRial = typedDiscountRial === undefined ? contractDiscountRial || null : typedDiscountRial;
   const complete = lines.length > 0 && lines.every((l) => l.qty !== null && l.unitPriceRial !== null);
@@ -222,13 +264,33 @@ export function InvoiceEditor({
     } catch {
       return null;
     }
-  }, [complete, lines, subtotalRial, discountRial, partyId, today, dueDays, paymentMode]);
+  }, [complete, lines, subtotalRial, discountRial, partyId, today, dueDays, paymentMode, type]);
   const payableRial = totals?.grandTotalRial ?? Math.max(0, subtotalRial - (discountRial ?? 0));
-  const usualSource: Line['source'] = party?.pricingTier && party.pricingTier !== 'standard' ? party.pricingTier : 'card';
+  // The price most rows carry; only a row that differs says where its price came from.
+  const usualSource: Line['source'] =
+    type === 'purchase' ? 'last_cost' : type === 'purchase_return' ? 'none' : party?.pricingTier && party.pricingTier !== 'standard' ? party.pricingTier : 'card';
+  const sourceWords = (source: Line['source']) => (source === usualSource ? null : type === 'purchase' && source === 'none' ? 'خرید قبلی ندارد' : SOURCE_FA[source]);
   // What the customer owes is said as soon as they are chosen; what this invoice adds joins it once there are rows.
-  const owes = party && credit?.owedBy ? creditStanding(party, credit.owedBy(party.id), totals?.remainingCreditRial ?? 0) : null;
-  const overdueDays = partyBalances?.find((b) => b.partyId === partyId)?.maxOverdueDays ?? 0;
-  const basket = useMemo(() => (partyId ? usualBasket(invoices, partyId, type) : []), [invoices, partyId]);
+  const owes = type === 'sale' && party && credit?.owedBy ? creditStanding(party, credit.owedBy(party.id), totals?.remainingCreditRial ?? 0) : null;
+  const balance = partyBalances?.find((b) => b.partyId === partyId);
+  const overdueDays = type === 'sale' ? balance?.maxOverdueDays ?? 0 : 0;
+  // For the other documents, where the account with this party stands today, in one chip.
+  const standing = type === 'sale' || !balance?.netReceivableRial ? null : balance.netReceivableRial;
+  const standingWords =
+    standing === null
+      ? null
+      : kind.side === 'supplier'
+        ? standing < 0 ? `بدهی ما ${money(-standing)} تومان` : `طلب ما ${money(standing)} تومان`
+        : standing > 0 ? `بدهی ${money(standing)} تومان` : `بستانکار ${money(-standing)} تومان`;
+  /** How the price typed in a purchase stands against what the goods cost before and what they are sold at. */
+  const purchaseNote = (l: Line): { text: string; danger?: boolean } | null => {
+    if (type !== 'purchase' || l.unitPriceRial === null || l.product.kind === 'service') return null;
+    const { unitPriceRial: soldAt, costPriceRial: costBefore } = l.product;
+    if (soldAt > 0 && l.unitPriceRial > soldAt) return { text: `بالاتر از قیمت فروش (${money(soldAt)})`, danger: true };
+    if (costBefore > 0 && l.unitPriceRial > costBefore) return { text: `گران‌تر از میانگین خرید (${money(costBefore)})` };
+    return null;
+  };
+  const basket = useMemo(() => (partyId ? usualBasket(invoices, partyId, type) : []), [invoices, partyId, type]);
   const basketLeft = basket.filter((item) => products.some((p) => p.id === item.productId) && !lines.some((l) => l.product.id === item.productId));
 
   const [toType, setToType] = useState<string | null>(null);
@@ -260,19 +322,30 @@ export function InvoiceEditor({
   const chooseParty = (id: string) => {
     setPartyId(id);
     setError(null);
+    setAsked(null);
+    // The purchase a return was priced from was this supplier's; with another, its prices go and the server is asked again.
+    setOrigin(null);
+    setCandidates(null);
     const next = parties.find((p) => p.id === id);
     // Prices nobody typed follow the customer: a wholesale customer gets the wholesale price.
     setLines((was) => was.map((l) => (l.source === 'typed' ? l : { ...l, ...(({ rial, source }) => ({ unitPriceRial: rial, source }))(priceFor(l.product, next, type)) })));
     // The goods are what comes next. On a phone the keyboard stays down until the person asks for it.
     if (hasKeyboard()) searchRef.current?.focus();
   };
-  /** Answers whether the customer exists now; `false` when the request is waiting to be sent. */
-  const addCustomer = async (wanted: { name: string; phone: string }) => {
-    const id = await onCreateParty!({ ...wanted, type: 'customer' });
+  /** Answers whether the customer or supplier exists now; `false` when the request is waiting to be sent. */
+  const addParty = async (wanted: { name: string; phone: string }) => {
+    const id = await onCreateParty!({ ...wanted, type: kind.side });
     if (id) chooseParty(id);
     return !!id;
   };
 
+  const forgetQuestions = () => {
+    setAsked(null);
+    setConfirmedFree('');
+    setReturnsSeparate(false);
+    setCandidates(null);
+    setOrigin(null);
+  };
   /** Puts a kept invoice on the screen. The one that was there stays kept under its own name. */
   const resume = (kept: WorkingCopy) => {
     const revived = reviveCopy(kept, products, parties);
@@ -285,7 +358,7 @@ export function InvoiceEditor({
     setWarehouseId(warehouses.some((w) => w.id === kept.warehouseId) ? kept.warehouseId : '');
     setCheque(kept.cheque ?? NO_CHEQUE);
     setUnansweredAt(kept.unansweredAt);
-    setFreeAsked(false);
+    forgetQuestions();
     setError(revived.goneGoods > 0 ? `${num(revived.goneGoods)} کالای این فاکتور دیگر در فهرست کالاها نیست و برداشته شد.` : null);
     setCopiesOpen(false);
     setCopies(store?.list() ?? []);
@@ -301,43 +374,59 @@ export function InvoiceEditor({
       setDiscountRial(undefined);
       setCheque(NO_CHEQUE);
       setUnansweredAt(undefined);
-      setFreeAsked(false);
+      forgetQuestions();
       setError(null);
     }
     setDiscarding(null);
     setCopies(store?.list() ?? []);
   };
 
-  const submit = async (answer: { zeroPriceConfirmed?: true } = {}) => {
+  const submit = async (answer: Answer = {}) => {
+    const keepReturnsSeparate = answer.separateFromReturns === true || (returnsSeparate && Object.keys(answer).length > 0);
+    setReturnsSeparate(keepReturnsSeparate);
     setError(null);
-    setFreeAsked(false);
-    if (!partyId) return setError('مشتری را انتخاب کنید.');
+    setAsked(null);
+    if (!partyId) return setError(`${kind.who} را انتخاب کنید.`);
     if (!lines.length) return setError('دست‌کم یک کالا به فاکتور اضافه کنید.');
-    const unfinished = lines.find((l) => l.qty === null || l.unitPriceRial === null);
+    // The price of a purchase return is on its purchase: left empty, the server answers with it.
+    const priceFromPurchase = type === 'purchase_return' && !answer.withoutOriginalInvoice;
+    const unfinished = lines.find((l) => l.qty === null || (l.unitPriceRial === null && !priceFromPurchase));
     if (unfinished) return setError(`${unfinished.qty === null ? 'تعداد' : 'فی'} «${unfinished.product.name}» را بنویسید.`);
     const timed = paymentMode === 'credit' || paymentMode === 'check';
     if (dueDays === null && timed) return setError('مهلت تسویه را به روز بنویسید.');
-    if (!totals) return setError('جمع این فاکتور حساب نشد؛ تعداد، فی و تخفیف را بازبینی کنید.');
-    const free = lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.product.name}»`).join('، ');
-    if (free && !answer.zeroPriceConfirmed) {
-      setFreeAsked(true);
+    if (!totals && !(priceFromPurchase && lines.some((l) => l.unitPriceRial === null))) return setError('جمع این فاکتور حساب نشد؛ تعداد، فی و تخفیف را بازبینی کنید.');
+    const free = type === 'purchase_return' ? '' : lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.product.name}»`).join('، ');
+    const zeroPriceConfirmed = Boolean(free) && (answer.zeroPriceConfirmed === true || confirmedFree === free);
+    setConfirmedFree(zeroPriceConfirmed ? free : '');
+    if (free && !zeroPriceConfirmed) {
+      setAsked('free');
       return setError(`فی ${free} صفر است. اگر رایگان نیست، مبلغ آن را بنویسید.`);
     }
     const sayad = validateSayadId(cheque.sayadId);
     if (paymentMode === 'check' && (!sayad.valid || !cheque.serialNumber.trim() || !cheque.bankName.trim()))
       return setError(sayad.message ?? 'شماره سریال و نام بانک چک را وارد کنید.');
+    const withoutLot = lines.find((l) => needsLot(l) && (!l.lotNumber?.trim() || !l.expiryDateIso));
+    if (withoutLot) return setError(`شماره لات و تاریخ انقضای «${withoutLot.product.name}» را وارد کنید.`);
+    setCandidates(null);
     setBusy(true);
     try {
-      const total = totals.grandTotalRial;
+      const total = totals?.grandTotalRial ?? 0;
       const saved = await onSubmitInvoice(
         {
           type,
           partyId,
           issueDateIso: today,
           dueDateIso: addDaysIso(today, timed ? dueDays ?? 0 : 0),
-          lines: lines.map((l) => ({ productId: l.product.id, description: l.product.name, qty: l.qty, unit: l.product.unit, unitPriceRial: l.unitPriceRial ?? 0 })),
+          lines: lines.map((l) => ({
+            productId: l.product.id,
+            description: l.product.name,
+            qty: l.qty,
+            unit: l.product.unit,
+            unitPriceRial: l.unitPriceRial ?? 0,
+            ...(needsLot(l) ? { lotNumber: l.lotNumber?.trim(), expiryDateIso: l.expiryDateIso } : {}),
+          })),
           ...(fromWarehouseId ? { warehouseId: fromWarehouseId } : {}),
-          invoiceDiscountRial: totals.invoiceDiscountRial,
+          invoiceDiscountRial: totals?.invoiceDiscountRial ?? discountRial ?? 0,
           paidCashRial: paymentMode === 'cash' ? total : 0,
           paidBankRial: paymentMode === 'bank' ? total : 0,
           paidCheckRial: paymentMode === 'check' ? total : 0,
@@ -345,7 +434,10 @@ export function InvoiceEditor({
             ? { cheque: { sayadId: sayad.normalized, serialNumber: cheque.serialNumber.trim(), bankName: cheque.bankName.trim(), dueDateIso: addDaysIso(today, dueDays ?? 0) } }
             : {}),
           confirmNow: canPost,
-          ...(free ? { zeroPriceConfirmed: true } : {}),
+          ...(origin && !answer.withoutOriginalInvoice ? { originalInvoiceId: origin.id } : {}),
+          ...answer,
+          ...(zeroPriceConfirmed ? { zeroPriceConfirmed: true } : {}),
+          ...(keepReturnsSeparate ? { separateFromReturns: true } : {}),
         },
         { grandTotalRial: total, requestSeed: copy.id }
       );
@@ -359,6 +451,23 @@ export function InvoiceEditor({
       // No answer is not a no: the server may hold this invoice, and the person is told so until it is settled.
       if (isAnswerLost(err)) setUnansweredAt(new Date().toISOString());
       setError(err instanceof Error ? err.message : 'ثبت نشد؛ دوباره تلاش کنید.');
+      // A question the server asks before it posts: the answer is a button, and nothing was recorded.
+      const told = err instanceof ConflictHttpError ? err.payload ?? {} : {};
+      setAsked(Array.isArray(told.uninvoicedReceipts) ? 'receipts' : Array.isArray(told.zeroPriceLines) ? 'free' : Array.isArray(told.uncreditedCustomerReturns) ? 'returns' : null);
+      setCandidates(Array.isArray(told.originalInvoiceCandidates) ? (told.originalInvoiceCandidates as NonNullable<typeof candidates>) : null);
+      const priced = told.returnLines as InvoiceLineInput[] | undefined;
+      if (Array.isArray(priced)) {
+        // The prices of the purchase are put on the screen for the person to see; nothing is posted until they press again.
+        setLines(
+          priced.flatMap((l) => {
+            const product = products.find((p) => p.id === l.productId);
+            return product ? [{ key: `l${++lineCount}`, product, qty: l.qty, unitPriceRial: l.unitPriceRial, source: 'purchase' as const }] : [];
+          })
+        );
+        setDiscountRial(priced.reduce((sum, l) => sum + (l.discountRial ?? 0), 0) || null);
+        setOrigin((told.returnOrigin as { id: string; number: string } | undefined) ?? null);
+        setError(null);
+      }
     } finally {
       setBusy(false);
     }
@@ -369,6 +478,7 @@ export function InvoiceEditor({
     <GoodsSearch
       inputRef={searchRef}
       products={products}
+      incoming={!kind.out}
       describe={(p) => ({ places: placesOf(p), price: priceFor(p, party, type).rial, costRial: showCost ? rowProfit(p, null, null)?.costRial ?? null : null })}
       onPick={(product, scanned) => add(product, 1, !scanned)}
     />
@@ -381,7 +491,7 @@ export function InvoiceEditor({
       <div className="min-w-0 flex-1">
         <div className="font-bold text-[15px] truncate">{party.name}</div>
         <div className="text-[12px] text-[var(--text-secondary)] truncate">
-          {[party.phone && toPersianDigits(party.phone), party.pricingTier && party.pricingTier !== 'standard' ? SOURCE_FA[party.pricingTier] : ''].filter(Boolean).join(' · ') || 'مشتری'}
+          {[party.phone && toPersianDigits(party.phone), kind.side === 'customer' && party.pricingTier && party.pricingTier !== 'standard' ? SOURCE_FA[party.pricingTier] : ''].filter(Boolean).join('، ') || kind.who}
         </div>
       </div>
       <button type="button" onClick={() => setPartyId('')} className="shrink-0 px-3 min-h-9 rounded-full text-[13px] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)] cursor-pointer">
@@ -389,11 +499,16 @@ export function InvoiceEditor({
       </button>
     </div>
   ) : (
-    <PartySearch parties={parties} balances={partyBalances} onPick={chooseParty} onCreate={onCreateParty && mayAddCustomer ? addCustomer : undefined} />
+    <PartySearch parties={parties} balances={partyBalances} side={kind.side} who={kind.who} newWho={kind.newWho} onPick={chooseParty} onCreate={onCreateParty && mayAddParty ? addParty : undefined} />
   );
   const used = owes && owes.limitRial > 0 && owes.owedNowRial !== null ? Math.max(0, owes.owedNowRial + owes.addsRial) / owes.limitRial : null;
-  const partyFacts = party && (owes || overdueDays > 0 || basketLeft.length > 1) && (
+  const partyFacts = party && (owes || overdueDays > 0 || basketLeft.length > 1 || standingWords) && (
     <div className="space-y-2.5 text-[12px]">
+      {standingWords && (
+        <div role="note" aria-label="حساب با این طرف">
+          <Chip>{standingWords}</Chip>
+        </div>
+      )}
       {(owes || overdueDays > 0) && (
         <div role="note" aria-label="اعتبار مشتری" className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -431,8 +546,12 @@ export function InvoiceEditor({
       line={line}
       index={i + 1}
       places={placesOf(line.product)}
+      incoming={!kind.out}
       earned={showCost ? rowProfit(line.product, line.qty, line.unitPriceRial) : null}
-      usualSource={usualSource}
+      note={purchaseNote(line)}
+      sourceWords={sourceWords(line.source)}
+      pricePlaceholder={type === 'purchase_return' ? 'از فاکتور خرید' : 'فی'}
+      lot={needsLot(line) ? { onLot: (lotNumber) => change(line.key, { lotNumber }), onExpiry: (expiryDateIso) => change(line.key, { expiryDateIso }) } : null}
       animate={!reducedMotion}
       onQty={(qty) => change(line.key, { qty })}
       onPrice={(unitPriceRial) => change(line.key, { unitPriceRial, source: 'typed' })}
@@ -440,10 +559,12 @@ export function InvoiceEditor({
       onDone={() => searchRef.current?.focus()}
     />
   ));
+  // A return is settled on the account, in cash or by transfer; a cheque is written for a sale or a purchase.
+  const modes = (Object.keys(PAYMENT_FA) as PaymentMode[]).filter((mode) => mode !== 'check' || !kind.isReturn);
   const payment = (
     <div className="space-y-2.5">
-      <div role="radiogroup" aria-label="نحوه تسویه" className="grid grid-cols-4 p-1 rounded-[14px] bg-[var(--bg-surface-muted)]">
-        {(Object.keys(PAYMENT_FA) as PaymentMode[]).map((mode) => (
+      <div role="radiogroup" aria-label="نحوه تسویه" className={`grid ${modes.length === 4 ? 'grid-cols-4' : 'grid-cols-3'} p-1 rounded-[14px] bg-[var(--bg-surface-muted)]`}>
+        {modes.map((mode) => (
           <button
             key={mode}
             type="button"
@@ -465,7 +586,7 @@ export function InvoiceEditor({
             <span className="w-14 rounded-lg bg-[var(--bg-surface-muted)] px-2 py-1">
               <QuantityInput ariaLabel="مهلت تسویه (روز)" value={dueDays} onChange={setDueDays} min={0} className={`${BARE} text-center text-[13px]`} />
             </span>
-            <span className="text-[var(--text-secondary)]">{`روز · ${jalaliDateLabel(addDaysIso(today, dueDays ?? 0))}`}</span>
+            <span className="text-[var(--text-secondary)]">{`روز، تا ${jalaliDateLabel(addDaysIso(today, dueDays ?? 0))}`}</span>
           </span>
         </div>
       )}
@@ -504,7 +625,7 @@ export function InvoiceEditor({
           <MoneyInput ariaLabel="تخفیف کل فاکتور" valueRial={discountRial} onChange={setDiscountRial} placeholder="۰" className={`${BARE} text-end text-[13px]`} />
         </dd>
       </div>
-      {mayCost && lines.length > 0 && (
+      {mayCost && type === 'sale' && lines.length > 0 && (
         <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)]">
           <dt className="flex items-center gap-1">
             <button
@@ -519,7 +640,7 @@ export function InvoiceEditor({
           </dt>
           {!costHidden && (
             <dd style={earned && earned.profitRial < 0 ? { color: LEVEL_COLOR.out } : undefined}>
-              {earned ? [money(earned.profitRial), earned.marginPct === null ? '' : `${num(earned.marginPct)}٪`].filter(Boolean).join(' · ') : 'نامشخص'}
+              {earned ? `${money(earned.profitRial)}${earned.marginPct === null ? '' : ` (${num(earned.marginPct)}٪)`}` : 'نامشخص'}
             </dd>
           )}
         </div>
@@ -528,17 +649,49 @@ export function InvoiceEditor({
     </dl>
   );
   const errorBox = error && (
-    <div role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-[var(--status-danger)]/10 text-[var(--status-danger)] text-[13px] leading-relaxed">
+    <div
+      role="alert"
+      className={`flex items-start gap-2 p-3 rounded-xl text-[13px] leading-relaxed ${
+        asked || candidates ? 'bg-[var(--brand-primary-soft)] text-[var(--text-primary)]' : 'bg-[var(--status-danger)]/10 text-[var(--status-danger)]'
+      }`}
+    >
       <AlertCircle aria-hidden className="size-4 mt-0.5 shrink-0" />
       <span className="flex-1">{error}</span>
-      {freeAsked && (
-        <button type="button" onClick={() => void submit({ zeroPriceConfirmed: true })} className="shrink-0 font-bold underline cursor-pointer">
-          رایگان است؛ ثبت شود
+      {asked && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void submit(asked === 'free' ? { zeroPriceConfirmed: true } : asked === 'receipts' ? { separateFromReceipts: true } : { separateFromReturns: true })}
+          className="shrink-0 font-bold underline cursor-pointer disabled:opacity-60"
+        >
+          {asked === 'free' ? 'رایگان است؛ ثبت شود' : asked === 'receipts' ? 'خرید جداگانه است؛ ثبت شود' : 'برگشت جداگانه است؛ ثبت شود'}
         </button>
       )}
     </div>
   );
-  const sheet = <Sheet businessName={businessName} party={party} lines={lines} subtotalRial={subtotalRial} discountRial={discountRial ?? 0} payableRial={payableRial} dateLabel={jalaliDateLabel(today)} />;
+  const postLabel = !canPost ? 'فرستادن برای تأیید' : kind.isReturn ? 'ثبت برگشت' : 'ثبت فاکتور';
+  const whichInvoice = candidates && (
+    <div role="group" aria-label={`این کالا با کدام فاکتور ${kind.bought} شده بود؟`} className="space-y-2 text-[13px]">
+      {candidates.length > 0 && <div className="font-semibold">{`این کالا با کدام فاکتور ${kind.bought} شده بود؟`}</div>}
+      <div className="flex max-h-28 flex-wrap gap-2 overflow-y-auto">
+        {candidates.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            disabled={busy}
+            onClick={() => void submit({ originalInvoiceId: c.id })}
+            className="px-3 min-h-9 rounded-full bg-[var(--bg-surface-muted)] tabular-nums cursor-pointer disabled:opacity-60"
+          >
+            {`${c.number}، ${jalaliDateLabel(c.issueDateIso)}`}
+          </button>
+        ))}
+        <button type="button" disabled={busy} onClick={() => void submit({ withoutOriginalInvoice: true })} className="px-3 min-h-9 rounded-full border border-[var(--border-control)] cursor-pointer disabled:opacity-60">
+          {type === 'purchase_return' ? 'در بریس فاکتور خرید ندارد؛ با فی نوشته‌شده ثبت شود' : 'هیچ‌کدام؛ با بهای فعلی ثبت شود'}
+        </button>
+      </div>
+    </div>
+  );
+  const sheet = <Sheet title={kind.title} who={kind.sheetWho} total={kind.total} businessName={businessName} party={party} lines={lines} subtotalRial={subtotalRial} discountRial={discountRial ?? 0} payableRial={payableRial} dateLabel={jalaliDateLabel(today)} />;
   const empty = (
     <p className="py-10 text-center text-[13px] leading-7 text-[var(--text-secondary)]">
       دو حرف از نام کالا را بنویسید، یا بارکد بزنید.
@@ -552,7 +705,7 @@ export function InvoiceEditor({
       <span className="w-6" />
       <span className="flex-1">کالا</span>
       <span className="w-[116px] text-center">تعداد</span>
-      <span className="w-28 text-end">{usualSource === 'card' ? 'فی (تومان)' : `فی · ${SOURCE_FA[usualSource]}`}</span>
+      <span className="w-28 text-end">{type === 'purchase' ? 'فی خرید (تومان)' : usualSource === 'card' || usualSource === 'none' ? 'فی (تومان)' : `فی · ${SOURCE_FA[usualSource]}`}</span>
       <span className="w-28 text-end">جمع</span>
       <span className="w-8" />
     </div>
@@ -575,7 +728,7 @@ export function InvoiceEditor({
             <X aria-hidden className="size-4" />
           </button>
           <h2 id={titleId} className="text-[17px] font-bold whitespace-nowrap">
-            فاکتور فروش
+            {kind.title}
           </h2>
           <span className="text-[12px] text-[var(--text-secondary)] hidden sm:inline">{jalaliDateLabel(today)}</span>
           <span className="flex-1" />
@@ -594,7 +747,7 @@ export function InvoiceEditor({
           )}
           {warehouses.length > 1 && (
             <label className="flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-              <span className="hidden sm:inline whitespace-nowrap">از انبار</span>
+              <span className="hidden sm:inline whitespace-nowrap">{kind.warehouse}</span>
               <select
                 aria-label="انبار"
                 value={fromWarehouseId}
@@ -663,15 +816,21 @@ export function InvoiceEditor({
 
         <footer className="shrink-0 frosted-surface border-t border-[var(--border-hairline)] px-4 sm:px-5 py-3 space-y-2.5">
           {errorBox}
+          {origin && !error && (
+            <p role="status" className="p-3 rounded-xl bg-[var(--brand-primary-soft)] text-[13px] leading-relaxed">
+              {`فی و تخفیف از فاکتور خرید ${origin.number} گذاشته شد. جمع را ببینید؛ اگر درست است، دکمهٔ «${postLabel}» را دوباره بزنید.`}
+            </p>
+          )}
+          {whichInvoice}
           {unansweredAt && (
             <div role="note" aria-label="ثبت بی‌پاسخ" className="flex items-start gap-2 p-3 rounded-xl text-[13px] leading-relaxed" style={{ backgroundColor: 'color-mix(in srgb, var(--status-warning) 14%, transparent)' }}>
               <AlertCircle aria-hidden className="size-4 mt-0.5 shrink-0 text-[var(--status-warning)]" />
-              <span>پاسخ ثبت قبلی این فاکتور نرسید؛ شاید ثبت شده باشد. پیش از ثبت دوباره، فهرست فاکتورهای فروش را نگاه کنید.</span>
+              <span>{`پاسخ ثبت قبلی این فاکتور نرسید؛ شاید ثبت شده باشد. پیش از ثبت دوباره، فهرست ${kind.list} را نگاه کنید.`}</span>
             </div>
           )}
           <div className="flex items-center gap-3">
             <div className="min-w-0">
-              <div className="text-[12px] text-[var(--text-secondary)]">{lines.length ? `قابل پرداخت · ${num(lines.length)} قلم` : 'قابل پرداخت'}</div>
+              <div className="text-[12px] text-[var(--text-secondary)]">{lines.length ? `${kind.total} (${num(lines.length)} قلم)` : kind.total}</div>
               <div className="text-[18px] sm:text-[20px] font-extrabold tabular-nums leading-7 whitespace-nowrap">
                 {money(payableRial)}
                 <span className="ms-1 text-[12px] font-normal text-[var(--text-secondary)]">تومان</span>
@@ -690,7 +849,7 @@ export function InvoiceEditor({
               onClick={() => void submit()}
               className="px-5 sm:px-6 min-h-11 whitespace-nowrap rounded-full bg-[var(--brand-primary)] text-[var(--text-on-brand)] text-[15px] font-bold cursor-pointer disabled:opacity-60"
             >
-              {busy ? 'در حال ثبت…' : canPost ? 'ثبت فاکتور' : 'فرستادن برای تأیید'}
+              {busy ? 'در حال ثبت…' : postLabel}
             </button>
           </div>
         </footer>
@@ -761,7 +920,7 @@ function KeptCopies({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">{name}</span>
                   <span className="block truncate text-[12px] text-[var(--text-secondary)] tabular-nums">
-                    {`${num(copy.lines.length)} قلم · ${Number.isSafeInteger(sumRial) ? money(sumRial) : '—'} تومان · ${ageWords(copy.updatedAt)}`}
+                    {`${num(copy.lines.length)} قلم، ${Number.isSafeInteger(sumRial) ? money(sumRial) : '—'} تومان، ${ageWords(copy.updatedAt)}`}
                   </span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[var(--brand-primary)]">ادامه</span>
@@ -799,19 +958,31 @@ function stockWords(places: StockPlaces, unit: string, wanted = 0): string {
   const short = wanted > places.free;
   const here = places.free > 0 ? `${short ? 'فقط ' : ''}${num(places.free)} ${unit}${short ? ' هست' : ''}` : 'تمام شده';
   const other = short || places.free === 0 ? places.elsewhere.map((p) => `${p.name} ${num(p.free)}`).join('، ') : '';
-  return [here, other, places.onTheWay > 0 ? `${num(places.onTheWay)} در راه` : ''].filter(Boolean).join(' · ');
+  return [here, other, places.onTheWay > 0 ? `${num(places.onTheWay)} در راه` : ''].filter(Boolean).join('، ');
+}
+
+/** For a document that brings goods in: what there is now, said as a fact and never as a limit. */
+function onHandWords(places: StockPlaces, unit: string): string {
+  return [places.free > 0 ? `موجودی ${num(places.free)} ${unit}` : 'موجودی ندارد', places.onTheWay > 0 ? `${num(places.onTheWay)} در راه` : ''].filter(Boolean).join('، ');
 }
 
 function LineRow({
-  line, index, places, earned, usualSource, animate, onQty, onPrice, onRemove, onDone,
+  line, index, places, incoming, earned, note, sourceWords, pricePlaceholder, lot, animate, onQty, onPrice, onRemove, onDone,
 }: {
   line: Line;
   /** What the goods cost and what the row earns; `null` for somebody who is not shown it. */
   earned: RowProfit | null;
-  /** The price most rows carry for this customer; only a row that differs says where its price came from. */
-  usualSource: Line['source'];
+  /** Something to know about the price of this row, in the place of what it earns. */
+  note: { text: string; danger?: boolean } | null;
+  /** Where the price came from, for a row whose price is not the usual one of this document. */
+  sourceWords: string | null;
+  pricePlaceholder: string;
+  /** Goods kept by lot on a document that brings them in: the lot and the day it expires are asked in the row. */
+  lot: { onLot: (lotNumber: string) => void; onExpiry: (expiryDateIso: string) => void } | null;
   index: number;
   places: StockPlaces | null;
+  /** The goods come in: what is in stock is not a limit. */
+  incoming: boolean;
   animate: boolean;
   onQty: (qty: number | null) => void;
   onPrice: (rial: number | null) => void;
@@ -819,13 +990,18 @@ function LineRow({
   onDone: () => void;
 }) {
   const { product, qty } = line;
-  const short = places !== null && (qty ?? 0) > places.free;
+  const short = !incoming && places !== null && (qty ?? 0) > places.free;
+  const alarming = !incoming && (short || places?.level === 'out');
   const step = (by: number) => onQty(Math.max(1, (qty ?? 0) + by));
-  const onKey = (event: KeyboardEvent) => {
-    if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
-      event.preventDefault();
-      onDone();
-    }
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return;
+    event.preventDefault();
+    // Enter walks the row: the quantity, then the lot and its day where they are asked and still empty, then the next goods.
+    const lotField = event.currentTarget.querySelector<HTMLInputElement>('[data-lot] input');
+    const dayField = event.currentTarget.querySelector<HTMLInputElement>('[data-expiry] input');
+    const next = event.target === lotField ? (line.expiryDateIso ? null : dayField) : event.target === dayField ? null : !line.lotNumber ? lotField : !line.expiryDateIso ? dayField : null;
+    if (next) next.focus();
+    else onDone();
   };
   return (
     <motion.div
@@ -835,25 +1011,30 @@ function LineRow({
       onKeyDown={onKey}
       initial={animate ? { opacity: 0, y: 6 } : false}
       animate={{ opacity: 1, y: 0 }}
-      className={`group flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
+      className={`group flex flex-wrap ${lot ? '' : 'sm:flex-nowrap'} items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
     >
       <span aria-hidden className="w-6 shrink-0 text-center text-[12px] text-[var(--text-tertiary)] tabular-nums">
         {toPersianDigits(index)}
       </span>
       <div className="min-w-0 flex-1 basis-[60%] sm:basis-0">
         <div className="truncate text-[14px] font-semibold leading-5">{product.name}</div>
-        {(places || earned) && (
+        {(places || earned || note) && (
           <div className="flex items-center gap-1.5 text-[12px] leading-4 text-[var(--text-secondary)]">
             {places && (
-              <span className="flex min-w-0 items-center gap-1.5" style={short || places.level === 'out' ? { color: LEVEL_COLOR.out } : undefined}>
+              <span className="flex min-w-0 items-center gap-1.5" style={alarming ? { color: LEVEL_COLOR.out } : undefined}>
                 <span aria-hidden className="size-1.5 rounded-full shrink-0" style={{ backgroundColor: LEVEL_COLOR[short ? 'out' : places.level] }} />
-                <span className="truncate">{stockWords(places, product.unit, qty ?? 0)}</span>
+                <span className="truncate">{incoming ? onHandWords(places, product.unit) : stockWords(places, product.unit, qty ?? 0)}</span>
               </span>
             )}
-            {places && earned && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
+            {places && (earned || note) && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
             {earned && (
               <span className="shrink-0 tabular-nums" style={{ color: earned.belowCost ? LEVEL_COLOR.out : 'var(--text-tertiary)' }}>
                 {costWords(earned)}
+              </span>
+            )}
+            {note && (
+              <span className="shrink-0 tabular-nums" style={{ color: note.danger ? LEVEL_COLOR.out : LEVEL_COLOR.low }}>
+                {note.text}
               </span>
             )}
           </div>
@@ -873,23 +1054,43 @@ function LineRow({
         </button>
       </div>
       <div className="min-w-0 flex-1 sm:w-28 sm:flex-none">
-        <MoneyInput ariaLabel={`فی ${product.name}`} valueRial={line.unitPriceRial} onChange={onPrice} placeholder="فی" className={`${BARE} text-end text-[14px]`} />
-        {line.source !== usualSource && (
+        <MoneyInput ariaLabel={`فی ${product.name}`} valueRial={line.unitPriceRial} onChange={onPrice} placeholder={pricePlaceholder} className={`${BARE} text-end text-[14px]`} />
+        {sourceWords && (
           <div className="text-end text-[12px] leading-3" style={{ color: line.source === 'none' ? LEVEL_COLOR.low : 'var(--text-tertiary)' }}>
-            {SOURCE_FA[line.source]}
+            {sourceWords}
           </div>
         )}
       </div>
       <div className="min-w-20 sm:w-28 shrink-0 text-end text-[14px] font-bold tabular-nums">{line.unitPriceRial === null || qty === null ? '—' : money(qty * line.unitPriceRial)}</div>
+      {lot && (
+        <div className="order-last basis-full flex flex-wrap items-center gap-2 ps-9 pb-1 text-[12px] text-[var(--text-secondary)]">
+          <span data-lot className="flex items-center gap-1.5 rounded-full bg-[var(--bg-surface-muted)] group-hover:bg-[var(--bg-surface-solid)] group-focus-within:bg-[var(--bg-surface-solid)] px-3 min-h-9">
+            <span aria-hidden>لات</span>
+            <input
+              aria-label={`شماره لات ${product.name}`}
+              placeholder="شماره"
+              value={line.lotNumber ?? ''}
+              onChange={(e) => lot.onLot(e.target.value)}
+              className={`${BARE} w-28 text-[13px]`}
+            />
+          </span>
+          <span data-expiry className="flex items-center gap-1.5 rounded-full bg-[var(--bg-surface-muted)] group-hover:bg-[var(--bg-surface-solid)] group-focus-within:bg-[var(--bg-surface-solid)] px-3 min-h-9">
+            <span aria-hidden>انقضا</span>
+            <DateInput ariaLabel={`تاریخ انقضای ${product.name}`} placeholder="۱۴۰۶/۰۱/۳۱" value={line.expiryDateIso ?? ''} onChange={lot.onExpiry} className={`${BARE} w-28 text-[13px]`} />
+          </span>
+        </div>
+      )}
     </motion.div>
   );
 }
 
 /** Two letters, a code or a barcode; the answers say what there is and what it costs this customer. */
 function GoodsSearch({
-  products, inputRef, describe, onPick,
+  products, inputRef, incoming, describe, onPick,
 }: {
   products: Product[];
+  /** The goods come in: what is in stock is said as a fact. */
+  incoming: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   describe: (product: Product) => { places: StockPlaces | null; price: number | null; costRial: number | null };
   /** `scanned`: the whole code was typed, as a barcode reader does; the next one may follow at once. */
@@ -966,12 +1167,12 @@ function GoodsSearch({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[14px] font-semibold">{product.name}</div>
-                    <div className="truncate text-[12px] text-[var(--text-secondary)]">{[product.category, product.sku && toPersianDigits(product.sku)].filter(Boolean).join(' · ')}</div>
+                    <div className="truncate text-[12px] text-[var(--text-secondary)]">{[product.category, product.sku && toPersianDigits(product.sku)].filter(Boolean).join('، ')}</div>
                   </div>
                   {places && (
                     <span className="shrink-0 inline-flex items-center gap-1.5 text-[12px]" style={{ color: places.level === 'ok' ? 'var(--text-secondary)' : LEVEL_COLOR[places.level] }}>
                       <span aria-hidden className="size-1.5 rounded-full" style={{ backgroundColor: LEVEL_COLOR[places.level] }} />
-                      {stockWords(places, product.unit)}
+                      {incoming ? onHandWords(places, product.unit) : stockWords(places, product.unit)}
                     </span>
                   )}
                   <span className="min-w-24 shrink-0 whitespace-nowrap text-end tabular-nums">
@@ -996,10 +1197,14 @@ const phoneKey = (value?: string) => {
 };
 
 function PartySearch({
-  parties, balances, onPick, onCreate,
+  parties, balances, side, who, newWho, onPick, onCreate,
 }: {
   parties: Party[];
   balances?: PartyBalanceSummary[];
+  /** Those a document of this kind is usually written for come first; nobody is left out. */
+  side: 'customer' | 'supplier';
+  who: string;
+  newWho: string;
   onPick: (id: string) => void;
   /** Given only to somebody who may add a customer. Throws with the reason when refused; `false` when it waits to be sent. */
   onCreate?: (party: { name: string; phone: string }) => Promise<boolean>;
@@ -1011,15 +1216,19 @@ function PartySearch({
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
+  const other = side === 'customer' ? 'supplier' : 'customer';
   const index = useMemo(
-    () => parties.filter((p) => p.type !== 'supplier').map((party) => ({ party, text: normalizePersianText(`${party.name} ${party.phone ?? ''}`) })),
-    [parties]
+    () =>
+      [...parties]
+        .sort((a, b) => Number(a.type === other) - Number(b.type === other))
+        .map((party) => ({ party, text: normalizePersianText(`${party.name} ${party.phone ?? ''}`) })),
+    [parties, other]
   );
   const found = useMemo(() => {
     const words = normalizePersianText(typed).split(' ').filter(Boolean);
     return index.filter((entry) => words.every((w) => entry.text.includes(w))).slice(0, 7).map((entry) => entry.party);
   }, [index, typed]);
-  const owed = (id: string) => balances?.find((b) => b.partyId === id)?.netReceivableRial ?? 0;
+  const owed = (id: string) => (side === 'customer' ? balances?.find((b) => b.partyId === id)?.netReceivableRial ?? 0 : 0);
   const wanted = typed.trim();
   // Somebody new is offered after the customers that were found, and is all there is when nobody was.
   const offered = !!onCreate && wanted.length >= 2;
@@ -1049,7 +1258,9 @@ function PartySearch({
     return (
       <NewCustomer
         initial={adding}
-        customers={index.map((entry) => entry.party)}
+        who={who}
+        newWho={newWho}
+        customers={parties.filter((p) => p.type !== other)}
         onPick={onPick}
         onCreate={onCreate}
         onCancel={() => {
@@ -1066,12 +1277,12 @@ function PartySearch({
         <input
           ref={input}
           role="combobox"
-          aria-label="مشتری"
+          aria-label={who}
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={open && (found[at] || (offered && at === found.length)) ? `${listId}-${at}` : undefined}
-          placeholder="مشتری: نام یا شماره"
+          placeholder={`${who}: نام یا شماره`}
           value={typed}
           onFocus={() => setOpen(true)}
           onBlur={() => setOpen(false)}
@@ -1086,7 +1297,7 @@ function PartySearch({
       </div>
       {open && (
         <div className="absolute inset-x-0 top-full z-30 mt-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] p-1.5" style={{ boxShadow: 'var(--shadow-floating)' }}>
-          <div id={listId} role="listbox" aria-label="مشتریان">
+          <div id={listId} role="listbox" aria-label={side === 'customer' ? 'مشتریان' : 'تأمین‌کنندگان'}>
             {found.map((party, i) => (
               <div
                 key={party.id}
@@ -1101,6 +1312,7 @@ function PartySearch({
                 className={`flex items-center gap-3 px-3 min-h-11 rounded-xl cursor-pointer ${i === at ? 'bg-[var(--brand-primary-soft)]' : ''}`}
               >
                 <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{party.name}</span>
+                {party.type === other && <span className="shrink-0 rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]">{other === 'supplier' ? 'تأمین‌کننده' : 'مشتری'}</span>}
                 {owed(party.id) > 0 && <span className="shrink-0 text-[12px] text-[var(--text-secondary)] tabular-nums">{`بدهی ${money(owed(party.id))}`}</span>}
                 <span className="shrink-0 text-[12px] text-[var(--text-tertiary)] tabular-nums">{party.phone ? toPersianDigits(party.phone) : ''}</span>
               </div>
@@ -1109,7 +1321,7 @@ function PartySearch({
               <div
                 id={`${listId}-${found.length}`}
                 role="option"
-                aria-label={`ساختن مشتری تازه: ${wanted}`}
+                aria-label={`ساختن ${newWho}: ${wanted}`}
                 aria-selected={at === found.length}
                 onMouseEnter={() => setAt(found.length)}
                 onMouseDown={(e) => {
@@ -1119,11 +1331,11 @@ function PartySearch({
                 className={`flex items-center gap-2 px-3 min-h-11 rounded-xl cursor-pointer text-[14px] font-semibold text-[var(--brand-primary)] ${at === found.length ? 'bg-[var(--brand-primary-soft)]' : ''}`}
               >
                 <Plus aria-hidden className="size-4 shrink-0" />
-                <span className="truncate">{`مشتری تازه: «${wanted}»`}</span>
+                <span className="truncate">{`${newWho}: «${wanted}»`}</span>
               </div>
             )}
           </div>
-          {found.length === 0 && <p role="status" className="px-3 py-3 text-[13px] text-[var(--text-secondary)]">{`مشتری‌ای با «${wanted}» پیدا نشد.`}</p>}
+          {found.length === 0 && <p role="status" className="px-3 py-3 text-[13px] text-[var(--text-secondary)]">{`${who === 'مشتری' ? 'مشتری‌ای' : 'تأمین‌کننده‌ای'} با «${wanted}» پیدا نشد.`}</p>}
         </div>
       )}
     </div>
@@ -1132,9 +1344,12 @@ function PartySearch({
 
 /** A customer is added with a name and, if there is one, a phone. Everything else waits for their own page. */
 function NewCustomer({
-  initial, customers, onPick, onCreate, onCancel,
+  initial, who, newWho, customers, onPick, onCreate, onCancel,
 }: {
   initial: { name: string; phone: string };
+  who: string;
+  newWho: string;
+  /** Those a phone is looked for among, so the same one is not made twice. */
   customers: Party[];
   onPick: (id: string) => void;
   onCreate: (party: { name: string; phone: string }) => Promise<boolean>;
@@ -1158,7 +1373,7 @@ function NewCustomer({
     const cleanName = name.trim().replace(/\s+/g, ' ');
     const digits = toAsciiDigits(phone).replace(/[\s\-()+]/g, '');
     setSame(null);
-    if (cleanName.length < 2) return setProblem('نام مشتری را بنویسید.');
+    if (cleanName.length < 2) return setProblem(`نام ${who} را بنویسید.`);
     if (digits && !/^\d{8,13}$/.test(digits)) return setProblem('این شماره کامل نیست؛ شمارهٔ کامل را بنویسید یا خالی بگذارید.');
     const owner = digits ? customers.find((p) => phoneKey(p.phone) === phoneKey(digits)) : undefined;
     if (owner) {
@@ -1170,19 +1385,19 @@ function NewCustomer({
     try {
       setSent((await onCreate({ name: cleanName, phone: digits })) ? 'made' : 'waiting');
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : 'مشتری ساخته نشد؛ دوباره تلاش کنید.');
+      setProblem(err instanceof Error ? err.message : 'ساخته نشد؛ دوباره تلاش کنید.');
     } finally {
       setBusy(false);
     }
   };
   const field = 'h-11 w-full rounded-xl bg-[var(--bg-surface-solid)] px-3 text-[15px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] focus:ring-2 focus:ring-[var(--brand-primary)]';
   return (
-    <form aria-label="مشتری تازه" onSubmit={(e) => void submit(e)} noValidate className="rounded-2xl bg-[var(--bg-surface-muted)] p-3 space-y-2">
+    <form aria-label={newWho} onSubmit={(e) => void submit(e)} noValidate className="rounded-2xl bg-[var(--bg-surface-muted)] p-3 space-y-2">
       <div className="flex items-baseline justify-between gap-2 px-0.5">
-        <span className="text-[14px] font-bold">مشتری تازه</span>
+        <span className="text-[14px] font-bold">{newWho}</span>
         <span className="text-[12px] text-[var(--text-secondary)]">بقیه را بعداً در پرونده‌اش کامل کنید</span>
       </div>
-      <input ref={nameRef} aria-label="نام مشتری" placeholder="نام مشتری یا فروشگاه" readOnly={!!sent} value={name} onChange={(e) => setName(e.target.value)} className={field} />
+      <input ref={nameRef} aria-label={`نام ${who}`} placeholder={who === 'مشتری' ? 'نام مشتری یا فروشگاه' : 'نام تأمین‌کننده یا شرکت'} readOnly={!!sent} value={name} onChange={(e) => setName(e.target.value)} className={field} />
       <input ref={phoneRef} aria-label="موبایل (اختیاری)" placeholder="موبایل (اختیاری)" inputMode="tel" dir="ltr" readOnly={!!sent} value={phone} onChange={(e) => setPhone(e.target.value)} className={`${field} text-end tabular-nums`} />
       {problem && (
         <div role="alert" className="flex flex-wrap items-center gap-2 px-0.5 text-[13px] leading-relaxed text-[var(--status-danger)]">
@@ -1197,8 +1412,8 @@ function NewCustomer({
       {sent && (
         <p role="status" className="px-0.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
           {sent === 'made'
-            ? 'مشتری ساخته شد و همین حالا در فهرست می‌آید.'
-            : 'آفلاین هستید: این مشتری در صف ارسال ماند و پس از اتصال ساخته می‌شود. تا آن وقت نمی‌شود برایش فاکتور نوشت.'}
+            ? `${who} ساخته شد و همین حالا در فهرست می‌آید.`
+            : `آفلاین هستید: این ${who} در صف ارسال ماند و پس از اتصال ساخته می‌شود. تا آن وقت نمی‌شود برایش فاکتور نوشت.`}
         </p>
       )}
       <div className="flex items-center gap-2 pt-0.5">
@@ -1215,8 +1430,11 @@ function NewCustomer({
 
 /** The sheet as it will be printed, for reading only. */
 function Sheet({
-  businessName, party, lines, subtotalRial, discountRial, payableRial, dateLabel,
+  title, who, total, businessName, party, lines, subtotalRial, discountRial, payableRial, dateLabel,
 }: {
+  title: string;
+  who: string;
+  total: string;
   businessName: string;
   party?: Party;
   lines: Line[];
@@ -1230,12 +1448,12 @@ function Sheet({
       <div className="flex items-start justify-between">
         <div className="text-[18px] font-extrabold">{businessName}</div>
         <div className="text-end text-[12px] text-[var(--text-secondary)]">
-          فاکتور فروش
+          {title}
           <br />
           {dateLabel}
         </div>
       </div>
-      <div className="mt-4 text-[12px] text-[var(--text-secondary)]">خریدار</div>
+      <div className="mt-4 text-[12px] text-[var(--text-secondary)]">{who}</div>
       <div className="font-bold">{party?.name ?? '—'}</div>
       <div className="mt-4 space-y-1">
         {lines.map((l, i) => (
@@ -1260,7 +1478,7 @@ function Sheet({
           </div>
         )}
         <div className="flex justify-between text-[16px] font-extrabold">
-          <span>قابل پرداخت</span>
+          <span>{total}</span>
           <span>{`${money(payableRial)} تومان`}</span>
         </div>
       </div>

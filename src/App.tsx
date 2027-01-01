@@ -432,6 +432,8 @@ export default function App() {
   const [clarifyingQ, setClarifyingQ] = useState<string | null>(null);
   const [queryMsg, setQueryMsg] = useState<string | null>(null);
   const [quickModal, setQuickModal] = useState<QuickModalKind>(null);
+  /** The quick form that is an invoice or a return: these are written on the invoice screen. */
+  const invoiceKind = quickModal === 'sale' || quickModal === 'purchase' || quickModal === 'sale_return' || quickModal === 'purchase_return' ? quickModal : null;
   const [initialModalPartyId, setInitialModalPartyId] = useState<string | undefined>(undefined);
   const [checkPrefill, setCheckPrefill] = useState<CheckPrefill | null>(null);
   const [expensePrefill, setExpensePrefill] = useState<ExpensePrefill | null>(null);
@@ -3401,9 +3403,11 @@ export default function App() {
           </Suspense>
 
           {/* Quick Action Modals */}
-          {/* A sale is written on its own screen; the other quick forms are still the old window. */}
-          {quickModal === 'sale' && (
+          {/* A sale, a purchase and their returns are written on one screen; the other quick forms are still the old window. */}
+          {invoiceKind && (
             <InvoiceEditor
+              key={invoiceKind}
+              type={invoiceKind}
               parties={workspace.parties}
               products={workspace.products}
               warehouseStock={workspace.warehouseStock}
@@ -3421,13 +3425,13 @@ export default function App() {
               onSubmitInvoice={submitQuickInvoice}
               onCreateParty={async (party) => {
                 // Offline it waits in the queue and has no id yet; the invoice says so.
-                const made = await apiMutate('/api/parties', 'POST', party, 'ثبت مشتری');
+                const made = await apiMutate('/api/parties', 'POST', party, party.type === 'supplier' ? 'ثبت تأمین‌کننده' : 'ثبت مشتری');
                 return typeof made?.id === 'string' ? made.id : null;
               }}
             />
           )}
           <QuickActionModal
-            modalType={quickModal === 'sale' ? null : quickModal}
+            modalType={invoiceKind ? null : quickModal}
             parties={workspace.parties}
             products={workspace.products}
             warehouseStock={workspace.warehouseStock}

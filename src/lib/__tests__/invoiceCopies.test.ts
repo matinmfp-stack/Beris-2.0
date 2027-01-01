@@ -107,6 +107,15 @@ describe('opening a half-written invoice again', () => {
     expect(revived.goneGoods).toBe(0);
   });
 
+  it('keeps the lot and the day it expires of a row, and drops what is not a lot or a day', () => {
+    const store = copyStore(me, memory())!;
+    store.put(copy('a', { type: 'purchase', lines: [{ productId: 'rice', qty: 3, unitPriceRial: null, typed: false, lotNumber: 'L-77', expiryDateIso: '2028-04-19' }] }));
+    expect(store.list()[0].lines[0]).toMatchObject({ lotNumber: 'L-77', expiryDateIso: '2028-04-19' });
+    expect(reviveCopy(store.list()[0], [rice], []).lines[0]).toMatchObject({ product: rice, lotNumber: 'L-77', expiryDateIso: '2028-04-19' });
+    const odd = parseCopy(JSON.stringify({ ...copy('b'), lines: [{ productId: 'rice', qty: 1, unitPriceRial: 5, typed: true, lotNumber: 7, expiryDateIso: 'soon' }] }))!;
+    expect(odd.lines[0]).toEqual({ productId: 'rice', qty: 1, unitPriceRial: 5, typed: true });
+  });
+
   it('leaves out goods and a customer that are no longer there, and counts them', () => {
     const revived = reviveCopy(copy('a', { partyId: 'c9', lines: [...copy('a').lines, { productId: 'gone', qty: 1, unitPriceRial: 1, typed: false }] }), [rice], [buyer]);
     expect(revived.party).toBeUndefined();

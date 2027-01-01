@@ -50,6 +50,19 @@ const sent = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls[0][0] as { line
 const post = () => fireEvent.click(screen.getByRole('button', { name: 'ثبت فاکتور' }));
 
 describe('the invoice screen', () => {
+  it('never puts the separating dot beside a number, where it reads as a Persian zero', () => {
+    // «قابل پرداخت · ۴ قلم» is read as «۴۰ قلم»: the dot and «۰» are the same mark at this size.
+    as(true);
+    localStorage.setItem('beris.invoice_copy.b.usr_1.old', JSON.stringify({ id: 'old', type: 'sale', partyId: 'c1', lines: [{ productId: 'oil', qty: 2, unitPriceRial: 950_000 }], paymentMode: 'credit', updatedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() }));
+    open();
+    choose('پخش عمده');
+    addByTyping('برنج');
+    addByTyping('روغن');
+    fireEvent.click(screen.getByRole('button', { name: /نیمه‌کاره/ }));
+    expect(document.body.textContent).toMatch(/قلم/);
+    expect(document.body.textContent).not.toMatch(/[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/);
+  });
+
   it('finds goods by two letters, adds them with Enter, and leaves the quantity ready to be typed over', async () => {
     open();
     fireEvent.change(find(), { target: { value: 'بر' } });
@@ -145,8 +158,8 @@ describe('what the goods cost and what the sale earns', () => {
     fireEvent.change(find(), { target: { value: 'روغن' } });
     expect(screen.getByRole('option', { name: /روغن مایع/ }).textContent).toContain('خرید ۷۰٬۰۰۰');
     fireEvent.keyDown(find(), { key: 'Enter' });
-    expect(within(row()).getByText('خرید ۷۰٬۰۰۰ · سود ۲۶٪')).toBeTruthy();
-    expect(screen.getByText('سود این فاکتور').closest('dt')?.nextElementSibling?.textContent).toBe('۲۵٬۰۰۰ · ۲۶٪');
+    expect(within(row()).getByText('خرید ۷۰٬۰۰۰، سود ۲۶٪')).toBeTruthy();
+    expect(screen.getByText('سود این فاکتور').closest('dt')?.nextElementSibling?.textContent).toBe('۲۵٬۰۰۰ (۲۶٪)');
   });
 
   it('turns into a warning on a row priced under its cost', () => {
@@ -188,7 +201,7 @@ describe('what the goods cost and what the sale earns', () => {
     addByTyping('روغن');
     expect(document.body.textContent).not.toMatch(/خرید ۷۰/);
     fireEvent.click(screen.getByRole('button', { name: 'نشان دادن قیمت خرید و سود' }));
-    expect(within(row()).getByText('خرید ۷۰٬۰۰۰ · سود ۲۶٪')).toBeTruthy();
+    expect(within(row()).getByText('خرید ۷۰٬۰۰۰، سود ۲۶٪')).toBeTruthy();
   });
 });
 
@@ -380,7 +393,7 @@ describe('a half-written invoice', () => {
 describe('a customer who is not in the list yet', () => {
   const MAY_ADD = { userId: 'usr_1', businessId: 'b', active: true, effectiveRoleId: 'sales', permissions: ['sales.invoice.create', 'sales.customer.manage'], scopes: { costPriceAllowed: false } };
   const who = () => screen.getByRole('combobox', { name: 'مشتری' });
-  const openWith = (onCreateParty: (party: { name: string; phone: string; type: 'customer' }) => Promise<string | null | undefined>, parties = [retail, wholesale]) => {
+  const openWith = (onCreateParty: (party: { name: string; phone: string; type: 'customer' | 'supplier' }) => Promise<string | null | undefined>, parties = [retail, wholesale]) => {
     const props = { products: [rice, oil], invoices: [], businessName: 'پخش نمونه', onClose: vi.fn(), onSubmitInvoice: vi.fn().mockResolvedValue(undefined), onCreateParty };
     const view = render(<InvoiceEditor parties={parties} {...props} />);
     return { ...props, again: (next: Party[]) => view.rerender(<InvoiceEditor parties={next} {...props} />) };

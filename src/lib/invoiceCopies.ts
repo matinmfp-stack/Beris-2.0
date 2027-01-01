@@ -11,7 +11,16 @@ export interface WorkingCopy {
   type: InvoiceType;
   partyId: string;
   warehouseId: string;
-  lines: Array<{ productId: string; qty: number | null; unitPriceRial: number | null; /** Somebody changed the price by hand. */ typed: boolean }>;
+  lines: Array<{
+    productId: string;
+    qty: number | null;
+    unitPriceRial: number | null;
+    /** Somebody changed the price by hand. */
+    typed: boolean;
+    /** For goods kept by lot, on a document that brings them in. */
+    lotNumber?: string;
+    expiryDateIso?: string;
+  }>;
   paymentMode: 'credit' | 'cash' | 'bank' | 'check';
   /** Left out while it follows the customer's terms. */
   dueDays?: number | null;
@@ -45,7 +54,14 @@ export function parseCopy(stored: string | null): WorkingCopy | null {
   const lines: WorkingCopy['lines'] = [];
   for (const l of v.lines as Array<Record<string, unknown>>) {
     if (!l || !text(l.productId) || !amount(l.qty) || !amount(l.unitPriceRial)) return null;
-    lines.push({ productId: l.productId, qty: l.qty, unitPriceRial: l.unitPriceRial, typed: l.typed === true });
+    lines.push({
+      productId: l.productId,
+      qty: l.qty,
+      unitPriceRial: l.unitPriceRial,
+      typed: l.typed === true,
+      ...(text(l.lotNumber) && l.lotNumber ? { lotNumber: l.lotNumber } : {}),
+      ...(text(l.expiryDateIso) && /^\d{4}-\d{2}-\d{2}$/.test(l.expiryDateIso) ? { expiryDateIso: l.expiryDateIso } : {}),
+    });
   }
   const cheque = v.cheque as Record<string, unknown> | undefined;
   return {
@@ -131,7 +147,7 @@ export function copyStore(scope: { businessId?: string; userId?: string } | null
 
 export interface RevivedCopy {
   party: Party | undefined;
-  lines: Array<{ product: Product; qty: number | null; unitPriceRial: number | null; source: PriceSource | 'typed' }>;
+  lines: Array<{ product: Product; qty: number | null; unitPriceRial: number | null; source: PriceSource | 'typed'; lotNumber?: string; expiryDateIso?: string }>;
   /** Rows left out because their goods are no longer in the list. */
   goneGoods: number;
 }
@@ -146,10 +162,11 @@ export function reviveCopy(copy: WorkingCopy, products: readonly Product[], part
   for (const line of copy.lines) {
     const product = products.find((p) => p.id === line.productId);
     if (!product) continue;
-    if (line.typed) lines.push({ product, qty: line.qty, unitPriceRial: line.unitPriceRial, source: 'typed' });
+    const lot = { ...(line.lotNumber ? { lotNumber: line.lotNumber } : {}), ...(line.expiryDateIso ? { expiryDateIso: line.expiryDateIso } : {}) };
+    if (line.typed) lines.push({ product, qty: line.qty, unitPriceRial: line.unitPriceRial, source: 'typed', ...lot });
     else {
       const price = priceFor(product, party, copy.type);
-      lines.push({ product, qty: line.qty, unitPriceRial: price.rial, source: price.source });
+      lines.push({ product, qty: line.qty, unitPriceRial: price.rial, source: price.source, ...lot });
     }
   }
   return { party, lines, goneGoods: copy.lines.length - lines.length };
