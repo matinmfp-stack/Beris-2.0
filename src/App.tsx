@@ -99,6 +99,9 @@ import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
 import { TodayPulseView } from './components/TodayPulseView.tsx';
+import { QuestionDialog } from './components/os/QuestionDialog.tsx';
+import { postWithCreditQuestion, SaleCreditContext, type SaleCreditSource } from './components/os/SaleCreditLine.tsx';
+import { saleCredit } from './engine/saleCredit.ts';
 import { loadDarkMode, saveDarkMode } from './lib/darkMode.ts';
 import { menuOffersItem } from './navigation/navigationRegistry.ts';
 import type {
@@ -367,6 +370,20 @@ export default function App() {
     setDarkMode(!darkMode);
   };
   const [activeRoleView, setActiveRoleView] = useState<RoleId | null>(null);
+  const [creditQuestion, setCreditQuestion] = useState<{ messageFa: string; answer: (yes: boolean) => void } | null>(null);
+  const askOverCredit = useCallback(
+    (messageFa: string) =>
+      new Promise<boolean>((resolve) => {
+        setCreditQuestion({
+          messageFa,
+          answer: (yes) => {
+            setCreditQuestion(null);
+            resolve(yes);
+          },
+        });
+      }),
+    []
+  );
   const [fatigueConfirm, setFatigueConfirm] = useState<{
     messageFa: string;
     onProceed: () => Promise<void>;
@@ -1056,17 +1073,27 @@ export default function App() {
     showToast(`غرفه «${payload.nameFa}» ایجاد شد ✓`);
   };
 
-  const handleConfirmDraft = async (invoiceId: string) => {
+  /** `false` when it was not posted, so the screen that asked stays open. */
+  const handleConfirmDraft = async (invoiceId: string): Promise<void | false> => {
     const targetInv = workspace?.invoices.find((i) => i.id === invoiceId);
     const isHighRisk = Boolean(targetInv && isHighValueDocument(targetInv.grandTotalRial));
-    await runWithFatigueGuard(isHighRisk, async () => {
-      try {
-        const res = await apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', {}, 'تأیید پیش‌نویس فاکتور');
-        setDetailItem(null);
-        showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
-      } catch (err) {
-        showFailure(err, 'خطا در تأیید');
-      }
+    return new Promise<void | false>((resolve) => {
+      const confirm = async () => {
+        try {
+          const res = await postWithCreditQuestion(
+            (extra) => apiMutate(`/api/invoices/${invoiceId}/confirm`, 'POST', extra, 'تأیید پیش‌نویس فاکتور'),
+            askOverCredit
+          );
+          if (res === false) return resolve(false);
+          setDetailItem(null);
+          showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
+          resolve();
+        } catch (err) {
+          showFailure(err, 'خطا در تأیید');
+          resolve(false);
+        }
+      };
+      void runWithFatigueGuard(isHighRisk, confirm, () => resolve(false));
     });
   };
 
@@ -1340,7 +1367,7 @@ export default function App() {
   };
 
   const handleSaveDraftFromAgent = async (draft: AgentDraftPreview, confirmNow: boolean) => {
-    const res = await apiMutate(
+    const res = await postWithCreditQuestion((extra) => apiMutate(
       '/api/invoices',
       'POST',
       {
@@ -1353,11 +1380,13 @@ export default function App() {
         notes: draft.notes,
         // Quotes, proformas and orders always remain drafts; final confirmation is invoice-only.
         confirmNow: draft.docKind === 'invoice' ? confirmNow : false,
+        ...extra,
       },
       'ثبت سند از دستیار هوشمند',
       undefined,
       draft.draftId ? `assistant-draft:${draft.draftId}` : undefined
-    );
+    ), askOverCredit);
+    if (res === false) return;
     if (res?.replayed === true) {
       showToast(
         i18n.t(
@@ -1509,6 +1538,23 @@ export default function App() {
   const ledgerAggregate = useMemo(
     () => (wsJournalEntries ? buildLedgerAggregate(wsJournalEntries) : null),
     [wsJournalEntries]
+  );
+
+  const saleCreditSource = useMemo<SaleCreditSource | null>(
+    () =>
+      workspace && {
+        ask: askOverCredit,
+        creditOf: (sale) => {
+          const invoice = 'invoiceId' in sale ? workspace.invoices.find((i) => i.id === sale.invoiceId) : sale;
+          const party = invoice && workspace.parties.find((p) => p.id === invoice.partyId);
+          if (!invoice || !party) return null;
+          const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
+            (b) => b.partyId === party.id
+          );
+          return saleCredit(invoice, party, balance ? balance.netReceivableRial : null);
+        },
+      },
+    [workspace, ledgerAggregate, askOverCredit]
   );
 
   const currentLiquidRial = useMemo(
@@ -2038,6 +2084,7 @@ export default function App() {
 
   return (
     <I18nContext.Provider value={i18n}>
+      <SaleCreditContext.Provider value={saleCreditSource}>
       <MotionConfig reducedMotion="user">
         <WorkspaceProvider
           activeUser={activeUserValue!}
@@ -3242,7 +3289,7 @@ export default function App() {
                 if (draftSavingRef.current) return;
                 draftSavingRef.current = true;
                 try {
-                  const res = await apiMutate(
+                  const res = await postWithCreditQuestion((extra) => apiMutate(
                     '/api/invoices',
                     'POST',
                     {
@@ -3260,9 +3307,11 @@ export default function App() {
                       paidCashRial: draft.paymentMode === 'cash' ? total : 0,
                       paidBankRial: draft.paymentMode === 'bank' ? total : 0,
                       confirmNow: !asDraftOnly,
+                      ...extra,
                     },
                     'ثبت پیش‌نویس دستیار'
-                  );
+                  ), askOverCredit);
+                  if (res === false) return;
                   setDraftSheetOpen(false);
                   if (asDraftOnly) showToast('به‌عنوان پیش‌نویس ذخیره شد ✓');
                   else showSavedInvoice('فاکتور با موفقیت ثبت قطعی شد ✓', res?.invoice ?? {});
@@ -3322,7 +3371,14 @@ export default function App() {
               new Promise<void | false>((resolve, reject) => {
                 const save = async () => {
                   try {
-                    const res = await apiMutate('/api/invoices', 'POST', payload, 'ثبت فاکتور');
+                    const res = await postWithCreditQuestion(
+                      (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
+                      askOverCredit
+                    );
+                    if (res === false) {
+                      resolve(false);
+                      return;
+                    }
                     // Queued offline: the queue has already said so. Otherwise say what really happened.
                     if (res) {
                       showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
@@ -3360,39 +3416,35 @@ export default function App() {
 
           {/* Approval Fatigue Guardrail Confirmation Modal */}
           {fatigueConfirm && (
-            <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="soft-card w-full max-w-md p-5 space-y-4 border border-[var(--status-warning)]/40">
-                <div className="flex items-center gap-2 text-[var(--status-warning)] font-bold text-sm">
-                  <AlertTriangle className="w-5 h-5 shrink-0" />
-                  <span>هشدار تأیید سریع — توقف کوتاه برای کنترل</span>
-                </div>
-                <p className="text-xs text-[var(--text-primary)] leading-relaxed">{fatigueConfirm.messageFa}</p>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cancel = fatigueConfirm.onCancel;
-                      setFatigueConfirm(null);
-                      cancel?.();
-                    }}
-                    className="min-h-[38px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
-                  >
-                    انصراف و بررسی دوباره
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const fn = fatigueConfirm.onProceed;
-                      setFatigueConfirm(null);
-                      await fn();
-                    }}
-                    className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
-                  >
-                    بررسی کردم، تأیید و ثبت
-                  </button>
-                </div>
-              </div>
-            </div>
+            <QuestionDialog
+              title="هشدار تأیید سریع — توقف کوتاه برای کنترل"
+              backLabel="انصراف و بررسی دوباره"
+              proceedLabel="بررسی کردم، تأیید و ثبت"
+              onBack={() => {
+                const cancel = fatigueConfirm.onCancel;
+                setFatigueConfirm(null);
+                cancel?.();
+              }}
+              onProceed={() => {
+                const fn = fatigueConfirm.onProceed;
+                setFatigueConfirm(null);
+                void fn();
+              }}
+            >
+              {fatigueConfirm.messageFa}
+            </QuestionDialog>
+          )}
+
+          {creditQuestion && (
+            <QuestionDialog
+              title={i18n.t('بالاتر از سقف نسیهٔ مشتری', 'Above the customer’s credit limit')}
+              backLabel={i18n.t('انصراف و بررسی دوباره', 'Go back and check')}
+              proceedLabel={i18n.t('با همین وضع ثبت شود', 'Post it anyway')}
+              onBack={() => creditQuestion.answer(false)}
+              onProceed={() => creditQuestion.answer(true)}
+            >
+              {creditQuestion.messageFa}
+            </QuestionDialog>
           )}
 
           {/* Full Product Catalog Modal (Create / Edit) */}
@@ -3566,6 +3618,7 @@ export default function App() {
           {/* Live workspace notifications & undo actions flow through the bottom Dynamic Island. */}
         </WorkspaceProvider>
       </MotionConfig>
+      </SaleCreditContext.Provider>
     </I18nContext.Provider>
   );
 }

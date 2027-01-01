@@ -61,6 +61,7 @@ import { AdaptiveMissionControl } from './home/AdaptiveMissionControl.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { DetailSections, type DetailSectionInput } from './os/DetailSections.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 import { CalmHome } from './home/CalmHome.tsx';
 
 export type QuickActionKind =
@@ -1718,6 +1719,8 @@ export function TodayPulseView({
                       : undefined,
                 }}
               />
+
+              <SaleCreditLine sale={{ invoiceId: confirmingInvoice.id }} />
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-[var(--text-secondary)]">اقلام سند</div>

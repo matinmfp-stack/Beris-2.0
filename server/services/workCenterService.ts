@@ -1576,6 +1576,8 @@ export function decideApprovalTx(
     acceptDifference?: boolean;
     /** The reason is why goods without a price are free. */
     confirmFree?: boolean;
+    /** They were told that the sale goes above the customer's credit limit. */
+    acceptOverCredit?: boolean;
   }
 ): ApprovalDecisionResult {
   return runInTransaction(db, () => {
@@ -1619,6 +1621,7 @@ export function decideApprovalTx(
           invoiceId: params.entityId,
           acceptedDifferenceReason: params.acceptDifference ? reason : undefined,
           freeGoodsReason: params.confirmFree ? reason : undefined,
+          acceptOverCredit: params.acceptOverCredit === true,
         });
         return {
           ok: true,

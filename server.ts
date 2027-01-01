@@ -803,6 +803,7 @@ app.post(
             withoutOriginalInvoice: withoutOriginalInvoice === true,
             separateFromReturns: separateFromReturns === true,
             zeroPriceConfirmed: zeroPriceConfirmed === true,
+            acceptOverCredit: req.body?.acceptOverCredit === true,
           }),
         }),
       });
@@ -841,6 +842,7 @@ app.post(
             originalInvoiceId: req.body?.originalInvoiceId ? String(req.body.originalInvoiceId) : undefined,
             withoutOriginalInvoice: req.body?.withoutOriginalInvoice === true,
             separateFromReturns: req.body?.separateFromReturns === true,
+            acceptOverCredit: req.body?.acceptOverCredit === true,
           }),
         }),
       });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -37,6 +37,7 @@ import { GlassSheet } from '../os/GlassPrimitives.tsx';
 import { IdentityAvatar } from '../os/IdentityAvatar.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { MoreDetails } from '../os/MoreDetails.tsx';
+import { postWithCreditQuestion, SaleCreditContext } from '../os/SaleCreditLine.tsx';
 import { WorkCenterDetailPanel } from './WorkCenterDetailPanel.tsx';
 import { DateInput } from '../forms/DateInput.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
@@ -151,6 +152,7 @@ export function WorkCenterView({
 
   const activeFetchInbox = fetchInbox ?? defaultFetchInbox;
 
+  const credit = useContext(SaleCreditContext);
   const authedMutate = useCallback(
     async (
       actionKey: string,
@@ -257,6 +259,8 @@ export function WorkCenterView({
     let mutated = false;
     try {
       const answer = await fn();
+      // The person was asked something and went back: nothing was done, so there is nothing to report.
+      if (answer === false) return false;
       mutated = true;
       onToast?.(typeof successMessage === 'string' ? successMessage : successMessage(answer));
       await Promise.all([load(), onRefreshWorkspace?.()]);
@@ -778,10 +782,14 @@ export function WorkCenterView({
         }) =>
           runMutation(
             () =>
-              authedMutate(
-                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}${payload.confirmFree ?? ''}:${payload.reason ?? ''}`,
-                '/api/work-center/approvals/decision',
-                payload
+              postWithCreditQuestion(
+                (extra) =>
+                  authedMutate(
+                    `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}${payload.confirmFree ?? ''}${extra.acceptOverCredit ?? ''}:${payload.reason ?? ''}`,
+                    '/api/work-center/approvals/decision',
+                    { ...payload, ...extra }
+                  ),
+                credit?.ask
               ),
             (answer) =>
               (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')

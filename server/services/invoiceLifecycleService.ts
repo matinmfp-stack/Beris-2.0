@@ -14,6 +14,7 @@ import {
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
 import { freeOfChargeLines } from '../../src/engine/approvals.ts';
+import { overCreditFa, saleCredit, type SaleCredit } from '../../src/engine/saleCredit.ts';
 import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
@@ -35,6 +36,7 @@ import type {
 } from '../../src/engine/types.ts';
 import { buildOcrDocumentDraft, ocrFieldsChangedByReviewer } from '../../src/engine/policies.ts';
 import { insertAuditLogRow } from '../db.ts';
+import { partyAccountBalances } from './partyAccounts.ts';
 import {
   assertActorPermission,
   assertActorPolicy,
@@ -1346,7 +1348,34 @@ export interface CreateInvoiceTxParams {
   separateFromReturns?: boolean;
   /** Sale posted at once: a person said that the goods priced at zero are free. */
   zeroPriceConfirmed?: boolean;
+  /** Sale posted at once: a person was told that it goes above the customer's credit limit, and posts it anyway. */
+  acceptOverCredit?: boolean;
 }
+
+/** A sale that takes the customer's debt above the limit in their file is posted only by someone who was told (WRK-06). */
+function assertCreditLimit(
+  db: DatabaseSync,
+  businessId: string,
+  inv: Pick<InvoiceRecord, 'type' | 'partyId' | 'partyName' | 'remainingCreditRial'>,
+  accepted: boolean | undefined
+): SaleCredit | null {
+  if (inv.type !== 'sale' || inv.remainingCreditRial <= 0) return null;
+  const party = db.prepare('SELECT credit_limit_rial FROM parties WHERE id = ? AND business_id = ?').get(inv.partyId, businessId) as
+    | { credit_limit_rial: number | null }
+    | undefined;
+  const limitRial = Number(party?.credit_limit_rial ?? 0);
+  if (limitRial <= 0) return null;
+  const owed = partyAccountBalances(db, businessId, inv.partyId);
+  const credit = saleCredit(inv, { creditLimitRial: limitRial }, owed['1100'] + owed['2100']);
+  if (!credit || credit.overByRial === 0) return null;
+  if (!accepted) {
+    throw new HttpServiceError(409, `${overCreditFa(credit, inv.partyName)} اگر باز هم ثبت شود، آن را تأیید کنید.`, { overCredit: credit });
+  }
+  return credit;
+}
+
+const overCreditNote = (credit: SaleCredit | null) =>
+  credit ? `؛ ${formatToman(credit.overByRial)} بالاتر از سقف نسیه، با آگاهی ثبت‌کننده` : '';
 
 export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1457,10 +1486,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
 
     const customerGroupId = type === 'sale' && party.customer_group ? party.customer_group : undefined;
     let sodException: SodException | null = null;
+    let overCredit: SaleCredit | null = null;
     if (finalConfirmNow) {
       sodException = authorizeInvoicePosting(db, actor, {
         type, amountRial: computed.grandTotalRial, warehouseId: targetWhId, customerGroupId, creatorUserId: actor.userId,
       });
+      overCredit = assertCreditLimit(
+        db, actor.businessId, { type, partyId: party.id, partyName: party.name, remainingCreditRial: computed.remainingCreditRial }, params.acceptOverCredit
+      );
     } else {
       assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, customerGroupId, action: 'create_draft' });
     }
@@ -1556,13 +1589,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       action: finalConfirmNow ? 'ثبت قطعی فاکتور' : `ایجاد پیش‌نویس ${docKindLabelFa(cleanDocKind)}`,
       targetType: 'invoice',
       targetId: record.id,
-      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}${finalConfirmNow && free.length > 0 ? '؛ رایگان بودن کالای بی‌قیمت تأیید شد' : ''}`,
+      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}${finalConfirmNow && free.length > 0 ? '؛ رایگان بودن کالای بی‌قیمت تأیید شد' : ''}${overCreditNote(overCredit)}`,
       afterJson: JSON.stringify({
         id: record.id,
         number: record.number,
         status: record.status,
         grandTotalRial: record.grandTotalRial,
         cogsTotalRial: record.cogsTotalRial ?? 0,
+        ...(overCredit ? { overCredit } : {}),
         ...sodAudit(sodException),
       }),
     });
@@ -1648,6 +1682,8 @@ export function confirmDraftInvoiceTx(
     acceptedDifferenceReason?: string;
     /** Why goods without a price are posted as free. */
     freeGoodsReason?: string;
+    /** A person was told that this sale goes above the customer's credit limit, and posts it anyway. */
+    acceptOverCredit?: boolean;
   }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1789,6 +1825,7 @@ export function confirmDraftInvoiceTx(
       customerGroupId: loadCustomerGroup(db, actor.businessId, inv.partyId),
       creatorUserId: purchaseCheckedPerson(inv, actor.userId, Boolean(acceptedDifference)),
     });
+    const overCredit = assertCreditLimit(db, actor.businessId, inv, params.acceptOverCredit);
 
     const nowIso = new Date().toISOString();
     // A draft gets a fresh number from the confirmed-document sequence: reusing the draft's numeric
@@ -1841,7 +1878,7 @@ export function confirmDraftInvoiceTx(
       targetId: updated.id,
       summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}${
         acceptedDifference ? ` — اختلاف با سفارش یا رسید پذیرفته شد: ${acceptedDifference.reason}` : ''
-      }${freeGoodsReason ? ` — رایگان بودن کالای بی‌قیمت: ${freeGoodsReason}` : ''}`,
+      }${freeGoodsReason ? ` — رایگان بودن کالای بی‌قیمت: ${freeGoodsReason}` : ''}${overCreditNote(overCredit)}`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: updated.id,
@@ -1852,6 +1889,7 @@ export function confirmDraftInvoiceTx(
         version: nextVersion,
         ...(acceptedDifference ? { acceptedDifference } : {}),
         ...(freeGoodsReason ? { freeGoodsReason, freeLines } : {}),
+        ...(overCredit ? { overCredit } : {}),
         ...sodAudit(sodException),
       }),
     });

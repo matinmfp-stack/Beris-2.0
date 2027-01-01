@@ -36,6 +36,7 @@ import { DocumentStages } from './os/DocumentStages.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 
 export type DetailPanelItem =
   | { kind: 'trace'; trace: SourceTrace }
@@ -53,7 +54,7 @@ interface DetailPanelProps {
   /** Takes back the last step of a cheque; absent when this person may not. */
   onStepBackCheck?: (check: CheckRecord, reason: string) => Promise<void>;
   onSendReminder: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
-  onConfirmDraft: (invoiceId: string) => Promise<void>;
+  onConfirmDraft: (invoiceId: string) => Promise<void | false>;
   onSendAgain?: (invoiceId: string) => Promise<void>;
   onDiscardDraft?: (invoiceId: string) => Promise<void>;
   /** Left out for a person who may not take a posted document back. */
@@ -417,6 +418,7 @@ export function DetailPanel({
                     )}
                   </div>
                 )}
+                {item.invoice.status === 'draft' && <SaleCreditLine sale={{ invoiceId: item.invoice.id }} />}
                 {item.invoice.status === 'draft' && !wasSentBack(item.invoice) && (item.invoice.docKind ?? 'invoice') === 'invoice' && (
                   <button
                     type="button"
@@ -1362,6 +1364,12 @@ export function QuickActionModal({
                         {formatToman(invPreview.grandTotalRial)}
                       </span>
                     </div>
+
+                    {partyId && (
+                      <SaleCreditLine
+                        sale={{ type: modalType as InvoiceRecord['type'], partyId, remainingCreditRial: invPreview.remainingCreditRial }}
+                      />
+                    )}
 
                     {impactSim && (
                       <div className="p-3.5 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-2 text-xs">

@@ -26,6 +26,7 @@ import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { isHighValueDocument } from '../engine/riskThresholds.ts';
 
@@ -61,7 +62,8 @@ interface ApprovalInboxViewProps {
   workspace: WorkspaceSnapshot;
   activeRoleId: RoleId;
   recentApprovalTimestampsMs: number[];
-  onConfirmDraft: (invoiceId: string) => Promise<void> | void;
+  /** `false` when it was not posted. */
+  onConfirmDraft: (invoiceId: string) => Promise<void | false> | void;
   onDiscardDraft: (invoiceId: string) => Promise<void> | void;
   onTransitionHandoff: (itemId: string, nextStage: LifecycleStage) => Promise<void>;
   onOpenOcrReview: () => void;
@@ -365,8 +367,7 @@ export function ApprovalInboxView({
     setBusyId(selectedDraft.id);
     setErrorMsg(null);
     try {
-      await onConfirmDraft(selectedDraft.id);
-      setSelectedDraft(null);
+      if ((await onConfirmDraft(selectedDraft.id)) !== false) setSelectedDraft(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('خطا در تأیید سند', 'Failed to confirm document'));
     } finally {
@@ -739,6 +740,8 @@ export function ApprovalInboxView({
                       : undefined,
                 }}
               />
+
+              <SaleCreditLine sale={{ invoiceId: selectedDraft.id }} />
 
               {/* Dual-Voice Analysis */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

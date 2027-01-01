@@ -92,14 +92,14 @@ export function jsonResponse(body: unknown, status = 200) {
   } as unknown as Response;
 }
 
-/** Signs the owner in and answers the workspace; `extra` answers anything else first. */
+/** Signs the owner in and answers the workspace; `extra` answers anything else first (a `jsonResponse` keeps its status). */
 export function stubAppServer(
   workspace: unknown,
   extra?: (url: string, init?: RequestInit) => unknown
 ) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const special = await extra?.(url, init);
-    if (special !== undefined) return jsonResponse(special);
+    if (special !== undefined) return typeof (special as Response | null)?.json === 'function' ? (special as Response) : jsonResponse(special);
     if (url === '/api/auth/businesses') return jsonResponse({ businesses: [{ id: 'biz_1', name: 'فروشگاه نمونه' }] });
     if (url === '/api/workspace') return jsonResponse(workspace);
     if (url === '/api/work-center/notifications') return jsonResponse({ notifications: [] });

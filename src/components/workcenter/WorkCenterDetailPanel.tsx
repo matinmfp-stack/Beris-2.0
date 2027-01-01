@@ -23,6 +23,7 @@ import type {
 } from '../../types/workCenter.ts';
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { SaleCreditLine } from '../os/SaleCreditLine.tsx';
 import { PurchaseDifference } from './PurchaseDifference.tsx';
 
 export interface WorkCenterDetailPanelProps {
@@ -308,6 +309,7 @@ export function WorkCenterDetailPanel({
                   )}
                 </div>
                 <p className="text-[var(--text-primary)] leading-relaxed">{item.approval.impactSummaryFa}</p>
+                {item.approval.domainKind === 'draft_invoice' && <SaleCreditLine sale={{ invoiceId: item.approval.entityId }} />}
                 <div className="text-[var(--text-secondary)] leading-relaxed">
                   {t('علت ارجاع به شما', 'Why assigned')}: {item.approval.whyAssignedFa}
                 </div>

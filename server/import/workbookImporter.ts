@@ -481,7 +481,7 @@ class Importer {
       actor: this.#actor, type: 'sale', partyId: this.#partyId(rows[0].customer)!, issueDateIso: date, dueDateIso: months ? addJalaliMonths(date, months) : date,
       lines: kept.map((r) => this.#line(r.product, r.qty!, this.#money('TO', r.row, r.product, r.toman!))),
       // The file is a record of past sales: a zero in it was a zero then.
-      invoiceDiscountRial: discountRial, confirmNow, taxRateBps: 0, zeroPriceConfirmed: true,
+      invoiceDiscountRial: discountRial, confirmNow, taxRateBps: 0, zeroPriceConfirmed: true, acceptOverCredit: true,
       notes: [
         `${rows[0].code || 'بدون کد در فایل'} — ${source('TO', rows.map((r) => r.row))}`,
         rows[0].terms && `تسویه: ${rows[0].terms}`,
