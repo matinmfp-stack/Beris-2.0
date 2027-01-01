@@ -1091,7 +1091,8 @@ describe('Spatial Future OS UX Components', () => {
 
     expect(screen.getByText(/میز کار من — سارا فروشنده/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'نمایش جزئیات بیشتر' }));
-    expect(screen.getByText(/08:30 – 17:00/)).toBeTruthy();
+    // Said as words first, the hours in parentheses: no separating dot stands beside a number.
+    expect(screen.getByText(/شیفت \(۸:۳۰ تا ۱۷:۰۰\)/)).toBeTruthy();
     expect(screen.getByText('شمارش نهایی سرنگ‌ها')).toBeTruthy();
     expect(screen.getByText('هدف فروش ماهانه و پورسانت فردی')).toBeTruthy();
 

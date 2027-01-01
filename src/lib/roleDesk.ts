@@ -7,7 +7,7 @@ import { awaitsApproval, wasSentBack } from '../engine/approvals.ts';
 import type { BiMeasure } from '../engine/biQuery.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type { RoleId } from '../engine/osContracts.ts';
-import type { InvoiceRecord, InvoiceType } from '../engine/types.ts';
+import type { InvoiceRecord } from '../engine/types.ts';
 import type { PermissionKey } from '../navigation/navigationRegistry.ts';
 
 export type DeskActionId =
@@ -116,7 +116,8 @@ const isPurchase = (inv: Pick<InvoiceRecord, 'type'>) => inv.type === 'purchase'
 export function waitingForMe(input: {
   invoices: ReadonlyArray<InvoiceRecord>;
   userId: string | undefined;
-  mayConfirm: (type: InvoiceType) => boolean;
+  /** Whether this person may post this very draft: the server's own answer where there is one. */
+  mayConfirm: (draft: InvoiceRecord) => boolean;
   halfWritten: number;
 }): WaitingRow[] {
   const { invoices, userId, mayConfirm, halfWritten } = input;
@@ -127,7 +128,7 @@ export function waitingForMe(input: {
   for (const inv of invoices) {
     const mine = userId !== undefined && inv.createdBy === userId;
     if (awaitsApproval(inv)) {
-      if (mayConfirm(inv.type)) toApprove.push(inv);
+      if (mayConfirm(inv)) toApprove.push(inv);
       else if (mine) sent.push(inv);
     } else if (mine && wasSentBack(inv)) cameBack.push(inv);
   }

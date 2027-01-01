@@ -18,7 +18,7 @@ import { diffDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts'
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId, UserPolicy } from '../engine/osContracts.ts';
 import { formatNumberFa, toPersianDigits } from '../engine/persian.ts';
-import { isWithinShiftWindow, ROLE_WORKSPACES } from '../engine/policies.ts';
+import { isWithinShiftWindow, ROLE_WORKSPACES, shiftWordsFa } from '../engine/policies.ts';
 import type {
   AuditLogEntry,
   AutomationRule,
@@ -247,6 +247,8 @@ export interface PersonalWorkspaceBundle {
   myDay: WorkspaceTaskItem[];
   tasks: WorkspaceTaskItem[];
   approvals: WorkspaceApprovalSummaryItem[];
+  /** Drafts of this person's own that somebody else must post: how many, and the list that shows them. */
+  sentForApproval: { count: number; place: 'sales' | 'purchases' } | null;
   incomingHandoffs: Array<{
     item: PodHandoffItem;
     podName: string;
@@ -1526,11 +1528,9 @@ export function buildPersonalWorkspaceBundle(params: {
     workspace.userPolicies?.find((p) => p.userId === currentUserId);
   const roleCfg = ROLE_WORKSPACES[activeRoleId];
   const inShift = policy ? isWithinShiftWindow(policy.shift) : true;
-  const shiftLabelFa = policy
-    ? `${policy.shift.startTime} – ${policy.shift.endTime} · ${inShift ? 'در شیفت' : 'خارج از شیفت'}`
-    : 'شیفت آزاد';
+  const shiftLabelFa = (policy && shiftWordsFa(policy.shift, inShift)) || 'شیفت آزاد';
   const shiftLabelEn = policy
-    ? `${policy.shift.startTime} – ${policy.shift.endTime} · ${inShift ? 'In Shift' : 'Off Shift'}`
+    ? `${inShift ? 'In shift' : 'Off shift'} (${policy.shift.startTime} to ${policy.shift.endTime})`
     : 'Unrestricted';
 
   const isFullWhRole = activeRoleId === 'admin' || activeRoleId === 'accountant';
@@ -1632,7 +1632,7 @@ export function buildPersonalWorkspaceBundle(params: {
       id: wt.id,
       source: 'work_task',
       titleFa: wt.title,
-      metaFa: `${wt.assigneeName ?? 'تخصیص‌نیافته'}${wt.dueDateIso ? ` · ${jalaliDateLabel(wt.dueDateIso)}` : ''}`,
+      metaFa: `${wt.assigneeName ?? 'تخصیص‌نیافته'}${wt.dueDateIso ? `، ${jalaliDateLabel(wt.dueDateIso)}` : ''}`,
       dueDateIso: wt.dueDateIso,
       severity,
       bucket,
@@ -1707,7 +1707,7 @@ export function buildPersonalWorkspaceBundle(params: {
         id: `task_pod_${item.id}`,
         source: 'pod_handoff',
         titleFa: item.titleFa,
-        metaFa: `${pod.nameFa} · ${item.updatedAtJalali}`,
+        metaFa: `${pod.nameFa}، ${item.updatedAtJalali}`,
         severity: item.stage === 'disputed' ? 'critical' : item.stage === 'handed_off' ? 'high' : 'medium',
         bucket: isCompleted
           ? 'completed'
@@ -1744,7 +1744,7 @@ export function buildPersonalWorkspaceBundle(params: {
         : held
           ? `${inv.number} (${inv.partyName}) منتظر تأیید همکار است`
           : `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
-      metaFa: `${jalaliDateLabel(inv.issueDateIso)} · ${formatToman(inv.grandTotalRial)}`,
+      metaFa: `${jalaliDateLabel(inv.issueDateIso)}، ${formatToman(inv.grandTotalRial)}`,
       dueDateIso: inv.dueDateIso,
       severity: held ? 'low' : 'high',
       bucket: !held && diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
@@ -1783,7 +1783,7 @@ export function buildPersonalWorkspaceBundle(params: {
         id: `task_prom_${pr.id}`,
         source: 'payment_promise',
         titleFa: `پیگیری وعده پرداخت «${pr.partyName}»`,
-        metaFa: `${jalaliDateLabel(pr.promisedDateIso)} · ${formatToman(pr.amountRial)}`,
+        metaFa: `${jalaliDateLabel(pr.promisedDateIso)}، ${formatToman(pr.amountRial)}`,
         dueDateIso: pr.promisedDateIso,
         severity: overdue ? 'high' : 'medium',
         bucket: overdue ? 'overdue' : 'today',
@@ -1825,13 +1825,20 @@ export function buildPersonalWorkspaceBundle(params: {
     return { ok: true };
   };
 
-  for (const inv of workspace.invoices.filter((i) => i.status === 'draft' && !wasSentBack(i)).slice(0, 5)) {
-    const held = workspace.heldDrafts?.[inv.id];
-    const auth = held ? { ok: false, reason: held.reasonFa } : canUserApproveAmount(inv.grandTotalRial);
+  // A draft the server would refuse this person to post waits for somebody else. It is no work of theirs, so it
+  // is not queued here with its amount and a lock; their own such drafts are counted as sent.
+  const waitingDrafts = workspace.invoices.filter((i) => i.status === 'draft' && !wasSentBack(i));
+  const sentByMe = waitingDrafts.filter((i) => workspace.heldDrafts?.[i.id] && i.createdBy === currentUserId);
+  const sentForApproval: PersonalWorkspaceBundle['sentForApproval'] =
+    sentByMe.length > 0
+      ? { count: sentByMe.length, place: sentByMe.some((i) => !i.type.startsWith('purchase')) ? 'sales' : 'purchases' }
+      : null;
+  for (const inv of waitingDrafts.filter((i) => !workspace.heldDrafts?.[i.id]).slice(0, 5)) {
+    const auth = canUserApproveAmount(inv.grandTotalRial);
     approvals.push({
       id: `app_inv_${inv.id}`,
       kind: 'draft_invoice',
-      subjectFa: `${inv.number} · ${inv.partyName}`,
+      subjectFa: `${inv.number}، ${inv.partyName}`,
       requesterLabelFa: userNameById.get(inv.createdBy) ?? inv.createdBy,
       reasonFa: 'پیش‌نویس فاکتور منتظر ثبت نهایی در دفتر کل',
       dueDateIso: inv.dueDateIso,
@@ -1853,7 +1860,7 @@ export function buildPersonalWorkspaceBundle(params: {
     approvals.push({
       id: `app_ocr_${ocr.id}`,
       kind: 'ocr_locked',
-      subjectFa: `${ocr.title} · ${ocr.partyName}`,
+      subjectFa: `${ocr.title}، ${ocr.partyName}`,
       requesterLabelFa: `OCR (${ocr.providerName})`,
       reasonFa: isLocked
         ? 'دارای فیلد با اطمینان پایین — قفل‌شده تا بازبینی دستی'
@@ -1974,6 +1981,7 @@ export function buildPersonalWorkspaceBundle(params: {
     myDay,
     tasks,
     approvals,
+    sentForApproval,
     incomingHandoffs,
     aiMissions,
     schedule,

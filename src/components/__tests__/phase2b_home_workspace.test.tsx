@@ -477,6 +477,67 @@ describe('Phase 2B: Intelligent Home & Role-Aware Personal Workspace', () => {
     expect(whBundle.aiMissions.length).toBeGreaterThanOrEqual(1);
   });
 
+  describe('the approvals of a desk are the ones that wait for its person', () => {
+    const REFUSED = 'نقش شما مجوز ثبت قطعی این سند را ندارد؛ پیش‌نویس آن را مالک یا حسابدار تأیید و ثبت می‌کند.';
+    const heldFixture = (createdBy: string): WorkspaceSnapshot => {
+      const ws = createFixture();
+      return { ...ws, invoices: ws.invoices.map((inv) => (inv.id === 'inv_draft_1' ? { ...inv, createdBy } : inv)), heldDrafts: { inv_draft_1: { reasonFa: REFUSED, mayDiscard: false } } };
+    };
+    const deskOf = (ws: WorkspaceSnapshot, userId: string, role: 'sales' | 'warehouse' | 'admin') =>
+      buildPersonalWorkspaceBundle({ workspace: ws, currentUserId: userId, currentUserName: 'کاربر', activeRoleId: role, asOfIso: '2026-12-19' });
+
+    it('leaves out a draft of somebody else that this person cannot post, amount and all', () => {
+      const desk = deskOf(heldFixture('u_sales'), 'u_wh', 'warehouse');
+      expect(desk.approvals.filter((item) => item.kind === 'draft_invoice')).toEqual([]);
+      expect(desk.sentForApproval).toBeNull();
+    });
+
+    it('counts a draft of their own that somebody else must post as sent, not as a queue to approve', () => {
+      const desk = deskOf(heldFixture('u_sales'), 'u_sales', 'sales');
+      expect(desk.approvals.filter((item) => item.kind === 'draft_invoice')).toEqual([]);
+      expect(desk.sentForApproval).toEqual({ count: 1, place: 'sales' });
+    });
+
+    it('still lists it for whoever may post it', () => {
+      const desk = deskOf(createFixture(), 'u_owner', 'admin');
+      const [first] = desk.approvals.filter((item) => item.kind === 'draft_invoice');
+      expect(first.canApprove).toBe(true);
+      expect(first.subjectFa).toBe('INV-101، کلینیک نور');
+      expect(desk.sentForApproval).toBeNull();
+    });
+
+    it('puts no separating dot beside a number in what the desk says', () => {
+      const desk = deskOf(createFixture(), 'u_owner', 'admin');
+      const said = [desk.shiftLabelFa, ...desk.approvals.map((item) => item.subjectFa), ...desk.tasks.flatMap((task) => [task.titleFa, task.metaFa])].join('\n');
+      expect(said).not.toMatch(/[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/);
+    });
+
+    it('says on the desk that the invoices were sent, and does not show a lock on work that was never theirs to approve', () => {
+      const onNavigatePillar = vi.fn();
+      render(
+        <WorkspaceProvider activeUser={{ id: 'u_sales', name: 'فروشنده سارا', role: 'salesperson' }} activeRoleId="sales" canSwitchDemoRole={false} activeOrganization={{ id: 'biz_2b', name: 'آریا' }} warehouses={[]} enabledModules={[]}>
+          <MyDeskView
+            workspace={heldFixture('u_sales')}
+            currentUserId="u_sales"
+            currentUserName="فروشنده سارا"
+            activeRoleId="sales"
+            onTransitionHandoff={vi.fn().mockResolvedValue(undefined)}
+            onOpenApprovals={vi.fn()}
+            onOpenPods={vi.fn()}
+            onOpenOcrReview={vi.fn()}
+            onOpenQuickScan={vi.fn()}
+            onOpenNewSale={vi.fn()}
+            onInspectTrace={vi.fn()}
+            onNavigatePillar={onNavigatePillar}
+          />
+        </WorkspaceProvider>
+      );
+      expect(screen.queryByText(/نقش شما مجوز ثبت قطعی/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /۱ فاکتور فرستاده‌اید که منتظر تأیید است/ }));
+      expect(onNavigatePillar).toHaveBeenCalledWith('workflow', 'sales');
+    });
+  });
+
   it('renders MyDeskView with Preferences, Simple/Pro toggle, and persists choices in localStorage', () => {
     const ws = createFixture();
     const onToggleUiMode = vi.fn();

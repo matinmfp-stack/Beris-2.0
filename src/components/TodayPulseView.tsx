@@ -391,13 +391,15 @@ export function TodayPulseView({
   }, [workspace.business?.id, currentUserId]);
   const waiting = useMemo(() => {
     const auth = workspace.authContext;
+    const held = workspace.heldDrafts;
     return waitingForMe({
       invoices: workspace.invoices,
       userId: currentUserId,
-      mayConfirm: (type) => !!auth && invoiceConfirmPermissions(type).some((permission) => auth.permissions.includes(permission)),
+      // The server has already run the posting check for every draft this person sees (limit, warehouse, second person).
+      mayConfirm: (draft) => !!auth && !held?.[draft.id] && invoiceConfirmPermissions(draft.type).some((permission) => auth.permissions.includes(permission)),
       halfWritten,
     });
-  }, [workspace.invoices, workspace.authContext, currentUserId, halfWritten]);
+  }, [workspace.invoices, workspace.authContext, workspace.heldDrafts, currentUserId, halfWritten]);
   const handleDeskAction = (id: DeskActionId) => {
     if (id === 'stock') onOpenPillar('workflow', 'inventory');
     else handleTriggerQuickAction(id);

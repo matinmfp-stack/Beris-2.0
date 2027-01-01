@@ -69,7 +69,9 @@ describe('what waits for a person', () => {
     expect(first).toMatchObject({ id: 'approve', open: 'approvals', tone: 'act' });
     expect(first.textFa).toBe('۳ فاکتور منتظر تأیید شما، ۱ فاکتور زیر قیمت فهرست');
     // Somebody who approves sales only is not told of purchases.
-    expect(rows({ userId: 'u_acc', mayConfirm: (type) => type === 'sale' })[0].textFa).toBe('۲ فاکتور منتظر تأیید شما، ۱ فاکتور زیر قیمت فهرست');
+    expect(rows({ userId: 'u_acc', mayConfirm: (draft) => draft.type === 'sale' })[0].textFa).toBe('۲ فاکتور منتظر تأیید شما، ۱ فاکتور زیر قیمت فهرست');
+    // The answer is asked for each invoice, so one above this person's limit is left to whoever may post it.
+    expect(rows({ userId: 'u_acc', mayConfirm: (draft) => draft.id !== '2' })[0].textFa).toBe('۲ فاکتور منتظر تأیید شما');
   });
 
   it('for a seller: what came back first, then what they sent and cannot post themselves, never as a queue to approve', () => {
