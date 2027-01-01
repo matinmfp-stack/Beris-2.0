@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { invoiceStages } from '../engine/documentStages.ts';
 import { awaitsApproval } from '../engine/approvals.ts';
 import { computeLiquiditySummary, getCheckReminderStage } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
@@ -144,8 +145,7 @@ export function ApprovalInboxView({
             'Invoice grand total awaiting human approval before ledger posting'
           ),
           documentIds: [inv.number],
-          actorName: inv.createdBy,
-          timestampIso: inv.createdAt,
+          stages: invoiceStages(inv, workspace.users),
           details: [
             `${t('طرف‌حساب', 'Party')}: ${inv.partyName}`,
             `${t('مبلغ قابل پرداخت', 'Grand total')}: ${formatToman(inv.grandTotalRial)}`,
@@ -249,7 +249,7 @@ export function ApprovalInboxView({
             label: item.titleFa,
             formula: `${pod.nameFa} · ${item.stage}`,
             documentIds: [item.id, item.trace.sourceId],
-            actorName: item.createdByUserId,
+            actorName: (workspace.users ?? []).find((u) => u.id === item.createdByUserId)?.name,
             details: [
               `${t('نوع منشأ', 'Source type')}: ${item.trace.sourceType}`,
               `${t('تاریخ ثبت', 'Created')}: ${item.createdAtJalali}`,
@@ -307,6 +307,7 @@ export function ApprovalInboxView({
     workspace.reviewQueue,
     workspace.workPods,
     workspace.checks,
+    workspace.users,
     activeRoleId,
     approvalLimitRial,
     liquidity.totalLiquidRial,

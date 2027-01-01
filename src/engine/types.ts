@@ -345,6 +345,19 @@ export interface SourceTrace {
   actorName?: string;
   timestampIso?: string;
   lineRef?: string;
+  /** Set when the figure belongs to one document: what has happened to it. A computed total has none. */
+  stages?: DocumentStage[];
+}
+
+export interface DocumentStage {
+  id: 'prepared' | 'approved' | 'posted' | 'taken_back';
+  titleFa: string;
+  done: boolean;
+  by?: string;
+  atIso?: string;
+  /** Why it has not happened, or what was not recorded. */
+  note?: string;
+  refFa?: string;
 }
 
 export interface InvoiceInput {
@@ -447,6 +460,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   confirmedAt?: string;
   /** Who posted the document; documents posted before this was recorded do not have it. */
   confirmedBy?: string;
+  /** The number it had as a draft, when posting gave it another one. */
+  draftNumber?: string;
   reversedByEntryId?: string;
   /** Why it was taken back and by whom; documents reversed before this was recorded do not have it. */
   reversal?: { reason: string; byUserId: string; byName: string; atIso: string };

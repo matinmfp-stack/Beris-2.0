@@ -10,6 +10,7 @@ import {
   performThreeWayMatch,
 } from '../engine/accounting.ts';
 import { wasSentBack } from '../engine/approvals.ts';
+import { invoiceStages } from '../engine/documentStages.ts';
 import { computeAnomalyAndCollusionRadar } from '../engine/governance.ts';
 import { findExpiringBatches, isLowStock } from '../engine/inventory.ts';
 import { stockBuckets } from '../lib/stockBuckets.ts';
@@ -1746,7 +1747,7 @@ export function buildPersonalWorkspaceBundle(params: {
       isCompleted: false,
       amountRial: inv.grandTotalRial,
       target: { pillar: 'workflow', subTarget: !sentBack ? 'approvals' : inv.type.startsWith('purchase') ? 'purchases' : 'sales' },
-      trace: inv.trace,
+      trace: { ...inv.trace, stages: invoiceStages(inv, workspace.users) },
     });
   }
 
@@ -1838,7 +1839,7 @@ export function buildPersonalWorkspaceBundle(params: {
       canApprove: auth.ok,
       blockedReasonFa: auth.reason,
       target: { pillar: 'workflow', subTarget: 'approvals' },
-      trace: inv.trace,
+      trace: { ...inv.trace, stages: invoiceStages(inv, workspace.users) },
     });
   }
 

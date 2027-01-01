@@ -156,14 +156,14 @@ export function computeInvoiceTotals(input: InvoiceInput, documentId = 'پیش�
   }
 
   const trace: SourceTrace = {
-    label: 'محاسبه قطعی جمع فاکتور',
+    label: 'محاسبهٔ جمع فاکتور',
     formula: 'جمع ناخالص − تخفیف ردیف‌ها − تخفیف فاکتور + مالیات = جمع کل',
     documentIds: [documentId],
     details: [
       `جمع ناخالص ردیف‌ها (${toPersianDigits(computedLines.length)} ردیف): ${formatToman(grossTotalRial)}`,
       `جمع تخفیف‌ها: ${formatToman(lineDiscountTotalRial + invoiceDiscountRial)}`,
       `مالیات (${toPersianDigits(Math.round(taxRateBps / 100))}٪): ${formatToman(taxTotalRial)}`,
-      `جمع کل قطعی: ${formatToman(grandTotalRial)}`,
+      `جمع کل: ${formatToman(grandTotalRial)}`,
       `پرداخت‌شده: ${formatToman(paidTotalRial)} · مانده نسیه: ${formatToman(remainingCreditRial)}`,
     ],
   };

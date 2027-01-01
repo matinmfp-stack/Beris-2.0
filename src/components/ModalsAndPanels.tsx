@@ -21,6 +21,7 @@ import type {
   Party,
   Product,
   SourceTrace,
+  UserAccount,
 } from '../engine/types.ts';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -28,6 +29,8 @@ import { ChequeBounceForm, type ChequeBounce } from './ChequeBounceForm.tsx';
 import { CHEQUE_STATUS_FA, chequeClearedQuestion } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { wasSentBack } from '../engine/approvals.ts';
+import { invoiceStages } from '../engine/documentStages.ts';
+import { DocumentStages } from './os/DocumentStages.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
@@ -52,6 +55,8 @@ interface DetailPanelProps {
   /** Left out for a person who may not take a posted document back. */
   onReverseInvoice?: (invoiceId: string, reason: string) => Promise<void>;
   products?: Product[];
+  /** Names of who made and approved a document. */
+  users?: Array<Pick<UserAccount, 'id' | 'name'>>;
 }
 
 export function DetailPanel({
@@ -66,6 +71,7 @@ export function DetailPanel({
   onDiscardDraft,
   onReverseInvoice,
   products,
+  users,
 }: DetailPanelProps) {
   const [endorsePartyId, setEndorsePartyId] = useState(parties.find((p) => p.type === 'supplier')?.id ?? parties[0]?.id ?? '');
   const { run: runOnce, isBusy: isRunning } = useAsyncAction();
@@ -342,6 +348,10 @@ export function DetailPanel({
                   </div>
                 </div>
 
+                <div className="p-3.5 rounded-2xl bg-[var(--bg-canvas)]">
+                  <DocumentStages stages={invoiceStages(item.invoice, users)} />
+                </div>
+
                 {wasSentBack(item.invoice) && item.invoice.approval && (
                   <div className="space-y-2.5">
                     <p className="p-3 rounded-xl bg-[var(--status-danger)]/10 text-[var(--status-danger)] text-xs leading-relaxed">
@@ -377,12 +387,6 @@ export function DetailPanel({
                   >
                     تأیید و ثبت قطعی
                   </button>
-                )}
-                {item.invoice.reversal && (
-                  <p className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs leading-relaxed">
-                    {item.invoice.reversal.byName} این فاکتور را در {jalaliDateLabel(todayIsoDate(new Date(item.invoice.reversal.atIso)))} برگرداند: «
-                    {item.invoice.reversal.reason}»
-                  </p>
                 )}
                 {item.invoice.status === 'confirmed' && onReverseInvoice && (
                   <ReverseInvoice

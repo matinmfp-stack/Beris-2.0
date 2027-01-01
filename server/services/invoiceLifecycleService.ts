@@ -1805,6 +1805,7 @@ export function confirmDraftInvoiceTx(
       status: 'confirmed',
       approval: undefined,
       number: confirmedNumber,
+      ...(confirmedNumber !== inv.number ? { draftNumber: inv.number } : {}),
       confirmedAt: nowIso,
       confirmedBy: actor.userId,
       updatedAt: nowIso,

@@ -3108,6 +3108,7 @@ export default function App() {
           }}
           onReverseInvoice={grantedPermissions.has('finance.journal.reverse') ? handleReverseInvoice : undefined}
           products={workspace.products}
+          users={workspace.users}
         />
 
           {/* Sync Conflict Resolution Modal */}

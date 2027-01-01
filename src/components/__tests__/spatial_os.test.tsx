@@ -415,7 +415,7 @@ describe('Spatial Future OS UX Components', () => {
     expect(onSavePolicy.mock.calls[0][1]).toMatchObject({ approvalLimitRial: 50_000_000 });
   });
 
-  it('SourceTraceTimelineSheet renders all 4 vertical auditable chain stages', () => {
+  it('SourceTraceTimelineSheet shows a computed total with its formula and papers, and claims no approval for it', () => {
     const trace: SourceTrace = {
       label: 'نقدینگی امروز',
       formula: 'مجموع مانده حساب‌های صندوق و بانک',
@@ -427,10 +427,10 @@ describe('Spatial Future OS UX Components', () => {
 
     render(<SourceTraceTimelineSheet trace={trace} onClose={vi.fn()} />);
 
-    expect(screen.getByText('ثبت یا استخراج منشأ')).toBeTruthy();
-    expect(screen.getByText('بازبینی و کنترل انسانی')).toBeTruthy();
-    expect(screen.getByText('تأیید مدیر و کنترل سیاست دسترسی')).toBeTruthy();
-    expect(screen.getByText('ثبت قطعی در دفتر کل و ردپای حسابرسی')).toBeTruthy();
+    expect(screen.getByText('مجموع مانده حساب‌های صندوق و بانک')).toBeTruthy();
+    expect(screen.getByText('بانک ملت: ۱۰,۰۰۰,۰۰۰ تومان')).toBeTruthy();
+    expect(screen.getByText(/JRN-101/)).toBeTruthy();
+    expect(screen.queryByText(/تأیید مدیر|ثبت قطعی/)).toBeNull();
   });
 
   it('detectCommandIntent cleanly separates idle, search, transaction, and policy intents', () => {

@@ -18,6 +18,7 @@ import {
   invoiceOpenBalanceRial,
 } from '../engine/accounting.ts';
 import { invoiceStatusLabelFa, wasSentBack } from '../engine/approvals.ts';
+import { invoiceStages } from '../engine/documentStages.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, rialToToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
@@ -324,7 +325,7 @@ export function InvoicesListView({
                     <div className="text-base font-bold">{formatToman(inv.grandTotalRial)}</div>
                     <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1 justify-end">
                       <span>مانده: {formatToman(invoiceOpenBalanceRial(inv))}</span>
-                      <SourceTraceButton trace={inv.trace} onInspect={onInspectTrace} />
+                      <SourceTraceButton trace={{ ...inv.trace, stages: invoiceStages(inv, workspace.users) }} onInspect={onInspectTrace} />
                     </div>
                   </div>
                   {wasSentBack(inv) && onSendAgain && (

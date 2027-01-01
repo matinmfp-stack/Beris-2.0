@@ -66,7 +66,9 @@ describe('SAL-02: taking a posted invoice back', () => {
 
   it('tells who took it back and why', () => {
     panel(invoice({ status: 'reversed', reversal: { reason: 'قیمت اشتباه بود', byUserId: 'u', byName: 'مالک', atIso: '2026-12-20T08:00:00Z' } }));
-    expect(screen.getByText(/مالک این فاکتور را/).textContent).toContain('قیمت اشتباه بود');
+    const step = screen.getByText('برگرداندن').closest('li')!;
+    expect(step.textContent).toContain('مالک');
+    expect(step.textContent).toContain('قیمت اشتباه بود');
   });
 
   it('counts the money and the goods the right way round', () => {
