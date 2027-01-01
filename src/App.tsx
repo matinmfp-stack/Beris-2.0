@@ -3,6 +3,7 @@ import { downloadBackup, downloadFile, restoredNotice } from './lib/backup.ts';
 import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
+import { NoWarehouseNotice } from './components/NoWarehouseNotice.tsx';
 import { useSimpleSection } from './components/simple/useSimpleSection.ts';
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react';
 import {
@@ -2309,6 +2310,7 @@ export default function App() {
             }}
           />
 
+          <NoWarehouseNotice workspace={workspace} />
           <SimpleExperience tab={simpleTab} hubOpen={simpleHubOpen} onRun={handleSimpleRun}>
           <Suspense fallback={<ViewFallbackSkeleton />}>
             <AnimatePresence mode="wait">

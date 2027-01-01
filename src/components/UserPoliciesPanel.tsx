@@ -3,6 +3,7 @@ import { Clock, ShieldCheck } from 'lucide-react';
 import { formatToman, rialToToman, tomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type { RoleId, UserPolicy } from '../engine/osContracts.ts';
+import { WAREHOUSE_ROLES } from '../engine/policies.ts';
 import { AddUserForm, type NewUserInput, ResetPasswordForm } from './UserAccountForms.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 
@@ -304,6 +305,7 @@ export function UserPoliciesPanel({
                   <button
                     key={w.id}
                     type="button"
+                    aria-pressed={checked}
                     onClick={() =>
                       setAllowedWhIds((prev) =>
                         prev.includes(w.id) ? prev.filter((id) => id !== w.id) : [...prev, w.id]
@@ -320,6 +322,11 @@ export function UserPoliciesPanel({
                 );
               })}
             </div>
+            {WAREHOUSE_ROLES.has(role) && allowedWhIds.length === 0 && (
+              <p role="status" className="mt-1.5 text-[var(--status-warning)] leading-relaxed">
+                بدون انبار، این همکار نه موجودی می‌بیند و نه می‌تواند سندی ثبت کند.
+              </p>
+            )}
           </div>
         )}
 

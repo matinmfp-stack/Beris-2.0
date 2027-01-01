@@ -348,6 +348,9 @@ export function isWithinShiftWindow(shift: ShiftWindow, nowDate: Date = new Date
   }
 }
 
+/** Roles whose work is limited to the warehouses assigned to them: with none, they see and post nothing. */
+export const WAREHOUSE_ROLES: ReadonlySet<RoleId> = new Set<RoleId>(['warehouse', 'buyer', 'sales', 'medical_plugin']);
+
 export function evaluateActionPolicy(params: {
   policy: UserPolicy;
   amountRial?: number;
