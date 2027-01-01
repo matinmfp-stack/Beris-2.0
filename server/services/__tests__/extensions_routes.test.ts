@@ -257,6 +257,26 @@ describe('manual journal and memories are atomic', () => {
     expect(db.prepare('SELECT reference_type FROM journal_entries WHERE id = ?').get(entry.id)).toEqual({ reference_type: 'manual' });
   });
 
+  it('FIN-03: refuses an amount it would have to change, and a date that is not one', () => {
+    const db = makeDb();
+    const entry = (debitRial: unknown, creditRial: unknown, dateIso = '2026-12-22') => () =>
+      createManualJournalTx(db, actor, {
+        dateIso,
+        description: 'سند آزمایشی',
+        // Balanced whenever an unreadable amount is read as zero.
+        lines: [
+          { accountCode: '1010', debitRial, creditRial: 500 },
+          { accountCode: '1020', debitRial: 500, creditRial },
+        ],
+      });
+    for (const bad of ['abc', '12,5', '125', null, Number.NaN, true]) expect(entry(bad, 0), String(bad)).toThrow();
+    expect(entry(0, 0, '1405/10/01')).toThrow();
+    expect(entry(0, 0, '2026-02-31')).toThrow();
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(0);
+    entry(0, 0)();
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(1);
+  });
+
   it('rolls back the journal row when the audit log insert fails', () => {
     const db = makeDb();
     db.exec('DROP TABLE audit_logs');

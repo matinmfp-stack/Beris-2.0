@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Building2, Calculator, CheckCircle2, Download, Plus, Users } from 'lucide-react';
 import { JALALI_MONTH_NAMES, toJalali, todayIsoDate } from '../engine/jalali.ts';
-import { applyBasisPoints, formatToman, parseTomanToRial, tomanToRial } from '../engine/money.ts';
+import { applyBasisPoints, formatToman, parseTomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
@@ -97,8 +97,8 @@ export function HrAndAssetsView({
   const [empSalaryToman, setEmpSalaryToman] = useState('');
   const [empAdvancesToman, setEmpAdvancesToman] = useState('');
   const [payslipEmpId, setPayslipEmpId] = useState(workspace.employees[0]?.id ?? '');
-  const [overtimeToman, setOvertimeToman] = useState('0');
-  const [bonusToman, setBonusToman] = useState('0');
+  const [overtimeToman, setOvertimeToman] = useState('');
+  const [bonusToman, setBonusToman] = useState('');
   const [applyInsurance, setApplyInsurance] = useState(true);
   const [payslipPreview, setPayslipPreview] = useState<PayslipPreviewResult | null>(null);
   const [thisMonth] = useState(() => toJalali(todayIsoDate()));
@@ -106,9 +106,9 @@ export function HrAndAssetsView({
   const [payrollMonth, setPayrollMonth] = useState(thisMonth.jm);
   const payrollPeriod = `${payrollYear}/${String(payrollMonth).padStart(2, '0')}`;
   const [payrollBusy, setPayrollBusy] = useState(false);
-  const [runOvertimeToman, setRunOvertimeToman] = useState('0');
-  const [runCommissionToman, setRunCommissionToman] = useState('0');
-  const [runLoanDeductionToman, setRunLoanDeductionToman] = useState('0');
+  const [runOvertimeToman, setRunOvertimeToman] = useState('');
+  const [runCommissionToman, setRunCommissionToman] = useState('');
+  const [runLoanDeductionToman, setRunLoanDeductionToman] = useState('');
 
   const exportPayrollCsv = (run: PayrollRun) => {
     const csvEscape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
@@ -208,6 +208,13 @@ export function HrAndAssetsView({
   const sayFailure = (err: unknown, failMessage: string) =>
     onToast(err instanceof Error && err.message ? `${failMessage}: ${err.message}` : failMessage);
 
+  /** An empty field is zero; what cannot be read exactly is said and stops the action. */
+  const typedAmount = (text: string, what: string): number | null => {
+    const rial = optionalRial(text);
+    if (rial === null) onToast(`${t('خطا:', 'Error:')} ${amountProblem(what)}`);
+    return rial;
+  };
+
   const handleAddEmployee = () => {
     const baseSalaryRial = parseTomanToRial(empSalaryToman);
     const advancesRial = optionalRial(empAdvancesToman);
@@ -243,13 +250,16 @@ export function HrAndAssetsView({
   const handlePreviewPayslip = async () => {
     const targetId = payslipEmpId || workspace.employees[0]?.id;
     if (!targetId) return;
+    const overtimeRial = typedAmount(overtimeToman, t('اضافه‌کار', 'Overtime'));
+    const bonusRial = typedAmount(bonusToman, t('پاداش / پورسانت', 'Bonus'));
+    if (overtimeRial === null || bonusRial === null) return;
     const data = await submitForm<{ preview: PayslipPreviewResult }>(
       'preview',
       '/api/hr/payslip-preview',
       {
         employeeId: targetId,
-        overtimeRial: tomanToRial(Math.max(0, parseInt(overtimeToman, 10) || 0)),
-        bonusRial: tomanToRial(Math.max(0, parseInt(bonusToman, 10) || 0)),
+        overtimeRial,
+        bonusRial,
         applyInsurance7Pct: applyInsurance,
       },
       'خطا در محاسبه فیش',
@@ -340,16 +350,20 @@ export function HrAndAssetsView({
                 ))}
               </select>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={overtimeToman}
                 onChange={(e) => setOvertimeToman(e.target.value)}
+                aria-label="اضافه‌کار (تومان)"
                 placeholder="اضافه‌کار (تومان)"
                 className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
               />
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={bonusToman}
                 onChange={(e) => setBonusToman(e.target.value)}
+                aria-label="پاداش / پورسانت (تومان)"
                 placeholder="پاداش / پورسانت (تومان)"
                 className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
               />
@@ -520,11 +534,12 @@ export function HrAndAssetsView({
                     type="button"
                     disabled={payrollBusy || workspace.employees.length === 0}
                     onClick={async () => {
+                      const otRial = typedAmount(runOvertimeToman, t('اضافه‌کار', 'Overtime'));
+                      const commRial = typedAmount(runCommissionToman, t('پورسانت دستی', 'Commission'));
+                      const loanRial = typedAmount(runLoanDeductionToman, t('کسر وام ماهانه', 'Loan deduction'));
+                      if (otRial === null || commRial === null || loanRial === null) return;
                       setPayrollBusy(true);
                       try {
-                        const otRial = tomanToRial(Math.max(0, parseInt(runOvertimeToman, 10) || 0));
-                        const commRial = tomanToRial(Math.max(0, parseInt(runCommissionToman, 10) || 0));
-                        const loanRial = tomanToRial(Math.max(0, parseInt(runLoanDeductionToman, 10) || 0));
                         const adjustments: PayrollAdjustmentsMap = {};
                         for (const emp of workspace.employees) {
                           // Only a real employee-to-user link may drive the automatic commission.
@@ -564,8 +579,9 @@ export function HrAndAssetsView({
                 <label className="space-y-1">
                   <span className="text-[var(--text-secondary)]">اضافه‌کار پیش‌فرض هر نفر (تومان)</span>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="۰"
                     value={runOvertimeToman}
                     onChange={(e) => setRunOvertimeToman(e.target.value)}
                     className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
@@ -577,8 +593,9 @@ export function HrAndAssetsView({
                     همکاری که به کاربر فروشنده متصل نیست پورسانت خودکار ندارد؛ پورسانت را دستی وارد کنید.
                   </span>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="۰"
                     value={runCommissionToman}
                     onChange={(e) => setRunCommissionToman(e.target.value)}
                     className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
@@ -587,8 +604,9 @@ export function HrAndAssetsView({
                 <label className="space-y-1">
                   <span className="text-[var(--text-secondary)]">کسر وام ماهانه (تومان)</span>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="۰"
                     value={runLoanDeductionToman}
                     onChange={(e) => setRunLoanDeductionToman(e.target.value)}
                     className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"

@@ -14,7 +14,7 @@ import {
   isLowStock,
   traceBatchRecallImpact,
 } from '../../src/engine/inventory.ts';
-import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
+import { addDaysIso, isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import type {
@@ -470,18 +470,24 @@ export function createManualJournalTx(
   actor: Actor,
   input: { dateIso: string; description: string; lines: Array<Record<string, unknown>>; lockedUntilIso?: string | null }
 ): JournalEntry {
+  if (!isIsoDate(input.dateIso)) throw new Error('تاریخ سند خوانا نیست.');
   assertPeriodNotLocked(input.dateIso, input.lockedUntilIso ?? null);
   const partyExists = database.prepare('SELECT 1 FROM parties WHERE id = ? AND business_id = ?');
+  // A side that was left out is zero; one that was sent is taken exactly as it is or refused.
+  const amount = (value: unknown): number => {
+    if (value === undefined) return 0;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error('مبالغ بدهکار و بستانکار باید عدد صحیح نامنفی (ریال) باشند.');
+    }
+    return value;
+  };
   const cleanLines: JournalLine[] = input.lines.map((l) => {
     const code = String(l.accountCode) as AccountCode;
     if (!ACCOUNT_NAMES[code]) {
       throw new Error(`کد حساب نامعتبر است: ${code}`);
     }
-    const debitRial = Number(l.debitRial) || 0;
-    const creditRial = Number(l.creditRial) || 0;
-    if (!Number.isSafeInteger(debitRial) || !Number.isSafeInteger(creditRial) || debitRial < 0 || creditRial < 0) {
-      throw new Error('مبالغ بدهکار و بستانکار باید عدد صحیح نامنفی (ریال) باشند.');
-    }
+    const debitRial = amount(l.debitRial);
+    const creditRial = amount(l.creditRial);
     if ((debitRial > 0 && creditRial > 0) || (debitRial === 0 && creditRial === 0)) {
       throw new Error('هر ردیف سند باید فقط بدهکار یا فقط بستانکار غیرصفر باشد.');
     }

@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, CheckCircle2, Copy, FileSpreadsheet, Link2, Lock, Plus, Share2, ShieldCheck, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { ACCOUNT_NAMES, computeTrialBalance } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, tomanToRial } from '../engine/money.ts';
+import { formatToman, parseTomanToRial } from '../engine/money.ts';
 import { humanizeAuditText } from '../engine/auditText.ts';
 import { toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
 import type { AccountCode } from '../engine/types.ts';
 import { fetchApiJson, mutateApiJson } from '../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
+import { amountProblem } from './LabeledForm.tsx';
 import { LedgerGapNotice } from './LedgerGapNotice.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
@@ -171,14 +172,17 @@ export function AccountantView({
   const manualTotals = useMemo(() => {
     let debitRial = 0;
     let creditRial = 0;
+    let complete = true;
     for (const l of manLines) {
-      const tom = parseInt(toAsciiDigits(l.amountToman).replace(/[^\d]/g, ''), 10) || 0;
-      const rial = tomanToRial(tom);
-      if (l.side === 'debit') debitRial += rial;
+      const rial = parseTomanToRial(l.amountToman);
+      if (!rial) complete = false;
+      else if (l.side === 'debit') debitRial += rial;
       else creditRial += rial;
     }
-    return { debitRial, creditRial, balanced: debitRial > 0 && debitRial === creditRial };
+    return { debitRial, creditRial, balanced: complete && debitRial > 0 && debitRial === creditRial };
   }, [manLines]);
+
+  const unreadable = (line: DraftManualLine) => line.amountToman.trim() !== '' && parseTomanToRial(line.amountToman) === null;
 
   const bankReconciliation = useMemo(() => {
     const ledgerBankRows = workspace.journalEntries.flatMap((entry) =>
@@ -237,14 +241,13 @@ export function AccountantView({
       return;
     }
     if (!manualTotals.balanced) {
-      setManErr('جمع بدهکار و بستانکار باید دقیقاً برابر و غیرصفر باشد.');
+      setManErr('مبلغ همهٔ ردیف‌ها را وارد کنید؛ جمع بدهکار و بستانکار باید دقیقاً برابر باشد.');
       return;
     }
     setManBusy(true);
     try {
       const lines = manLines.map((l) => {
-        const tom = parseInt(toAsciiDigits(l.amountToman).replace(/[^\d]/g, ''), 10) || 0;
-        const rial = tomanToRial(tom);
+        const rial = parseTomanToRial(l.amountToman) ?? 0;
         return {
           accountCode: l.accountCode,
           debitRial: l.side === 'debit' ? rial : 0,
@@ -308,12 +311,14 @@ export function AccountantView({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             <input
               type="date"
+              aria-label="تاریخ سند"
               value={manDateIso}
               onChange={(e) => setManDateIso(e.target.value)}
               className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
             <input
               type="text"
+              aria-label="شرح سند"
               value={manDesc}
               onChange={(e) => setManDesc(e.target.value)}
               placeholder="شرح سند حسابداری (مثلاً تعدیل افتتاحیه یا انتقال بین صندوق و بانک)"
@@ -325,6 +330,7 @@ export function AccountantView({
             {manLines.map((line, idx) => (
               <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs items-center">
                 <select
+                  aria-label={`حساب ردیف ${toPersianDigits(idx + 1)}`}
                   value={line.accountCode}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -340,6 +346,7 @@ export function AccountantView({
                   ))}
                 </select>
                 <select
+                  aria-label={`بدهکار یا بستانکار، ردیف ${toPersianDigits(idx + 1)}`}
                   value={line.side}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -355,6 +362,9 @@ export function AccountantView({
                 </select>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  aria-label={`مبلغ ردیف ${toPersianDigits(idx + 1)} (تومان)`}
+                  aria-invalid={unreadable(line)}
                   value={line.amountToman}
                   onChange={(e) =>
                     setManLines((prev) =>
@@ -373,6 +383,11 @@ export function AccountantView({
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
+                {unreadable(line) && (
+                  <p role="alert" className="sm:col-span-12 text-[var(--status-danger)]">
+                    {amountProblem(`مبلغ ردیف ${toPersianDigits(idx + 1)}`)}
+                  </p>
+                )}
               </div>
             ))}
           </div>
