@@ -84,6 +84,9 @@ describe('the opening stock of a price list', () => {
     expect(openings(db, unknown.id)).toEqual([]);
     expect(result.reviewRows?.find((row) => row.name === 'بی بها')?.reason.join(' ')).toContain('بهای خرید ندارد');
     expect(result.reviewRows?.some((row) => row.name === 'با بها' || row.name === 'بی موجودی')).toBe(false);
+    // The history says in words what the list did to the stock.
+    expect(db.prepare("SELECT summary FROM audit_logs WHERE business_id = ? AND action = 'ثبت قطعی بسته ورود داده'").get(BIZ))
+      .toEqual({ summary: 'ثبت 3 کالا از فهرست؛ موجودی اولیهٔ 1 کالا به ارزش 7500000 ریال؛ 1 مورد ناتمام' });
   });
 
   it('is said again when the list is opened later from the history, before it is saved', () => {

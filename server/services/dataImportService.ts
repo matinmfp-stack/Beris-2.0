@@ -59,6 +59,9 @@ type NormalizedImportRow = NormalizedPartyRow | NormalizedProductRow | Normalize
 
 const MAX_IMPORT_ROWS = 5_000;
 
+/** The kind of a list as the history says it to a person. */
+const KIND_FA: Record<OnboardingImportKind, string> = { products: 'کالا', parties: 'طرف‌حساب', bank_statements: 'ردیف صورت‌حساب بانک' };
+
 function genId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -77,7 +80,7 @@ function parseNonNegativeInteger(value: unknown, fieldFa: string): { value: numb
   }
   const normalized = toAsciiDigits(String(value)).replace(/[\s,٬]/g, '');
   if (!/^\d+$/.test(normalized)) {
-    return { value: 0, error: `فیلد «${fieldFa}» باید عدد صحیح غیرمنفی باشد.` };
+    return { value: 0, error: `«${fieldFa}» خوانده نشد: باید عددی بدون منفی و بدون اعشار باشد.` };
   }
   const number = Number(normalized);
   if (!Number.isSafeInteger(number) || number < 0) {
@@ -216,13 +219,15 @@ function normalizeImportRow(
   const hasStock = stockQty.value > 0 && !isService;
   const held = !hasStock || !opening.post ? undefined : opening.byLot ? 'by_lot' as const : cost.value > 0 ? undefined : 'no_cost' as const;
   const postOpeningStock = hasStock && opening.post && !held;
-  if (!costProvided && !isService) warnings.push('بهای تمام‌شده در منبع موجود نبود و صفر ثبت می‌شود؛ پیش از فروش باید بررسی شود.');
+  if (held === 'no_cost') {
+    warnings.push('بهای خرید ندارد: صفر ثبت می‌شود و موجودی اولیه‌اش وارد نمی‌شود.');
+  } else if (!costProvided && !isService) {
+    warnings.push('بهای خرید در فهرست نبود و صفر ثبت می‌شود؛ پیش از فروش آن را بنویسید.');
+  }
   if (held === 'by_lot') {
     warnings.push('این کسب‌وکار کالا را با شماره لات نگه می‌دارد؛ موجودی اولیه باید با لات و تاریخ انقضا از صفحهٔ کالا ثبت شود.');
-  } else if (held === 'no_cost') {
-    warnings.push('بهای خرید ندارد؛ موجودی اولیهٔ این ردیف ثبت نمی‌شود.');
   } else if (hasStock && !opening.post) {
-    warnings.push('موجودی اولیه ثبت نشد؛ باید از فرآیند افتتاحیه انبار با انبار و بهای معتبر عبور کند.');
+    warnings.push('موجودی اولیه ثبت نمی‌شود؛ بعداً از صفحهٔ همان کالا واردش کنید.');
   }
 
   const normalized: NormalizedProductRow = {
@@ -472,7 +477,7 @@ export function stageOnboardingImportTx(
       action: 'تهیه پیش‌نمایش ورود داده',
       targetType: 'data_import_batch',
       targetId: batchId,
-      summary: `پیش‌نمایش ${params.kind}: ${readyRows} آماده، ${duplicateRows} تکراری، ${invalidRows} نامعتبر`,
+      summary: `بررسی فهرست ${KIND_FA[params.kind]}: ${readyRows} آماده، ${duplicateRows} تکراری، ${invalidRows} نامعتبر`,
       afterJson: { sourceName, sourceFormat, sourceHash, totalRows: params.rows.length },
     });
 
@@ -830,9 +835,9 @@ export function commitOnboardingImportTx(
           reviewRequiredCount++;
           const reasons: string[] = [];
           if (product.openingStockHeld === 'by_lot') reasons.push('موجودی اولیه ثبت نشد چون این کالا باید با شماره لات و تاریخ انقضا وارد شود.');
-          else if (product.openingStockHeld === 'no_cost') reasons.push('موجودی اولیه ثبت نشد چون بهای خرید ندارد.');
-          else if (stockLeftOut) reasons.push('ثبت موجودی اولیه از مسیر افتتاحیه انبار انجام نشده است.');
-          if (product.costPriceRial === null) reasons.push('بهای تمام‌شده ارائه نشده و صفر ذخیره شده است.');
+          else if (product.openingStockHeld === 'no_cost') reasons.push('بهای خرید ندارد؛ موجودی اولیه‌اش ثبت نشد.');
+          else if (stockLeftOut) reasons.push('موجودی اولیه ثبت نشده است؛ از صفحهٔ همین کالا واردش کنید.');
+          if (product.costPriceRial === null && product.openingStockHeld !== 'no_cost') reasons.push('بهای خرید ندارد و صفر ثبت شده است.');
           reviewRows.push({ rowIndex: row.row_index, name: product.name, openingStockQty: product.openingStockQty, reason: reasons });
         }
       } else {
@@ -867,7 +872,11 @@ export function commitOnboardingImportTx(
       action: 'ثبت قطعی بسته ورود داده',
       targetType: 'data_import_batch',
       targetId: batchId,
-      summary: `ثبت ${importedCount} ردیف از ${batch.entity_kind}; ${reviewRequiredCount} مورد نیازمند بررسی تکمیلی`,
+      summary: [
+        `ثبت ${importedCount} ${KIND_FA[batch.entity_kind]} از فهرست`,
+        openingStock.products ? `موجودی اولیهٔ ${openingStock.products} کالا به ارزش ${openingStock.valueRial} ریال` : '',
+        reviewRequiredCount ? `${reviewRequiredCount} مورد ناتمام` : '',
+      ].filter(Boolean).join('؛ '),
       afterJson: { importedCount, reviewRequiredCount, ...(openingStock.products ? { openingStock } : {}) },
     });
 
