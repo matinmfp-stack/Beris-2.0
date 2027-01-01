@@ -772,11 +772,12 @@ export function WorkCenterView({
           decision: 'approve' | 'reject' | 'request_changes';
           reason?: string;
           acceptDifference?: boolean;
+          confirmFree?: boolean;
         }) =>
           runMutation(
             () =>
               authedMutate(
-                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}:${payload.reason ?? ''}`,
+                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}${payload.confirmFree ?? ''}:${payload.reason ?? ''}`,
                 '/api/work-center/approvals/decision',
                 payload
               ),

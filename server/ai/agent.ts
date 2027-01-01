@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type AiMode, type AiRuntimeStatus, rulesStatus } from './config.ts';
-import { containsPromptInjection } from './provider.ts';
+import { containsPromptInjection, missingPriceQuestion } from './provider.ts';
 import { describeAiFailure, type LocalAi, modelStatus, noteAiFailure } from './sources.ts';
 import type { AgentToolDef, AgentToolResult } from './transport.ts';
 import {
@@ -734,13 +734,10 @@ function executeDeterministicTool(
           return { error: `کالای «${String(item.productName ?? '')}» در فهرست کالاها یافت نشد.` };
         }
         const qty = Number.isSafeInteger(Number(item.qty)) && Number(item.qty) > 0 ? Number(item.qty) : 1;
-        resolvedLines.push({
-          productId: prod.id,
-          description: prod.name,
-          qty,
-          unit: prod.unit,
-          unitPriceRial: invoiceType === 'purchase' ? prod.costPriceRial : prod.unitPriceRial,
-        });
+        const unitPriceRial = invoiceType === 'purchase' ? prod.costPriceRial : prod.unitPriceRial;
+        // A price is never guessed, and a draft at zero would lose the price without anybody noticing.
+        if (!(unitPriceRial > 0)) return { error: missingPriceQuestion(prod.name, invoiceType === 'purchase') };
+        resolvedLines.push({ productId: prod.id, description: prod.name, qty, unit: prod.unit, unitPriceRial });
       }
 
       const dueDays = Number.isSafeInteger(Number(args.dueDays)) && Number(args.dueDays) >= 0 ? Number(args.dueDays) : 30;
@@ -1492,6 +1489,23 @@ function answerByRules(
     suggestedActions: [{ label: lang === 'en' ? 'Go to Home' : 'نمای کلی امروز', targetSection: 'home' }],
   });
 
+  // A draft that could not be made is explained; the question never falls through to some other answer.
+  const noDraft = (result: unknown, isPurchase: boolean): BusinessAgentResponse => {
+    const error = (result as { error?: unknown } | null)?.error;
+    if (typeof error !== 'string') return noAccess();
+    return {
+      providerName: 'دستیار قطعی بومی (آفلاین)',
+      reply: error,
+      toolsUsed,
+      suggestedActions: [
+        { label: lang === 'en' ? 'Products' : 'فهرست کالا', targetSection: 'business', targetSubTab: 'inventory' },
+        isPurchase
+          ? { label: lang === 'en' ? 'Purchases' : 'خرید', targetSection: 'business', targetSubTab: 'purchases' }
+          : { label: lang === 'en' ? 'Sales' : 'فروش', targetSection: 'business', targetSubTab: 'sales' },
+      ],
+    };
+  };
+
   // Memory intent
   if (/(به خاطر بسپار|یادت (?:باشه|بمونه)|یادت نره|یادداشت کن|این را ذخیره کن|این رو ذخیره کن|remember)/i.test(question)) {
     toolsUsed.push(options.skipMemorySave && state.memorySaved ? 'save_business_memory' : 'save_user_memory');
@@ -1823,7 +1837,7 @@ function answerByRules(
     );
     if (lastInv && lastInv.lines.length > 0) {
       toolsUsed.push('prepare_document_draft');
-      executeDeterministicTool(
+      const made = executeDeterministicTool(
         'prepare_document_draft',
         {
           docKind: 'invoice',
@@ -1849,6 +1863,7 @@ function answerByRules(
           ],
         };
       }
+      return noDraft(made, false);
     }
   }
 
@@ -1873,7 +1888,7 @@ function answerByRules(
       const relDate = resolveRelativePersianDate(clean, todayIsoDate());
       const dueDays = relDate ? relDate.daysDelta : 30;
       toolsUsed.push('prepare_document_draft');
-      executeDeterministicTool(
+      const made = executeDeterministicTool(
         'prepare_document_draft',
         {
           docKind: isQuote ? 'proforma' : 'invoice',
@@ -1892,7 +1907,7 @@ function answerByRules(
           reply:
             lang === 'en'
               ? `Prepared a ${state.preparedDraft.docKind} draft for ${state.preparedDraft.partyName} totaling ${Math.round(state.preparedDraft.grandTotalRial / 10).toLocaleString()} Toman. Please review and confirm.`
-              : `پیش‌نویس برای «${state.preparedDraft.partyName}» با جمع کل قطعی ${formatToman(state.preparedDraft.grandTotalRial)} آماده شد. تا پیش از تأیید شما ثبت نهایی نمی‌شود.`,
+              : `پیش‌نویس برای «${state.preparedDraft.partyName}» با جمع کل ${formatToman(state.preparedDraft.grandTotalRial)} آماده شد. تا تأیید شما چیزی ثبت نمی‌شود.`,
           toolsUsed,
           preparedDraft: state.preparedDraft,
           suggestedActions: [
@@ -1900,6 +1915,7 @@ function answerByRules(
           ],
         };
       }
+      return noDraft(made, isPurchase);
     }
   }
 

@@ -170,6 +170,8 @@ export interface WorkApprovalItem {
   policyCompatible: boolean;
   policyNoteFa: string;
   hasDiscrepancy: boolean;
+  /** Goods on the invoice that have no price: posting them needs a reason why they are free. */
+  zeroPriceLines?: string[];
   /** A supplier's bill that differs from its order or receipt, with the rows as they stand on the bill. */
   purchaseDifference?: {
     notes: string[];

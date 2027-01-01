@@ -49,8 +49,8 @@ export function PurchaseDifference({
       <p className="leading-relaxed text-[var(--text-secondary)]">
         {difference.acceptable
           ? t(
-              'اگر عدد اشتباه خوانده شده است، آن را اصلاح کنید. اگر فاکتور درست است، اختلاف را با نوشتن دلیل بپذیرید؛ بدهی به مبلغ فاکتور ثبت می‌شود و بهای کالا در انبار همان بهای رسید می‌ماند.',
-              'If a number was misread, correct it. If the bill is right, accept the difference with a reason: the debt is posted at the amount of the bill and the goods keep the cost on the receipt.'
+              'اگر عدد اشتباه خوانده شده است، آن را اصلاح کنید. اگر فاکتور درست است، اختلاف را با نوشتن دلیل بپذیرید؛ بدهی به مبلغ فاکتور ثبت می‌شود.',
+              'If a number was misread, correct it. If the bill is right, accept the difference with a reason: the debt is posted at the amount of the bill.'
             )
           : t(
               'فاکتورِ کالایی که نرسیده پذیرفته نمی‌شود. تعداد را اصلاح کنید یا فاکتور را رد کنید.',

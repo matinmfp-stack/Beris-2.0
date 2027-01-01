@@ -186,7 +186,7 @@ export function registerWorkCenterRoutes(app: Express): void {
   app.post('/api/work-center/approvals/decision', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { domainKind, entityId, decision, reason, acceptDifference } = req.body ?? {};
+    const { domainKind, entityId, decision, reason, acceptDifference, confirmFree } = req.body ?? {};
     if (!domainKind || !entityId || !['approve', 'reject', 'request_changes'].includes(String(decision))) {
       res.status(400).json({ error: 'اطلاعات تصمیم تأیید ناقص یا نامعتبر است.' });
       return;
@@ -208,6 +208,7 @@ export function registerWorkCenterRoutes(app: Express): void {
               decision: String(decision) as 'approve' | 'reject' | 'request_changes',
               reason: typeof reason === 'string' ? reason : undefined,
               acceptDifference: acceptDifference === true,
+              confirmFree: confirmFree === true,
             }
           ),
         }),

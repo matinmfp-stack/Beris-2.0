@@ -56,6 +56,17 @@ describe('WRK-03: decision buttons follow what the document allows', () => {
     expect(onDecideApproval).not.toHaveBeenCalled();
   });
 
+  it('WRK-58: goods without a price are named, and posting them needs the reason they are free', async () => {
+    const onDecideApproval = vi.fn();
+    panel(approval({ zeroPriceLines: ['برنج'] }), { onDecideApproval });
+    expect(screen.getByText(/«برنج»/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'رایگان است؛ ثبت شود' }));
+    expect(onDecideApproval).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/دلیل رایگان بودن/), { target: { value: 'نمونه برای مشتری' } });
+    fireEvent.click(screen.getByRole('button', { name: 'رایگان است؛ ثبت شود' }));
+    await waitFor(() => expect(onDecideApproval).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approve', confirmFree: true, reason: 'نمونه برای مشتری' })));
+  });
+
   it('hides both, with the reason box, from someone who may not decide', () => {
     panel(approval({ canApprove: false, canReject: false, canRequestChanges: false }));
     expect(screen.queryByRole('button', { name: 'رد با دلیل' })).toBeNull();

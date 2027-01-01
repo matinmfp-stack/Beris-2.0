@@ -214,7 +214,7 @@ function cataloguePriceRial(product: AiCommandContext['products'][number], isPur
   return Number.isSafeInteger(price) && price > 0 ? price : undefined;
 }
 
-function missingPriceQuestion(productName: string, isPurchase: boolean): string {
+export function missingPriceQuestion(productName: string, isPurchase: boolean): string {
   return `برای «${productName}» ${isPurchase ? 'قیمت خرید' : 'قیمت فروش'} در فهرست کالا ثبت نشده است. اول قیمت را ثبت کنید یا فاکتور را از فرم ${isPurchase ? 'خرید' : 'فروش'} بسازید.`;
 }
 

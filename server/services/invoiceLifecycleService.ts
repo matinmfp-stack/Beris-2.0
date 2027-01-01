@@ -13,6 +13,7 @@ import {
   serviceSaleRial,
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
+import { freeOfChargeLines } from '../../src/engine/approvals.ts';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
@@ -1643,6 +1644,8 @@ export function confirmDraftInvoiceTx(
     separateFromReturns?: boolean;
     /** Why a purchase bill is posted although it differs from its order or receipt. */
     acceptedDifferenceReason?: string;
+    /** Why goods without a price are posted as free. */
+    freeGoodsReason?: string;
   }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1763,6 +1766,16 @@ export function confirmDraftInvoiceTx(
       assertReceiptNotInvoiced(db, actor.businessId, match.grn_id);
     }
 
+    const freeLines = freeOfChargeLines(inv);
+    const freeGoodsReason = freeLines.length > 0 ? String(params.freeGoodsReason ?? '').trim().slice(0, 400) : undefined;
+    if (freeGoodsReason !== undefined && freeGoodsReason.length < 3) {
+      throw new HttpServiceError(
+        409,
+        `مبلغ ${freeLines.map((name) => `«${name}»`).join('، ')} در این پیش‌نویس صفر است. اگر رایگان است، در صندوق تأییدها علت آن را بنویسید؛ اگر نه، سند را برای نوشتن قیمت برگردانید.`,
+        { zeroPriceLines: freeLines }
+      );
+    }
+
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
     if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId, inv.id);
 
@@ -1824,7 +1837,7 @@ export function confirmDraftInvoiceTx(
       targetId: updated.id,
       summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}${
         acceptedDifference ? ` — اختلاف با سفارش یا رسید پذیرفته شد: ${acceptedDifference.reason}` : ''
-      }`,
+      }${freeGoodsReason ? ` — رایگان بودن کالای بی‌قیمت: ${freeGoodsReason}` : ''}`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: updated.id,
@@ -1834,6 +1847,7 @@ export function confirmDraftInvoiceTx(
         receiptCostDifference: updated.receiptCostDifference,
         version: nextVersion,
         ...(acceptedDifference ? { acceptedDifference } : {}),
+        ...(freeGoodsReason ? { freeGoodsReason, freeLines } : {}),
         ...sodAudit(sodException),
       }),
     });
@@ -1875,6 +1889,9 @@ export function convertDocumentToInvoiceTx(
     }
     if (sourceDoc.status !== 'draft' && sourceDoc.status !== 'converted') {
       throw new HttpServiceError(409, 'این سند دیگر باز نیست و قابل تبدیل به فاکتور نیست.');
+    }
+    if (sourceDoc.grandTotalRial === 0) {
+      throw new HttpServiceError(409, 'جمع این سند صفر است و به فاکتور تبدیل نمی‌شود. فاکتور را از فرم آن با قیمت درست بسازید.');
     }
     const sodException = authorizeInvoicePosting(db, actor, {
       type: sourceDoc.type,

@@ -39,6 +39,7 @@ export interface WorkCenterDetailPanelProps {
     decision: 'approve' | 'reject' | 'request_changes';
     reason?: string;
     acceptDifference?: boolean;
+    confirmFree?: boolean;
   }) => Promise<void | boolean>;
   onCorrectPurchase?: (invoiceId: string, lines: Array<{ qty: number; unitPriceRial: number }>) => Promise<void | boolean>;
   onHandoffAction: (
@@ -340,6 +341,20 @@ export function WorkCenterDetailPanel({
                 </div>
               </section>
 
+              {item.approval.zeroPriceLines && (
+                <section className="flex items-start gap-2 p-3.5 rounded-2xl border border-[var(--status-warning)]/60 leading-relaxed text-[var(--text-primary)]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--status-warning)]" aria-hidden="true" />
+                  <span>
+                    {t('مبلغ این ردیف‌ها صفر است:', 'These rows have no price:')}{' '}
+                    {item.approval.zeroPriceLines.map((name) => `«${name}»`).join('، ')}.{' '}
+                    {t(
+                      'اگر رایگان است، علت آن را بنویسید و ثبت کنید؛ اگر نه، سند را برای نوشتن قیمت برگردانید.',
+                      'If they are free, write why and post; if not, return the document so that a price is written.'
+                    )}
+                  </span>
+                </section>
+              )}
+
               {item.approval.purchaseDifference && onCorrectPurchase && (
                 <PurchaseDifference
                   key={`${item.id}:${JSON.stringify(item.approval.purchaseDifference.lines)}`}
@@ -352,7 +367,9 @@ export function WorkCenterDetailPanel({
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
                 {(item.approval.canReject || item.approval.canRequestChanges) && <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {item.approval.purchaseDifference?.acceptable
+                    {item.approval.zeroPriceLines
+                      ? t('دلیل رایگان بودن، رد یا برگشت برای اصلاح (الزامی)', 'Why it is free, or why it is rejected or returned (required)')
+                      : item.approval.purchaseDifference?.acceptable
                       ? t('دلیل پذیرش اختلاف، رد یا برگشت برای اصلاح (الزامی)', 'Reason for accepting, rejecting or returning (required)')
                       : t('دلیل رد یا برگشت برای اصلاح (الزامی)', 'Reason for rejecting or returning (required)')}
                   </span>
@@ -376,7 +393,8 @@ export function WorkCenterDetailPanel({
                         return;
                       }
                       const acceptDifference = Boolean(item.approval!.purchaseDifference);
-                      if (acceptDifference && !requireReason(3)) return;
+                      const confirmFree = Boolean(item.approval!.zeroPriceLines);
+                      if ((acceptDifference || confirmFree) && !requireReason(3)) return;
                       await submit(() =>
                         onDecideApproval({
                           domainKind: item.approval!.domainKind,
@@ -384,6 +402,7 @@ export function WorkCenterDetailPanel({
                           decision: 'approve',
                           reason: reason.trim() || undefined,
                           ...(acceptDifference ? { acceptDifference } : {}),
+                          ...(confirmFree ? { confirmFree } : {}),
                         })
                       );
                     }}
@@ -394,6 +413,8 @@ export function WorkCenterDetailPanel({
                       ? t('بررسی عکس', 'Review photo')
                       : item.approval.purchaseDifference
                         ? t('پذیرش اختلاف و ثبت', 'Accept the difference and post')
+                        : item.approval.zeroPriceLines
+                        ? t('رایگان است؛ ثبت شود', 'It is free; post it')
                         : t('تأیید نهایی', 'Approve')}</span>
                   </button>
                   {item.approval.canRequestChanges && <button

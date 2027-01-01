@@ -5,7 +5,7 @@ import {
   type EffectivePermissionContext,
 } from '../../src/engine/authorization.ts';
 import { findExpiringBatches, isLowStock } from '../../src/engine/inventory.ts';
-import { awaitsApproval } from '../../src/engine/approvals.ts';
+import { awaitsApproval, freeOfChargeLines } from '../../src/engine/approvals.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type {
@@ -1208,6 +1208,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         mayDecide.set(inv.type, canDecide);
       }
       const difference = differences.get(inv.id);
+      const freeLines = freeOfChargeLines(inv);
       list.push({
         id: `draft_invoice:${inv.id}`,
         domainKind: 'draft_invoice',
@@ -1228,7 +1229,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
             : `افزایش درآمد / مطالبات به مبلغ ${formatToman(inv.grandTotalRial)}`,
         policyCompatible: canApprove,
         policyNoteFa: blockedReasonFa ?? (withinShift ? 'سازگار با سیاست و شیفت فعال' : 'خارج از ساعت شیفت'),
-        hasDiscrepancy: inv.grandTotalRial <= 0 || difference !== undefined,
+        hasDiscrepancy: inv.grandTotalRial <= 0 || freeLines.length > 0 || difference !== undefined,
+        ...(freeLines.length > 0 ? { zeroPriceLines: freeLines } : {}),
         // The order's prices are for those who decide, not for everybody who may see that the draft exists.
         ...(difference && canDecide
           ? {
@@ -1567,6 +1569,8 @@ export function decideApprovalTx(
     reason?: string;
     /** The reason is why a purchase bill is posted although it differs from its order or receipt. */
     acceptDifference?: boolean;
+    /** The reason is why goods without a price are free. */
+    confirmFree?: boolean;
   }
 ): ApprovalDecisionResult {
   return runInTransaction(db, () => {
@@ -1609,6 +1613,7 @@ export function decideApprovalTx(
           actor,
           invoiceId: params.entityId,
           acceptedDifferenceReason: params.acceptDifference ? reason : undefined,
+          freeGoodsReason: params.confirmFree ? reason : undefined,
         });
         return {
           ok: true,
