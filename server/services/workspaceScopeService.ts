@@ -18,12 +18,13 @@ import type {
 } from '../../src/engine/types.ts';
 import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
 import { internalSnapshotOf, loadUserPolicyRow, prepareCached } from '../db.ts';
-import { effectiveRoleOf } from './actorAuthorization.ts';
+import { effectiveRoleOf, seesWholeBusiness } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
 import { listStockClaims } from './stockClaimsService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { heldDraftsFor } from './heldDraftService.ts';
+import { listOpenPriceReviews } from './priceReviewService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -386,6 +387,9 @@ export function getUserScopedWorkspaceSnapshot(
   const workTasks =
     options.includeWorkTasks === false ? undefined : listWorkTasks(targetDb, actor);
 
+  // 17. Questions left by dearer purchases, for the two who may set a sale price and see what goods cost.
+  const priceReviews = seesWholeBusiness(authContext) && costVisible ? listOpenPriceReviews(targetDb, actor.businessId) : undefined;
+
   return {
     business: full.business,
     businesses,
@@ -395,6 +399,7 @@ export function getUserScopedWorkspaceSnapshot(
     partyActivities,
     products,
     productSuppliers,
+    priceReviews,
     warehouses,
     transferTargets,
     batches,

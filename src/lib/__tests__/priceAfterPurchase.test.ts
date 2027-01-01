@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { Product } from '../../engine/types.ts';
-import { priceOffersAfterPurchase, roundUpLike } from '../priceAfterPurchase.ts';
+import type { PriceReview, Product } from '../../engine/types.ts';
+import { priceOffers, roundUpLike } from '../priceAfterPurchase.ts';
 
 const product = (over: Partial<Product>): Product =>
   ({ id: 'p1', businessId: 'b', name: 'برنج طارم', sku: 'K-1', unit: 'کیسه', unitPriceRial: 17_000_000, costPriceRial: 15_000_000, stockQty: 10, minStockThreshold: 0, ...over }) as Product;
-const line = (productId: string, unitPriceRial: number, qty = 10) => ({ productId, qty, unitPriceRial });
+const review = (productId: string, boughtAtRial: number, costBeforeRial = 15_000_000): PriceReview => ({
+  id: `prv_${productId}`, productId, invoiceId: 'inv_1', invoiceNumber: 'PUR-1001', costBeforeRial, boughtAtRial, createdAtIso: '2026-12-22T08:00:00.000Z',
+});
 
 describe('a price raised by the same share keeps the look of the price it replaces', () => {
   it('goes up to the next round amount, and never adds more than a hundredth for the sake of roundness', () => {
@@ -24,10 +26,10 @@ describe('a price raised by the same share keeps the look of the price it replac
 describe('what a dearer purchase means for the prices goods are sold at', () => {
   it('offers, for each price the product has, the price that keeps its share over what the goods cost now', () => {
     const rice = product({ wholesalePriceRial: 15_980_000, vipPriceRial: 0 });
-    const offers = priceOffersAfterPurchase([line('p1', 16_500_000)], [rice]);
-    expect(offers).toEqual([
+    expect(priceOffers([review('p1', 16_500_000)], [rice])).toEqual([
       {
-        productId: 'p1', name: 'برنج طارم', unit: 'کیسه', costBeforeRial: 15_000_000, boughtAtRial: 16_500_000, risePercent: 10,
+        reviewId: 'prv_p1', productId: 'p1', name: 'برنج طارم', unit: 'کیسه', invoiceId: 'inv_1', invoiceNumber: 'PUR-1001',
+        costBeforeRial: 15_000_000, boughtAtRial: 16_500_000, risePercent: 10,
         prices: [
           { field: 'unitPriceRial', nowRial: 17_000_000, offeredRial: 18_700_000 },
           { field: 'wholesalePriceRial', nowRial: 15_980_000, offeredRial: 17_580_000 },
@@ -36,37 +38,25 @@ describe('what a dearer purchase means for the prices goods are sold at', () => 
     ]);
   });
 
-  it('says nothing when the purchase was not dearer, or dearer by less than a hundredth', () => {
-    expect(priceOffersAfterPurchase([line('p1', 15_000_000)], [product({})])).toEqual([]);
-    expect(priceOffersAfterPurchase([line('p1', 14_000_000)], [product({})])).toEqual([]);
-    expect(priceOffersAfterPurchase([line('p1', 15_100_000)], [product({})])).toEqual([]);
+  it('measures from the cost that was kept with the question, not from what the product says it costs today', () => {
+    // after the purchase the product's own cost is the mix of old and new stock
+    const [offer] = priceOffers([review('p1', 16_500_000)], [product({ costPriceRial: 15_900_000 })]);
+    expect(offer.prices[0].offeredRial).toBe(18_700_000);
   });
 
-  it('has nothing to go by for goods bought for the first time, goods with no price, a service, or a row without goods', () => {
-    const lines = [line('new', 9_000_000), line('free', 9_000_000), line('svc', 9_000_000), { productId: null, qty: 1, unitPriceRial: 5_000_000 }, line('gone', 1)];
-    const goods = [
-      product({ id: 'new', costPriceRial: 0 }),
-      product({ id: 'free', unitPriceRial: 0, costPriceRial: 5_000_000 }),
-      product({ id: 'svc', kind: 'service', costPriceRial: 5_000_000 }),
-    ];
-    expect(priceOffersAfterPurchase(lines, goods)).toEqual([]);
-  });
-
-  it('takes the goods bought in several rows at what they cost on the whole', () => {
-    // 10 at 16,000,000 and 30 at 17,000,000: 16,750,000 each
-    const [offer] = priceOffersAfterPurchase([line('p1', 16_000_000, 10), line('p1', 17_000_000, 30)], [product({})]);
-    expect(offer.boughtAtRial).toBe(16_750_000);
-    expect(offer.risePercent).toBeCloseTo(11.67, 2);
+  it('has nothing to say about goods that are gone, have no price, or are a service', () => {
+    const goods = [product({ id: 'free', unitPriceRial: 0 }), product({ id: 'svc', kind: 'service' })];
+    expect(priceOffers([review('gone', 9_000_000), review('free', 16_500_000), review('svc', 16_500_000)], goods)).toEqual([]);
   });
 
   it('offers no amount for a price that earned nothing before: there is no share to keep', () => {
-    const [offer] = priceOffersAfterPurchase([line('p1', 16_500_000)], [product({ unitPriceRial: 14_000_000 })]);
+    const [offer] = priceOffers([review('p1', 16_500_000)], [product({ unitPriceRial: 14_000_000 })]);
     expect(offer.prices).toEqual([{ field: 'unitPriceRial', nowRial: 14_000_000, offeredRial: null }]);
   });
 
   it('puts the goods that rose most first', () => {
-    const goods = [product({}), product({ id: 'p2', name: 'روغن', costPriceRial: 10_000_000, unitPriceRial: 12_000_000 })];
-    const offers = priceOffersAfterPurchase([line('p1', 15_500_000), line('p2', 13_000_000)], goods);
+    const goods = [product({}), product({ id: 'p2', name: 'روغن', unitPriceRial: 12_000_000 })];
+    const offers = priceOffers([review('p1', 15_500_000), review('p2', 13_000_000, 10_000_000)], goods);
     expect(offers.map((o) => o.productId)).toEqual(['p2', 'p1']);
   });
 });

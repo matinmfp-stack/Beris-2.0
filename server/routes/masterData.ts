@@ -16,6 +16,7 @@ import {
   sanitizeVariants,
 } from '../services/productCatalogService.ts';
 import { assertCanEditParty, canSetPartyTerms, withoutPartyTerms } from '../services/partyAccess.ts';
+import { settlePriceReviewsTx } from '../services/priceReviewService.ts';
 import { runInTransaction } from '../services/transaction.ts';
 import { assertExpectedVersion, validateBase64Image, VersionConflictError } from '../middleware/security.ts';
 
@@ -312,6 +313,16 @@ export function registerMasterDataRoutes(app: Express): void {
         s.businessId
       );
 
+      // A sale price written here answers the question a dearer purchase left about this product.
+      if (
+        salePrice !== Number(existing.unit_price_rial) ||
+        wholesalePrice !== ((existing.wholesale_price_rial as number | null) ?? null) ||
+        institutionalPrice !== ((existing.institutional_price_rial as number | null) ?? null) ||
+        vipPrice !== ((existing.vip_price_rial as number | null) ?? null)
+      ) {
+        settlePriceReviewsTx(db, s.businessId, [String(existing.id)], s.userId, 'changed', nowIso);
+      }
+
       appendAuditLog({
         businessId: s.businessId,
         userId: s.userId,
@@ -339,13 +350,17 @@ export function registerMasterDataRoutes(app: Express): void {
         res.status(403).json({ error: 'تغییر قیمت فروش فقط با مالک یا حسابدار است.' });
         return;
       }
-      const sent = (req.body as { changes?: unknown } | undefined)?.changes;
+      const body = (req.body ?? {}) as { changes?: unknown; kept?: unknown };
+      // `kept`: goods whose price the person looked at after a dearer purchase and left as it is.
+      const kept = body.kept === undefined ? [] : body.kept;
+      const sent = body.changes === undefined && Array.isArray(kept) && kept.length > 0 ? [] : body.changes;
       try {
-        if (!Array.isArray(sent) || sent.length === 0 || sent.length > 500) {
+        if (!Array.isArray(sent) || !Array.isArray(kept) || sent.length + kept.length === 0 || sent.length > 500 || kept.length > 500) {
           throw new HttpServiceError(400, 'قیمتی برای تغییر فرستاده نشده است.');
         }
+        if (kept.some((id) => typeof id !== 'string')) throw new HttpServiceError(400, 'فهرست کالاها خوانا نیست؛ قیمتی عوض نشد.');
         const seen = new Set<string>();
-        const changed = runInTransaction(db, () => {
+        const done = runInTransaction(db, () => {
           const find = db.prepare(
             'SELECT id, name, sku, unit_price_rial, wholesale_price_rial, institutional_price_rial, vip_price_rial, version FROM products WHERE id = ? AND business_id = ?'
           );
@@ -394,9 +409,11 @@ export function registerMasterDataRoutes(app: Express): void {
               summary: `«${String(existing.name)}» (کد ${String(existing.sku)}): ${said.join('؛ ')}`,
             });
           }
-          return seen.size;
+          // Whatever was sent for a product is the person's answer to the question a dearer purchase left about it.
+          settlePriceReviewsTx(db, s.businessId, [...seen], s.userId, 'changed', nowIso);
+          return { changed: seen.size, kept: settlePriceReviewsTx(db, s.businessId, kept as string[], s.userId, 'kept', nowIso) };
         });
-        res.json({ ok: true, changed });
+        res.json({ ok: true, ...done });
       } catch (err) {
         if (!(err instanceof HttpServiceError)) throw err;
         res.status(err.statusCode).json({ error: err.message });

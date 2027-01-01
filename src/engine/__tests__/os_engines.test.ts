@@ -388,6 +388,7 @@ describe('Security guards and idempotent database migrations', () => {
       '053_payroll_reversal_reason',
       '057_delivery_invoice_link',
       '060_free_bank_lines_of_reversed_settlements',
+      '061_price_reviews',
     ]);
 
     const second = runMigrations(db);

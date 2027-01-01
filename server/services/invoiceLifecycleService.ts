@@ -69,6 +69,7 @@ import {
   resolveReturnSource,
 } from './returnLinkService.ts';
 import { assertInvoiceDates } from './periodLock.ts';
+import { dropPriceReviewsOfInvoiceTx, notePurchasePriceTx } from './priceReviewService.ts';
 import { runInTransaction } from './transaction.ts';
 import { docKindLabelFa } from '../../src/engine/auditText.ts';
 
@@ -1037,6 +1038,9 @@ function applyConfirmedInventoryEffects(
       inv.taxableBaseRial
     );
 
+    // What each product cost before this purchase, and what it took in, for the question it may leave about the sale price.
+    const bought = new Map<string, { costBeforeRial: number; qty: number; costRial: number }>();
+
     inv.lines.forEach((line, lineIndex) => {
       if (!line.productId) return;
       const prod = productsMap.get(line.productId);
@@ -1044,6 +1048,10 @@ function applyConfirmedInventoryEffects(
 
       const totalLineCost = lineCostAllocations[lineIndex]?.allocatedTotalRial ?? line.netRial;
       const unitCost = roundHalfUp(totalLineCost, line.qty);
+      const sum = bought.get(prod.id) ?? { costBeforeRial: prod.cost_price_rial, qty: 0, costRial: 0 };
+      sum.qty += line.qty;
+      sum.costRial += totalLineCost;
+      bought.set(prod.id, sum);
       if (prod.track_batches === 1) {
         const batch = addToBatchTx(db, {
           ...requireLot(line, prod.name),
@@ -1101,6 +1109,18 @@ function applyConfirmedInventoryEffects(
         nowIso
       );
     });
+    for (const [productId, sum] of bought) {
+      if (!(sum.qty > 0)) continue;
+      notePurchasePriceTx(db, {
+        businessId: actor.businessId,
+        productId,
+        invoiceId: inv.id,
+        invoiceNumber: inv.number,
+        costBeforeRial: sum.costBeforeRial,
+        boughtAtRial: roundHalfUp(sum.costRial, sum.qty),
+        nowIso,
+      });
+    }
   } else if (inv.type === 'sale_return') {
     inv.lines.forEach((line, lineIndex) => {
       if (!line.productId) return;
@@ -2262,6 +2282,8 @@ export function reverseConfirmedInvoiceTx(
         throw new HttpServiceError(409, `بخشی از لات ${alloc.lotNumber} این سند قبلاً از انبار خارج شده است؛ برگردان آن ممکن نیست.`);
       }
     }
+
+    if (inv.type === 'purchase') dropPriceReviewsOfInvoiceTx(db, actor.businessId, inv.id, new Date().toISOString());
 
     // Reverse stock_valuation_layers, products.stock_qty + cost_price_rial, and log inventory_movements
     const productScope = distinctProductIds(inv.lines);

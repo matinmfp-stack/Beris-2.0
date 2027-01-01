@@ -26,6 +26,7 @@ import type {
   PartyBalanceSummary,
   PartyActivity,
   PaymentPromise,
+  PriceReview,
   Product,
   ProductBatch,
   ProductSupplierLink,
@@ -62,6 +63,8 @@ export interface WorkspaceSnapshot {
   partyActivities?: PartyActivity[];
   products: Product[];
   productSuppliers?: ProductSupplierLink[];
+  /** Goods bought for more than they cost before, whose sale price nobody has looked at since. Only for those who set prices. */
+  priceReviews?: PriceReview[];
   warehouses: Warehouse[];
   /** Where goods can be sent, for somebody who sees only their own warehouses; names and nothing more. */
   transferTargets?: Array<Pick<Warehouse, 'id' | 'name'>>;

@@ -197,6 +197,19 @@ export interface PartyMergePreview {
   files: Array<{ id: string; name: string; createdAt: string; documents: Array<{ kindFa: string; count: number }> }>;
 }
 
+/** Goods bought for more than they cost before: the two facts a person needs to decide about the sale price. */
+export interface PriceReview {
+  id: string;
+  productId: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  /** What a unit cost on average when the sale price was last looked at. */
+  costBeforeRial: number;
+  /** What a unit cost in the latest purchase. */
+  boughtAtRial: number;
+  createdAtIso: string;
+}
+
 export interface ProductSupplierLink {
   id: string;
   businessId: string;

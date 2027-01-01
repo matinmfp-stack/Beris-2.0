@@ -1992,6 +1992,30 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    // A purchase that cost more than the goods did before leaves a question for whoever sets prices. One open row for a product.
+    id: 61,
+    name: '061_price_reviews',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS price_reviews (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          product_id TEXT NOT NULL,
+          invoice_id TEXT NOT NULL,
+          invoice_number TEXT NOT NULL,
+          cost_before_rial INTEGER NOT NULL,
+          bought_at_rial INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          settled_at TEXT,
+          settled_by TEXT,
+          outcome TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_price_reviews_open ON price_reviews(business_id, product_id) WHERE settled_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_price_reviews_invoice ON price_reviews(business_id, invoice_id);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

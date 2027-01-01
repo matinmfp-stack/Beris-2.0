@@ -68,3 +68,48 @@ it('never touches what the goods cost, whatever is sent along', async () => {
   expect(res.status).toBe(200);
   expect(stored('prd_y')).toMatchObject({ sale: 2_300_000, cost: 1_500_000, stock: 10 });
 });
+
+const workspaceOf = async (who: string) => (await srv.call(await srv.login(who), 'GET', '/api/workspace')).body;
+const reviewsOf = async (who: string) => ((await workspaceOf(who)).priceReviews ?? []) as Array<{ productId: string; costBeforeRial: number; boughtAtRial: number; invoiceNumber: string }>;
+/** Posted by the owner, at twice what the goods cost by now. */
+const buyDear = async (productId: string) => {
+  const cost = stored(productId).cost;
+  const res = await srv.call(await srv.login('u_owner'), 'POST', '/api/invoices', {
+    type: 'purchase', partyId: 'pty_sup', issueDateIso: '2026-12-22', confirmNow: true,
+    lines: [{ productId, description: 'کالا', qty: 5, unit: 'عدد', unitPriceRial: cost * 2 }],
+  });
+  expect(res.status).toBe(200);
+  return { cost, invoice: res.body.invoice as { id: string; number: string } };
+};
+
+it('a dearer purchase reaches those who set prices, with the two facts, and nobody else', async () => {
+  const { cost, invoice } = await buyDear('prd_y');
+  for (const who of ['u_owner', 'u_acc']) {
+    expect(await reviewsOf(who)).toEqual([expect.objectContaining({ productId: 'prd_y', costBeforeRial: cost, boughtAtRial: cost * 2, invoiceNumber: invoice.number })]);
+  }
+  for (const who of ['u_buyer', 'u_sales']) expect(await reviewsOf(who)).toEqual([]);
+});
+
+it('is answered by changing the price, or by keeping it', async () => {
+  expect((await set('u_owner', [{ productId: 'prd_y', unitPriceRial: 4_600_000 }])).status).toBe(200);
+  expect(await reviewsOf('u_owner')).toEqual([]);
+
+  await buyDear('prd_y');
+  expect(await reviewsOf('u_owner')).toHaveLength(1);
+  const kept = await srv.call(await srv.login('u_acc'), 'POST', '/api/products/prices', { kept: ['prd_y'] });
+  expect(kept.status).toBe(200);
+  expect(kept.body).toMatchObject({ ok: true, changed: 0, kept: 1 });
+  expect(await reviewsOf('u_owner')).toEqual([]);
+  expect(stored('prd_y').sale).toBe(4_600_000);
+});
+
+it('is answered as well by a new price written on the page of the product', async () => {
+  await buyDear('prd_x');
+  expect(await reviewsOf('u_owner')).toHaveLength(1);
+  const owner = await srv.login('u_owner');
+  // another detail of the product changes nothing about the question
+  expect((await srv.call(owner, 'PUT', '/api/products/prd_x', { name: 'کالای یک' })).status).toBe(200);
+  expect(await reviewsOf('u_owner')).toHaveLength(1);
+  expect((await srv.call(owner, 'PUT', '/api/products/prd_x', { unitPriceRial: 2_500_000 })).status).toBe(200);
+  expect(await reviewsOf('u_owner')).toEqual([]);
+});
