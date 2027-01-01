@@ -5,6 +5,7 @@ import {
   type EffectivePermissionContext,
 } from '../../src/engine/authorization.ts';
 import { findExpiringBatches, isLowStock } from '../../src/engine/inventory.ts';
+import { awaitsApproval } from '../../src/engine/approvals.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type {
@@ -31,6 +32,7 @@ import {
   userRoleToRoleId,
 } from '../../src/engine/policies.ts';
 import type {
+  ApprovalRequest,
   AutomationRule,
   InvoiceRecord,
   OcrReviewItem,
@@ -61,6 +63,7 @@ import { anomalyRunSummary, scanAllBusinessAnomalies } from '../ai/agent.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import {
   confirmDraftInvoiceTx,
+  findReviewItemSubmitter,
   HttpServiceError,
   type LifecycleActor,
 } from './invoiceLifecycleService.ts';
@@ -1095,10 +1098,16 @@ export function actOnHandoffTx(
         category: 'handoff',
         severity: nextState === 'rejected' ? 'warning' : 'info',
         title: `به‌روزرسانی تحویل کار (${HANDOFF_STATE_LABEL_FA[nextState]})`,
-        body: `${actor.name}: «${current.titleFa}»`,
+        body: `${actor.name}: «${current.titleFa}»${nextState === 'returned' ? ` · دلیل: ${reason}` : ''}`,
         entityType: 'pod_handoff',
         entityId: current.id,
-        dedupeKey: `handoff:${current.id}:${nextState}:${nextAssignee}:${nowIso.slice(0, 13)}`,
+        dedupeKey: `handoff:${current.id}:${nextState}:${nextAssignee}:${nextState === 'returned' ? nowIso : nowIso.slice(0, 13)}`,
+      });
+    }
+    if (nextState === 'rejected') {
+      tellMaker(db, actor, {
+        makerId: current.createdByUserId, rejected: true, label: `تحویل کار «${current.titleFa}»`, reason,
+        entityType: 'pod_handoff', entityId: current.id,
       });
     }
 
@@ -1135,6 +1144,20 @@ export function actOnHandoffTx(
   });
 }
 
+/** Whether the role check of a decision passes, without the decision itself. */
+function allowed(check: () => unknown): boolean {
+  try {
+    check();
+    return true;
+  } catch (err) {
+    if (err instanceof HttpServiceError) return false;
+    throw err;
+  }
+}
+
+const assertMayDecideInvoice = (db: DatabaseSync, actor: LifecycleActor, type: InvoiceRecord['type']) =>
+  assertActorPermission(db, actor, invoiceConfirmPermissions(type), {}, 'نقش شما مجاز به تأیید یا رد این فاکتور نیست.');
+
 export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?: InboxReadCtx): WorkApprovalItem[] {
   const { roleId, policy, auth } = ctx ?? getEffectiveRoleId(db, actor);
   const usersMap = ctx?.usersMap ?? getUsersMap(db, actor.businessId);
@@ -1153,9 +1176,10 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
     const draftRows = db
       .prepare("SELECT data_json, status FROM invoices WHERE business_id = ? AND status = 'draft' ORDER BY created_at DESC LIMIT 100")
       .all(actor.businessId) as Array<{ data_json: string; status: string }>;
+    const mayDecide = new Map<InvoiceRecord['type'], boolean>();
     for (const r of draftRows) {
       const inv = safeJsonParse<InvoiceRecord | null>(r.data_json, null);
-      if (!inv || inv.status !== 'draft') continue;
+      if (!inv || !awaitsApproval(inv)) continue;
       if (!canSeeInvoice(auth, inv, (partyId) => partyFacts.get(partyId)?.seller === actor.userId)) continue;
       // Exactly the check that runs when the button is pressed.
       let canApprove = true;
@@ -1176,6 +1200,11 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         blockedReasonFa = err.message;
       }
       const requesterName = usersMap.get(inv.createdBy)?.name ?? inv.createdBy;
+      let canDecide = mayDecide.get(inv.type);
+      if (canDecide === undefined) {
+        canDecide = allowed(() => assertMayDecideInvoice(db, actor, inv.type));
+        mayDecide.set(inv.type, canDecide);
+      }
       list.push({
         id: `draft_invoice:${inv.id}`,
         domainKind: 'draft_invoice',
@@ -1184,9 +1213,11 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         subtitle: inv.type === 'purchase' ? 'پیش‌نویس خرید' : inv.type === 'sale' ? 'پیش‌نویس فروش' : 'پیش‌نویس مرجوعی',
         requesterId: inv.createdBy,
         requesterName,
-        whyAssignedFa: isPrivilegedRole(roleId)
-          ? 'تأیید نهایی اسناد پیش‌نویس پیش از ثبت در دفتر کل'
-          : 'مرتبط با محدوده فعالیت شما',
+        whyAssignedFa: inv.approval
+          ? `پس از ${inv.approval.decidedByName}: «${inv.approval.reason}» دوباره برای تأیید فرستاده شده است`
+          : isPrivilegedRole(roleId)
+            ? 'تأیید نهایی اسناد پیش‌نویس پیش از ثبت در دفتر کل'
+            : 'مرتبط با محدوده فعالیت شما',
         amountRial: inv.grandTotalRial,
         impactSummaryFa:
           inv.type === 'purchase'
@@ -1195,13 +1226,15 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         policyCompatible: canApprove,
         policyNoteFa: blockedReasonFa ?? (withinShift ? 'سازگار با سیاست و شیفت فعال' : 'خارج از ساعت شیفت'),
         hasDiscrepancy: inv.grandTotalRial <= 0,
-        onApproveEffectFa: 'سند از draft به confirmed منتقل و سند حسابداری + حرکت انبار به‌صورت اتمیک ثبت می‌شود.',
-        onRejectEffectFa: 'پیش‌نویس با ثبت دلیل در تاریخچه ممیزی باقی می‌ماند یا از مسیر اسناد لغو می‌شود.',
+        onApproveEffectFa: 'فاکتور در دفتر ثبت می‌شود و موجودی انبار تغییر می‌کند.',
+        onRejectEffectFa: `سند از این فهرست بیرون می‌رود، ثبت نمی‌شود و ${requesterName} دلیل شما را می‌بیند. تا دوباره فرستاده نشود، کسی نمی‌تواند آن را تأیید کند.`,
         canApprove,
+        canReject: canDecide,
+        canRequestChanges: canDecide,
         blockedReasonFa,
         isSelfApprovalBlocked: selfBlocked,
         requiresSecondApprover: selfBlocked,
-        documentStage: 'draft',
+        documentStage: 'pending_approval',
         scopeWarehouseId: inv.warehouseId,
         createdAtIso: inv.createdAt,
         dueDateIso: inv.dueDateIso,
@@ -1241,6 +1274,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         onApproveEffectFa: 'سند وارد جریان بررسی/تأیید نهایی می‌شود؛ هیچ ثبت مستقیم بدون کنترل رخ نمی‌دهد.',
         onRejectEffectFa: 'آیتم با ثبت دلیل در صف بازبینی رد می‌شود.',
         canApprove: !locked && (isPrivilegedRole(roleId) || roleId === 'buyer' || roleId === 'sales'),
+        canReject: allowed(() => assertCanPrepareInvoice(db, actor, item.invoiceType ?? 'sale')),
+        canRequestChanges: false,
         blockedReasonFa: locked
           ? 'فیلد کم‌اطمینان OCR باید ابتدا در بخش بازبینی OCR تأیید دستی شود.'
           : !isPrivilegedRole(roleId) && roleId !== 'buyer' && roleId !== 'sales'
@@ -1259,7 +1294,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
   // 3. Work Pod handoffs needing approval (canonical owner: pod_handoff_items)
   const handoffRows = db
     .prepare(
-      "SELECT * FROM pod_handoff_items WHERE business_id = ? AND stage IN ('needs_review', 'handed_off', 'approved', 'disputed') ORDER BY updated_at DESC LIMIT 80"
+      `SELECT * FROM pod_handoff_items WHERE business_id = ? AND stage IN ('needs_review', 'handed_off', 'approved', 'disputed')
+         AND COALESCE(action_state, '') NOT IN ('returned', 'rejected') ORDER BY updated_at DESC LIMIT 80`
     )
     .all(actor.businessId) as Array<Record<string, unknown>>;
   for (const r of handoffRows) {
@@ -1304,8 +1340,10 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
           : 'در محدوده اختیار فعال',
       hasDiscrepancy: h.stage === 'disputed' || h.lowConfidenceFields.length > 0,
       onApproveEffectFa: 'وضعیت ارجاع به مرحله بعدی چرخه کار منتقل و تاریخچه ممیزی ثبت می‌شود.',
-      onRejectEffectFa: 'ارجاع با دلیل به وضعیت اختلاف/مغایرت (disputed) منتقل می‌شود.',
+      onRejectEffectFa: `تحویل از این فهرست بیرون می‌رود و ${h.creatorName} دلیل شما را می‌بیند.`,
       canApprove,
+      canReject: HANDOFF_OPERATION_TRANSITIONS.reject.allowedFrom.includes(h.actionState),
+      canRequestChanges: HANDOFF_OPERATION_TRANSITIONS.return.allowedFrom.includes(h.actionState),
       blockedReasonFa: selfBlocked
         ? 'تفکیک وظایف: تحویل‌دهنده نمی‌تواند ارجاع مبلغ بالا را تأیید کند.'
         : !evalRes.allowed
@@ -1360,8 +1398,13 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         policyNoteFa: selfBlocked ? 'ایجادکننده مجاز به تأیید نهایی حقوق نیست.' : 'کنترل دوامضایی مالی',
         hasDiscrepancy: totalNet <= 0,
         onApproveEffectFa: 'لیست حقوق تأیید می‌شود؛ پرداخت و ثبت در دفتر جداگانه در صفحهٔ حقوق انجام می‌شود.',
-        onRejectEffectFa: 'لیست حقوق برای اصلاح به پیش‌نویس برگردانده می‌شود.',
+        onRejectEffectFa:
+          r.status === 'accountant_review'
+            ? 'لیست حقوق برای اصلاح به پیش‌نویس برمی‌گردد و سازندهٔ آن دلیل شما را می‌بیند.'
+            : 'این لیست منتظر تصمیم نیست و از اینجا برگردانده نمی‌شود.',
         canApprove,
+        canReject: false,
+        canRequestChanges: r.status === 'accountant_review' && (roleId === 'admin' || roleId === 'accountant'),
         blockedReasonFa: selfBlocked
           ? 'تفکیک وظایف: ایجادکننده لیست حقوق نمی‌تواند تأیید نهایی کند.'
           : r.status === 'draft'
@@ -1383,6 +1426,123 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
   return list;
 }
 
+export interface ApprovalDecisionResult {
+  ok: boolean;
+  /** Made from the state the document is in after the decision. */
+  statusMessage: string;
+  newStage?: string;
+  /** The state of the request itself: a returned document is a `draft` again with a `returned` request. */
+  requestStatus?: ApprovalRequest['status'] | 'approved';
+}
+
+/** Tells whoever made the document what was decided and why. Returns their name when they were told. */
+function tellMaker(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  params: { makerId?: string | null; rejected: boolean; label: string; reason: string; entityType: string; entityId: string }
+): string | null {
+  if (!params.makerId || params.makerId === actor.userId) return null;
+  const maker = getUsersMap(db, actor.businessId).get(params.makerId);
+  if (!maker) return null;
+  upsertNotificationTx(db, {
+    businessId: actor.businessId,
+    userId: maker.id,
+    category: 'approval',
+    severity: 'warning',
+    title: params.rejected ? `${params.label} رد شد` : `${params.label} برای اصلاح برگشت`,
+    body: `${actor.name}: «${params.reason}»`,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    dedupeKey: `approval_${params.rejected ? 'rejected' : 'returned'}:${params.entityId}:${new Date().toISOString()}`,
+  });
+  return maker.name;
+}
+
+const toldFa = (name: string | null) => (name ? ` و به ${name} خبر داده شد` : '');
+
+function saveInvoiceApprovalTx(
+  db: DatabaseSync,
+  inv: InvoiceRecord,
+  rowVersion: number | null,
+  status: 'draft' | 'rejected',
+  approval: ApprovalRequest
+): InvoiceRecord {
+  const nowIso = new Date().toISOString();
+  const updated: InvoiceRecord = { ...inv, status, approval, version: (rowVersion ?? inv.version ?? 1) + 1, updatedAt: nowIso };
+  db.prepare('UPDATE invoices SET status = ?, data_json = ?, version = ?, updated_at = ? WHERE id = ? AND business_id = ?').run(
+    status, JSON.stringify(updated), updated.version ?? 1, nowIso, inv.id, inv.businessId
+  );
+  return updated;
+}
+
+function loadInvoiceForDecision(db: DatabaseSync, actor: LifecycleActor, invoiceId: string) {
+  const row = db
+    .prepare(
+      `SELECT i.data_json, i.status, i.version, p.assigned_salesperson_id AS seller
+       FROM invoices i LEFT JOIN parties p ON p.id = i.party_id AND p.business_id = i.business_id
+       WHERE i.id = ? AND i.business_id = ?`
+    )
+    .get(invoiceId, actor.businessId) as
+    | { data_json: string; status: string; version: number | null; seller: string | null }
+    | undefined;
+  if (!row) throw new HttpServiceError(404, 'پیش‌نویس فاکتور یافت نشد.');
+  const inv = safeJsonParse<InvoiceRecord | null>(row.data_json, null);
+  if (!inv) throw new HttpServiceError(500, 'داده فاکتور معتبر نیست.');
+  return { row, inv };
+}
+
+/**
+ * The maker sends a returned or rejected invoice for approval again. Until then nobody can approve it.
+ */
+export function sendForApprovalAgainTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  invoiceId: string
+): { invoice: InvoiceRecord; statusMessage: string } {
+  return runInTransaction(db, () => {
+    const { row, inv } = loadInvoiceForDecision(db, actor, invoiceId);
+    const auth = assertCanPrepareInvoice(db, actor, inv.type, inv.docKind);
+    if (!canSeeInvoice(auth, inv, () => row.seller === actor.userId)) {
+      throw new HttpServiceError(403, 'این سند در محدودهٔ کار شما نیست.');
+    }
+    if ((row.status !== 'draft' && row.status !== 'rejected') || !inv.approval || inv.approval.status === 'requested') {
+      throw new HttpServiceError(409, 'این سند برگشت نخورده است که دوباره فرستاده شود.');
+    }
+    const before = inv.approval;
+    const invoice = saveInvoiceApprovalTx(db, inv, row.version, 'draft', {
+      ...before,
+      status: 'requested',
+      sentAgainAtIso: new Date().toISOString(),
+    });
+    if (before.decidedBy !== actor.userId) {
+      upsertNotificationTx(db, {
+        businessId: actor.businessId,
+        userId: before.decidedBy,
+        category: 'approval',
+        severity: 'info',
+        title: `${inv.number} دوباره برای تأیید فرستاده شد`,
+        body: `${actor.name}: ${inv.partyName} · ${formatToman(inv.grandTotalRial)}`,
+        entityType: 'invoice',
+        entityId: inv.id,
+        dedupeKey: `approval_sent_again:${inv.id}:${invoice.version}`,
+      });
+    }
+    insertAuditLogRow(db, {
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'فرستادن دوباره برای تأیید',
+      targetType: 'invoice',
+      targetId: inv.id,
+      summary: `${inv.number} پس از «${before.reason}» دوباره برای تأیید فرستاده شد`,
+      beforeJson: JSON.stringify({ status: row.status, requestStatus: before.status }),
+      afterJson: JSON.stringify({ status: 'draft', requestStatus: 'requested' }),
+    });
+    return { invoice, statusMessage: `${inv.number} دوباره برای تأیید فرستاده شد.` };
+  });
+}
+
 export function decideApprovalTx(
   db: DatabaseSync,
   actor: LifecycleActor,
@@ -1392,9 +1552,9 @@ export function decideApprovalTx(
     decision: 'approve' | 'reject' | 'request_changes';
     reason?: string;
   }
-): { ok: boolean; statusMessage: string; newStage?: string } {
+): ApprovalDecisionResult {
   return runInTransaction(db, () => {
-    const { roleId, policy } = getEffectiveRoleId(db, actor);
+    const { roleId, policy, auth } = getEffectiveRoleId(db, actor);
     if (policy && !policy.active) {
       throw new HttpServiceError(403, 'حساب کاربری غیرفعال است.');
     }
@@ -1411,41 +1571,62 @@ export function decideApprovalTx(
 
     // Re-validate live state against backend authority before mutating any domain entity
     if (params.domainKind === 'draft_invoice') {
-      const invRow = db
-        .prepare('SELECT data_json, status FROM invoices WHERE id = ? AND business_id = ?')
-        .get(params.entityId, actor.businessId) as { data_json: string; status: string } | undefined;
-      if (!invRow) throw new HttpServiceError(404, 'پیش‌نویس فاکتور یافت نشد.');
-      if (invRow.status !== 'draft') {
-        throw new HttpServiceError(409, 'این سند قبلاً تأیید یا تغییر وضعیت یافته است.');
+      const { row: invRow, inv } = loadInvoiceForDecision(db, actor, params.entityId);
+      assertMayDecideInvoice(db, actor, inv.type);
+      if (!canSeeInvoice(auth, inv, () => invRow.seller === actor.userId)) {
+        throw new HttpServiceError(403, 'این سند در محدودهٔ کار شما نیست.');
       }
-      const inv = safeJsonParse<InvoiceRecord | null>(invRow.data_json, null);
-      if (!inv) throw new HttpServiceError(500, 'داده فاکتور معتبر نیست.');
-
-      assertActorPermission(
-        db, actor, invoiceConfirmPermissions(inv.type), {}, 'نقش شما مجاز به تأیید یا رد این فاکتور نیست.'
-      );
+      if (invRow.status !== 'draft' || !awaitsApproval(inv)) {
+        throw new HttpServiceError(
+          409,
+          invRow.status === 'draft' && inv.docKind && inv.docKind !== 'invoice'
+            ? 'این سند هنوز فاکتور نیست و تأیید یا رد نمی‌شود.'
+            : (invRow.status === 'draft' || invRow.status === 'rejected') && inv.approval && inv.approval.status !== 'requested'
+              ? `${inv.approval.decidedByName} قبلاً دربارهٔ این سند تصمیم گرفته است و هنوز دوباره برای تأیید فرستاده نشده است.`
+              : 'این سند قبلاً تأیید یا تغییر وضعیت یافته است.'
+        );
+      }
 
       if (params.decision === 'approve') {
         // Ceiling, shift and maker-checker are enforced inside the confirm step itself.
-        confirmDraftInvoiceTx(db, { actor, invoiceId: params.entityId });
-        return { ok: true, statusMessage: 'فاکتور با موفقیت تأیید و ثبت قطعی شد.', newStage: 'confirmed' };
+        const { invoice } = confirmDraftInvoiceTx(db, { actor, invoiceId: params.entityId });
+        return {
+          ok: true,
+          statusMessage: `فاکتور ${invoice.number} تأیید و در دفتر ثبت شد.`,
+          newStage: invoice.status,
+          requestStatus: 'approved',
+        };
       }
 
+      const rejected = params.decision === 'reject';
+      const requestStatus = rejected ? 'rejected' : 'returned';
+      const decided = saveInvoiceApprovalTx(db, inv, invRow.version, rejected ? 'rejected' : 'draft', {
+        status: requestStatus,
+        reason,
+        decidedBy: actor.userId,
+        decidedByName: actor.name,
+        decidedAtIso: new Date().toISOString(),
+      });
       insertAuditLogRow(db, {
         businessId: actor.businessId,
         userId: actor.userId,
         userName: actor.name,
         userRole: actor.role,
-        action: params.decision === 'reject' ? 'رد درخواست تأیید فاکتور' : 'درخواست اصلاح فاکتور',
+        action: rejected ? 'رد درخواست تأیید فاکتور' : 'درخواست اصلاح فاکتور',
         targetType: 'invoice',
         targetId: params.entityId,
         summary: `${inv.number}: ${reason}`,
+        beforeJson: JSON.stringify({ status: invRow.status }),
+        afterJson: JSON.stringify({ status: decided.status, requestStatus, reason }),
+      });
+      const told = tellMaker(db, actor, {
+        makerId: inv.createdBy, rejected, label: inv.number, reason, entityType: 'invoice', entityId: inv.id,
       });
       return {
         ok: true,
-        statusMessage:
-          params.decision === 'reject' ? 'رد درخواست در لاگ ممیزی ثبت شد.' : 'درخواست اصلاح ثبت شد.',
-        newStage: 'draft',
+        statusMessage: rejected ? `${inv.number} رد شد${toldFa(told)}.` : `${inv.number} برای اصلاح برگشت${toldFa(told)}.`,
+        newStage: decided.status,
+        requestStatus,
       };
     }
 
@@ -1462,6 +1643,9 @@ export function decideApprovalTx(
         if (currentState === 'completed' || currentState === 'cancelled') {
           throw new HttpServiceError(409, 'این تحویل کار قبلاً نهایی یا لغو شده است.');
         }
+        if (hRow.action_state === 'returned' || hRow.action_state === 'rejected') {
+          throw new HttpServiceError(409, 'این تحویل کار برگشته است؛ تا دوباره فرستاده نشود تأیید نمی‌شود.');
+        }
         const op: HandoffOperation =
           currentState === 'accepted' || currentState === 'in_progress' ? 'complete' : 'accept';
         const { handoff } = actOnHandoffTx(db, actor, {
@@ -1476,6 +1660,7 @@ export function decideApprovalTx(
               ? 'تحویل کار تأیید و تکمیل نهایی شد.'
               : 'تحویل کار پذیرفته و تأیید شد.',
           newStage: handoff.stage,
+          requestStatus: 'approved',
         };
       }
 
@@ -1484,11 +1669,13 @@ export function decideApprovalTx(
         operation: params.decision === 'reject' ? 'reject' : 'return',
         reason,
       });
+      const told = handoff.createdByUserId === actor.userId ? null : handoff.creatorName;
       return {
         ok: true,
         statusMessage:
-          params.decision === 'reject' ? 'ارجاع رد و به وضعیت مغایرت منتقل شد.' : 'برای اصلاح برگشت داده شد.',
+          handoff.actionState === 'rejected' ? `تحویل کار رد شد${toldFa(told)}.` : `تحویل کار برای اصلاح برگشت${toldFa(told)}.`,
         newStage: handoff.stage,
+        requestStatus: handoff.actionState === 'rejected' ? 'rejected' : 'returned',
       };
     }
 
@@ -1502,18 +1689,35 @@ export function decideApprovalTx(
         return { ok: true, statusMessage: 'لیست حقوق تأیید شد؛ پرداخت آن در صفحهٔ حقوق ثبت می‌شود.', newStage: 'approved' };
       }
 
-      transitionPayrollRunTx(db, actor, { runId: params.entityId, nextStatus: 'draft', expectedStatus: 'accountant_review' });
+      if (params.decision === 'reject') {
+        throw new HttpServiceError(409, 'لیست حقوق رد نمی‌شود؛ آن را برای اصلاح برگردانید.');
+      }
+      const pr = db
+        .prepare('SELECT created_by FROM payroll_runs WHERE id = ? AND business_id = ?')
+        .get(params.entityId, actor.businessId) as { created_by: string } | undefined;
+      if (!pr) throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
+      const { payrollRun: returnedRun } = transitionPayrollRunTx(db, actor, {
+        runId: params.entityId, nextStatus: 'draft', expectedStatus: 'accountant_review',
+      });
       insertAuditLogRow(db, {
         businessId: actor.businessId,
         userId: actor.userId,
         userName: actor.name,
         userRole: actor.role,
-        action: params.decision === 'reject' ? 'رد لیست حقوق' : 'درخواست اصلاح لیست حقوق',
+        action: 'درخواست اصلاح لیست حقوق',
         targetType: 'payroll_run',
         targetId: params.entityId,
         summary: reason,
       });
-      return { ok: true, statusMessage: 'لیست حقوق به پیش‌نویس برگشت.', newStage: 'draft' };
+      const told = tellMaker(db, actor, {
+        makerId: pr.created_by, rejected: false, label: 'لیست حقوق', reason, entityType: 'payroll_run', entityId: params.entityId,
+      });
+      return {
+        ok: true,
+        statusMessage: `لیست حقوق برای اصلاح به پیش‌نویس برگشت${toldFa(told)}.`,
+        newStage: returnedRun.status,
+        requestStatus: 'returned',
+      };
     }
 
     if (params.domainKind === 'ocr_review') {
@@ -1531,6 +1735,7 @@ export function decideApprovalTx(
         assertCanPrepareInvoice(db, actor, item?.invoiceType ?? 'sale');
         if (item) {
           item.status = 'rejected';
+          item.rejectionReason = reason;
           db.prepare("UPDATE review_queue SET status = 'rejected', data_json = ? WHERE id = ? AND business_id = ?").run(
             JSON.stringify(item),
             params.entityId,
@@ -1547,7 +1752,14 @@ export function decideApprovalTx(
           targetId: params.entityId,
           summary: reason,
         });
-        return { ok: true, statusMessage: 'آیتم OCR رد شد.', newStage: 'rejected' };
+        const told = tellMaker(db, actor, {
+          makerId: findReviewItemSubmitter(db, actor.businessId, params.entityId),
+          rejected: true, label: item?.title ? `«${item.title}»` : 'عکس سند', reason, entityType: 'review_queue', entityId: params.entityId,
+        });
+        return { ok: true, statusMessage: `عکس سند رد شد${toldFa(told)}.`, newStage: 'rejected', requestStatus: 'rejected' };
+      }
+      if (params.decision === 'request_changes') {
+        throw new HttpServiceError(409, 'عکس سند برای اصلاح برگردانده نمی‌شود؛ آن را در بررسی عکس اصلاح کنید یا رد کنید.');
       }
       throw new HttpServiceError(
         400,
@@ -2243,7 +2455,14 @@ export function getWorkCenterInbox(
       statusLabelFa: a.canApprove ? 'در انتظار تأیید' : 'نیازمند اختیار بالاتر',
       statusKey: a.documentStage,
       needsAction: a.canApprove,
-      allowedActions: a.canApprove ? ['approve', 'reject', 'request_changes'] : ['view_only'],
+      allowedActions:
+        a.canApprove || a.canReject || a.canRequestChanges
+          ? [
+              ...(a.canApprove ? ['approve'] : []),
+              ...(a.canReject ? ['reject'] : []),
+              ...(a.canRequestChanges ? ['request_changes'] : []),
+            ]
+          : ['view_only'],
       sensitivity: a.domainKind === 'payroll_run' ? 'restricted' : a.amountRial && a.amountRial >= 50_000_000 ? 'high' : 'normal',
       orgScope: a.scopeWarehouseId ? warehousesMap.get(a.scopeWarehouseId)?.name ?? a.scopeWarehouseId : 'مالی / مدیریت',
       sla,

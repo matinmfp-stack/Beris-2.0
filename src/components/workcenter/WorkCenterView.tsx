@@ -245,14 +245,18 @@ export function WorkCenterView({
   }, [searchInput]);
 
   /** Resolves true when the mutation itself succeeded, false when it failed. */
-  const runMutation = async (fn: () => Promise<unknown>, successMessage: string): Promise<boolean> => {
+  const runMutation = async (
+    fn: () => Promise<unknown>,
+    /** A function gets the server's answer: what is said then comes from the state it reports. */
+    successMessage: string | ((answer: unknown) => string)
+  ): Promise<boolean> => {
     setBusy(true);
     setActionError(null);
     let mutated = false;
     try {
-      await fn();
+      const answer = await fn();
       mutated = true;
-      onToast?.(successMessage);
+      onToast?.(typeof successMessage === 'string' ? successMessage : successMessage(answer));
       await Promise.all([load(), onRefreshWorkspace?.()]);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('خطا در اجرای عملیات', 'Action failed'));
@@ -775,7 +779,8 @@ export function WorkCenterView({
                 '/api/work-center/approvals/decision',
                 payload
               ),
-            t('تصمیم تأیید ثبت شد.', 'Approval decision recorded.')
+            (answer) =>
+              (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')
           )
         }
         onHandoffAction={(itemId, op, payload) =>

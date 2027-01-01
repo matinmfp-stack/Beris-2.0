@@ -1600,6 +1600,12 @@ export function confirmDraftInvoiceTx(
       throw new HttpServiceError(404, 'فاکتور یافت نشد.');
     }
     const inv = JSON.parse(row.data_json) as InvoiceRecord;
+    if ((inv.status === 'draft' || inv.status === 'rejected') && inv.approval && inv.approval.status !== 'requested') {
+      throw new HttpServiceError(
+        409,
+        `${inv.approval.decidedByName} این سند را ${inv.approval.status === 'rejected' ? 'رد کرده' : 'برای اصلاح برگردانده'} است: «${inv.approval.reason}». تا دوباره برای تأیید فرستاده نشود، ثبت نمی‌شود.`
+      );
+    }
     if (inv.status !== 'draft') {
       throw new HttpServiceError(400, 'فقط فاکتورهای پیش‌نویس قابل تأیید هستند.');
     }
@@ -1701,6 +1707,7 @@ export function confirmDraftInvoiceTx(
       ...inv,
       ...(inv.type === 'sale_return' && params.originalInvoiceId ? { originalInvoiceId: params.originalInvoiceId } : {}),
       status: 'confirmed',
+      approval: undefined,
       number: confirmedNumber,
       confirmedAt: nowIso,
       confirmedBy: actor.userId,
@@ -2379,7 +2386,7 @@ export function reverseConfirmedInvoiceTx(
 }
 
 /** Who put the item in the queue. When that was never recorded, the approver counts as its maker. */
-function findReviewItemSubmitter(db: DatabaseSync, businessId: string, reviewId: string): string | undefined {
+export function findReviewItemSubmitter(db: DatabaseSync, businessId: string, reviewId: string): string | undefined {
   const row = db
     .prepare(
       `SELECT user_id FROM audit_logs
@@ -2639,7 +2646,7 @@ export function discardDraftInvoiceTx(db: DatabaseSync, actor: LifecycleActor, i
     if (!auth.permissions.includes('finance.journal.create') && !isOwnSale) {
       throw new HttpServiceError(403, 'فقط پیش‌نویس فروش خودتان یا مشتری تخصیص‌یافته به شما قابل لغو است.');
     }
-    if (row.status !== 'draft') {
+    if (row.status !== 'draft' && row.status !== 'rejected') {
       throw new HttpServiceError(400, 'اسناد ثبت‌قطعی را نمی‌توان حذف کرد؛ از گزینه «برگردان» استفاده کنید.');
     }
     db.prepare('DELETE FROM invoices WHERE id = ? AND business_id = ?').run(invoiceId, actor.businessId);

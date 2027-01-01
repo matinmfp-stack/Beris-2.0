@@ -16,6 +16,7 @@ import {
   createWorkTaskTx,
   decideAiMissionTx,
   decideApprovalTx,
+  sendForApprovalAgainTx,
   getWorkCenterInbox,
   listAiMissions,
   listEnhancedHandoffs,
@@ -212,6 +213,30 @@ export function registerWorkCenterRoutes(app: Express): void {
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       sendRouteError(res, err, 'خطا در ثبت تصمیم تأیید.');
+    }
+  });
+
+  app.post('/api/work-center/approvals/:invoiceId/send-again', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: sendForApprovalAgainTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            String(req.params.invoiceId)
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در فرستادن دوباره برای تأیید.');
     }
   });
 

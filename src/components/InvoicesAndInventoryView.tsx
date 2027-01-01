@@ -17,6 +17,7 @@ import {
   computeProfitAndLoss,
   invoiceOpenBalanceRial,
 } from '../engine/accounting.ts';
+import { invoiceStatusLabelFa, wasSentBack } from '../engine/approvals.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, rialToToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
@@ -36,6 +37,8 @@ interface InvoicesViewProps {
   onCreateReturn: () => void;
   onCreateExpense?: () => void;
   onConfirmDraft: (id: string) => void;
+  /** Sends a returned or rejected draft for approval again. */
+  onSendAgain?: (id: string) => void;
   onConvertToInvoice?: (id: string) => void;
   onReverseInvoice: (id: string) => void;
   onSelectInvoice: (inv: InvoiceRecord) => void;
@@ -54,6 +57,7 @@ export function InvoicesListView({
   onCreateReturn,
   onCreateExpense,
   onConfirmDraft,
+  onSendAgain,
   onConvertToInvoice,
   onReverseInvoice,
   onSelectInvoice,
@@ -61,7 +65,7 @@ export function InvoicesListView({
   details,
   detailsHint,
 }: InvoicesViewProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'draft' | 'reversed'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'draft' | 'sent_back' | 'reversed'>('all');
   const [subSection, setSubSection] = useState<'invoices' | 'expenses'>('invoices');
 
   const baseList = useMemo(() => {
@@ -72,7 +76,8 @@ export function InvoicesListView({
           ? inv.type === 'sale' || inv.type === 'sale_return'
           : inv.type === 'purchase' || inv.type === 'purchase_return';
       if (!isModeMatch) return false;
-      if (statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'sent_back' ? !wasSentBack(inv) : statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'draft' && wasSentBack(inv)) return false;
       if (matches && !matches(inv.partyName) && !matches(inv.number)) {
         return false;
       }
@@ -95,17 +100,17 @@ export function InvoicesListView({
     }
     return { totalAmount: amount, totalRemaining: remaining };
   }, [workspace.invoices, mode]);
-  const draftCount = useMemo(
-    () =>
-      workspace.invoices.filter(
-        (inv) =>
-          inv.status === 'draft' &&
-          (mode === 'sales'
-            ? inv.type === 'sale' || inv.type === 'sale_return'
-            : inv.type === 'purchase' || inv.type === 'purchase_return')
-      ).length,
-    [workspace.invoices, mode]
-  );
+  const { draftCount, sentBackCount } = useMemo(() => {
+    let draftCount = 0;
+    let sentBackCount = 0;
+    for (const inv of workspace.invoices) {
+      const isSale = inv.type === 'sale' || inv.type === 'sale_return';
+      if (isSale !== (mode === 'sales')) continue;
+      if (wasSentBack(inv)) sentBackCount += 1;
+      else if (inv.status === 'draft') draftCount += 1;
+    }
+    return { draftCount, sentBackCount };
+  }, [workspace.invoices, mode]);
 
   return (
     <div className="space-y-5 pb-8">
@@ -194,6 +199,9 @@ export function InvoicesListView({
                   id: 'draft' as const,
                   label: draftCount > 0 ? `پیش‌نویس منتظر تأیید (${toPersianDigits(draftCount)})` : 'پیش‌نویس',
                 },
+                ...(sentBackCount > 0 || statusFilter === 'sent_back'
+                  ? [{ id: 'sent_back' as const, label: `برگشت‌خورده یا ردشده (${toPersianDigits(sentBackCount)})` }]
+                  : []),
                 { id: 'reversed' as const, label: 'برگردان' },
               ].map((st) => (
                 <button
@@ -268,7 +276,7 @@ export function InvoicesListView({
                               : 'bg-red-500/12 text-red-700 dark:text-red-300'
                       }`}
                     >
-                      {inv.status === 'confirmed' ? 'ثبت قطعی' : inv.status === 'draft' ? 'پیش‌نویس' : inv.status === 'converted' ? 'تبدیل‌شده به فاکتور' : 'برگردان شده'}
+                      {invoiceStatusLabelFa(inv)}
                     </span>
                     {(inv.type === 'sale_return' || inv.type === 'purchase_return') && (
                       <span className="text-[12px] px-2 py-0.5 rounded-md bg-black/5 dark:bg-white/10">
@@ -295,6 +303,11 @@ export function InvoicesListView({
                       </>
                     )}
                   </div>
+                  {wasSentBack(inv) && inv.approval && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1">
+                      {inv.approval.decidedByName}: {inv.approval.reason}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
@@ -305,7 +318,19 @@ export function InvoicesListView({
                       <SourceTraceButton trace={inv.trace} onInspect={onInspectTrace} />
                     </div>
                   </div>
-                  {inv.status === 'draft' && (
+                  {wasSentBack(inv) && onSendAgain && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSendAgain(inv.id);
+                      }}
+                      className="min-h-[38px] px-4 rounded-full border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
+                    >
+                      فرستادن دوباره برای تأیید
+                    </button>
+                  )}
+                  {inv.status === 'draft' && !wasSentBack(inv) && (
                     <button
                       type="button"
                       onClick={(e) => {

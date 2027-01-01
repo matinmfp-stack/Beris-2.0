@@ -33,6 +33,7 @@ import {
   monthlyNetSalesRial,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
+import { awaitsApproval } from '../engine/approvals.ts';
 import { biAccessFromAuth, type BiData } from '../engine/biQuery.ts';
 import { jalaliDateLabel, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
@@ -308,7 +309,7 @@ export function TodayPulseView({
     [partyBalances]
   );
   const draftInvoices = useMemo(
-    () => workspace.invoices.filter((i) => i.status === 'draft'),
+    () => workspace.invoices.filter(awaitsApproval),
     [workspace.invoices]
   );
   const recentConfirmed = useMemo(

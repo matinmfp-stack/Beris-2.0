@@ -323,15 +323,17 @@ export function WorkCenterDetailPanel({
                   {item.approval.onApproveEffectFa}
                 </div>
                 <div className="text-[var(--text-secondary)] leading-relaxed">
-                  <strong className="text-[var(--text-primary)]">{t('در صورت رد:', 'On reject:')}</strong>{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {item.approval.canReject ? t('در صورت رد:', 'On reject:') : t('در صورت برگشت:', 'On return:')}
+                  </strong>{' '}
                   {item.approval.onRejectEffectFa}
                 </div>
               </section>
 
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
-                <label className="block space-y-1">
+                {(item.approval.canReject || item.approval.canRequestChanges) && <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {t('دلیل رد یا درخواست اصلاح (الزامی برای رد/اصلاح)', 'Reason for reject or changes (required)')}
+                    {t('دلیل رد یا برگشت برای اصلاح (الزامی)', 'Reason for rejecting or returning (required)')}
                   </span>
                   <textarea
                     rows={2}
@@ -340,13 +342,18 @@ export function WorkCenterDetailPanel({
                     placeholder={t('دلیل تصمیم خود را شفاف بنویسید…', 'Enter clear rationale…')}
                     className="w-full rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
                   />
-                </label>
+                </label>}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy || !item.approval.canApprove}
+                    disabled={busy || (item.approval.domainKind === 'ocr_review' ? !onOpenRelatedModule : !item.approval.canApprove)}
                     onClick={async () => {
+                      // A photo is checked field by field on its own page; it is never approved from here.
+                      if (item.approval!.domainKind === 'ocr_review') {
+                        onOpenRelatedModule?.(item);
+                        return;
+                      }
                       await submit(() =>
                         onDecideApproval({
                           domainKind: item.approval!.domainKind,
@@ -359,9 +366,9 @@ export function WorkCenterDetailPanel({
                     className="min-h-[40px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>{t('تأیید نهایی', 'Approve')}</span>
+                    <span>{item.approval.domainKind === 'ocr_review' ? t('بررسی عکس', 'Review photo') : t('تأیید نهایی', 'Approve')}</span>
                   </button>
-                  <button
+                  {item.approval.canRequestChanges && <button
                     type="button"
                     disabled={busy}
                     onClick={async () => {
@@ -379,9 +386,9 @@ export function WorkCenterDetailPanel({
                     className="min-h-[40px] px-3.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t('درخواست اصلاح', 'Request Changes')}</span>
-                  </button>
-                  <button
+                    <span>{t('برگشت برای اصلاح', 'Return for Changes')}</span>
+                  </button>}
+                  {item.approval.canReject && <button
                     type="button"
                     disabled={busy}
                     onClick={async () => {
@@ -400,7 +407,7 @@ export function WorkCenterDetailPanel({
                   >
                     <XCircle className="w-3.5 h-3.5" />
                     <span>{t('رد با دلیل', 'Reject')}</span>
-                  </button>
+                  </button>}
                 </div>
 
                 {!item.approval.canApprove && item.approval.blockedReasonFa && (

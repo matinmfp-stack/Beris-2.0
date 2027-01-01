@@ -173,10 +173,13 @@ export interface WorkApprovalItem {
   onApproveEffectFa: string;
   onRejectEffectFa: string;
   canApprove: boolean;
+  /** Whether the server would accept these decisions from this person now; the buttons follow them. */
+  canReject: boolean;
+  canRequestChanges: boolean;
   blockedReasonFa?: string;
   isSelfApprovalBlocked: boolean;
   requiresSecondApprover: boolean;
-  documentStage: LifecycleStage | 'pending' | 'accountant_review' | 'draft' | 'approved' | 'posted';
+  documentStage: LifecycleStage | 'pending' | 'pending_approval' | 'accountant_review' | 'draft' | 'approved' | 'posted';
   scopeWarehouseId?: string;
   createdAtIso: string;
   dueDateIso?: string;

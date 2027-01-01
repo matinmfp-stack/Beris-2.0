@@ -288,7 +288,18 @@ export interface InstitutionalContract {
 export type InvoiceType = 'sale' | 'purchase' | 'sale_return' | 'purchase_return';
 export type DocKind = 'invoice' | 'quote' | 'proforma' | 'order';
 /** `converted`: a quote, proforma or order that has become an invoice; it is closed and never posted itself. */
-export type InvoiceStatus = 'draft' | 'confirmed' | 'reversed' | 'converted';
+/** `rejected`: refused by an approver; it posts nothing and waits for its maker to send it again or drop it. */
+export type InvoiceStatus = 'draft' | 'confirmed' | 'reversed' | 'converted' | 'rejected';
+
+/** The last decision about a draft. A `returned` draft cannot be approved until its maker sends it again. */
+export interface ApprovalRequest {
+  status: 'requested' | 'returned' | 'rejected';
+  reason: string;
+  decidedBy: string;
+  decidedByName: string;
+  decidedAtIso: string;
+  sentAgainAtIso?: string;
+}
 export type PaymentType = 'cash' | 'bank' | 'credit' | 'check' | 'mixed';
 
 export interface InvoiceLineInput {
@@ -409,6 +420,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   /** What is still unpaid after settlements; the server sets it when a settlement was allocated to the invoice. */
   openBalanceRial?: number;
   status: InvoiceStatus;
+  /** Absent until somebody returns or rejects the draft. */
+  approval?: ApprovalRequest;
   partyId: string;
   partyName: string;
   issueDateIso: string;
@@ -598,6 +611,7 @@ export interface OcrReviewItem {
   computedCheck?: ComputedInvoice;
   fields: ReviewField[];
   status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
   verifiedFields?: string[];
   createdAt: string;
   providerName: string;

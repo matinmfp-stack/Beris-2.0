@@ -1,4 +1,5 @@
 import { invoiceOpenBalanceRial } from '../engine/accounting.ts';
+import { invoiceStatusLabelFa } from '../engine/approvals.ts';
 import { jalaliDateLabel } from '../engine/jalali.ts';
 import { rialToToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
@@ -53,7 +54,7 @@ export function downloadBusinessExcelWorkbook(params: {
   const invoiceRows = params.invoices.map((inv) => [
     inv.number,
     inv.type === 'sale' ? 'فروش' : inv.type === 'purchase' ? 'خرید' : 'برگشت',
-    inv.status === 'confirmed' ? 'ثبت قطعی' : inv.status === 'draft' ? 'پیش‌نویس' : inv.status === 'converted' ? 'تبدیل‌شده' : 'برگردان',
+    invoiceStatusLabelFa(inv),
     inv.partyName,
     jalaliDateLabel(inv.issueDateIso),
     jalaliDateLabel(inv.dueDateIso),

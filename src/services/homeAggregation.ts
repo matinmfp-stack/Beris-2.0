@@ -8,6 +8,7 @@ import {
   getCheckReminderStage,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
+import { wasSentBack } from '../engine/approvals.ts';
 import { computeAnomalyAndCollusionRadar } from '../engine/governance.ts';
 import { computeFourBucketStock, findExpiringBatches, isLowStock } from '../engine/inventory.ts';
 import { diffDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
@@ -401,7 +402,7 @@ export function buildHomeDataBundle(
   }
 
   const pendingReviews = workspace.reviewQueue.filter((r) => r.status === 'pending');
-  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft');
+  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft' && !wasSentBack(i));
   const lowStockProducts = workspace.products.filter(isLowStock);
   const matchIssues = needsMatchIssues ? performThreeWayMatch(scopedInvoices, workspace.products) : [];
   const scopedBatches =
@@ -1725,21 +1726,24 @@ export function buildPersonalWorkspaceBundle(params: {
   }
 
   for (const inv of workspace.invoices) {
-    if (inv.status !== 'draft') continue;
+    const sentBack = wasSentBack(inv);
+    if (inv.status !== 'draft' && !sentBack) continue;
     if (inv.createdBy !== currentUserId) {
       continue;
     }
     tasks.push({
       id: `task_inv_${inv.id}`,
       source: 'draft_invoice',
-      titleFa: `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
+      titleFa: sentBack
+        ? `${inv.number} (${inv.partyName}) ${inv.status === 'rejected' ? 'رد شد' : 'برای اصلاح برگشت'}: ${inv.approval?.reason ?? ''}`
+        : `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
       metaFa: `${jalaliDateLabel(inv.issueDateIso)} · ${formatToman(inv.grandTotalRial)}`,
       dueDateIso: inv.dueDateIso,
       severity: 'high',
       bucket: diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
       isCompleted: false,
       amountRial: inv.grandTotalRial,
-      target: { pillar: 'workflow', subTarget: 'approvals' },
+      target: { pillar: 'workflow', subTarget: !sentBack ? 'approvals' : inv.type.startsWith('purchase') ? 'purchases' : 'sales' },
       trace: inv.trace,
     });
   }
@@ -1814,7 +1818,7 @@ export function buildPersonalWorkspaceBundle(params: {
     return { ok: true };
   };
 
-  for (const inv of workspace.invoices.filter((i) => i.status === 'draft').slice(0, 5)) {
+  for (const inv of workspace.invoices.filter((i) => i.status === 'draft' && !wasSentBack(i)).slice(0, 5)) {
     const auth = canUserApproveAmount(inv.grandTotalRial);
     approvals.push({
       id: `app_inv_${inv.id}`,

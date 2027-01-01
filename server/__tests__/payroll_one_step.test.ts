@@ -44,8 +44,10 @@ it('WRK-10: a reject after approval is refused, changes nothing and leaves no au
 
   const other = await newList('1405/03');
   await move(other, 'accountant_review');
-  const rejected = await decide(other, 'reject');
-  expect([rejected.status, rejected.body.newStage, statusOf(other)]).toEqual([200, 'draft', 'draft']);
+  // A payroll list is never thrown away; it goes back to its maker with the reason (WRK-03).
+  expect([(await decide(other, 'reject')).status, statusOf(other)]).toEqual([409, 'accountant_review']);
+  const returned = await decide(other, 'request_changes');
+  expect([returned.status, returned.body.newStage, statusOf(other)]).toEqual([200, 'draft', 'draft']);
 });
 
 it('WRK-10: paying and posting happen once however many requests arrive together', async () => {

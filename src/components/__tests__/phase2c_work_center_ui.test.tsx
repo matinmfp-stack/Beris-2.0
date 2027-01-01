@@ -101,6 +101,8 @@ function makeFixture(overrides: Partial<WorkCenterInboxResponse> = {}): WorkCent
           onApproveEffectFa: 'سند در دفتر کل ثبت می‌شود.',
           onRejectEffectFa: 'پیش‌نویس باقی می‌ماند.',
           canApprove: false,
+          canReject: true,
+          canRequestChanges: true,
           blockedReasonFa: 'مبلغ از سقف تأیید فردی بیشتر است.',
           isSelfApprovalBlocked: false,
           requiresSecondApprover: true,

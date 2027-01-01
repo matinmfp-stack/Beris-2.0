@@ -22,6 +22,7 @@ import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { chequeClearedQuestion } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
+import { wasSentBack } from '../engine/approvals.ts';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 
@@ -39,6 +40,8 @@ interface DetailPanelProps {
   onChangeCheckStatus: (checkId: string, nextStatus: CheckStatus, endorsedToPartyId?: string) => Promise<void>;
   onSendReminder: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
   onConfirmDraft: (invoiceId: string) => Promise<void>;
+  onSendAgain?: (invoiceId: string) => Promise<void>;
+  onDiscardDraft?: (invoiceId: string) => Promise<void>;
   onReverseInvoice: (invoiceId: string) => Promise<void>;
 }
 
@@ -50,6 +53,8 @@ export function DetailPanel({
   onChangeCheckStatus,
   onSendReminder,
   onConfirmDraft,
+  onSendAgain,
+  onDiscardDraft,
   onReverseInvoice,
 }: DetailPanelProps) {
   const [endorsePartyId, setEndorsePartyId] = useState(parties.find((p) => p.type === 'supplier')?.id ?? parties[0]?.id ?? '');
@@ -326,7 +331,34 @@ export function DetailPanel({
                   </div>
                 </div>
 
-                {item.invoice.status === 'draft' && (item.invoice.docKind ?? 'invoice') === 'invoice' && (
+                {wasSentBack(item.invoice) && item.invoice.approval && (
+                  <div className="space-y-2.5">
+                    <p className="p-3 rounded-xl bg-[var(--status-danger)]/10 text-[var(--status-danger)] text-xs leading-relaxed">
+                      {item.invoice.approval.decidedByName} این سند را{' '}
+                      {item.invoice.status === 'rejected' ? 'رد کرد' : 'برای اصلاح برگرداند'}: «{item.invoice.approval.reason}»
+                    </p>
+                    {onSendAgain && (
+                      <button
+                        type="button"
+                        onClick={() => void onSendAgain(item.invoice.id)}
+                        className="w-full min-h-[42px] rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        فرستادن دوباره برای تأیید
+                      </button>
+                    )}
+                    {onDiscardDraft && (
+                      <ConfirmAction
+                        question="این سند ثبت نشده است. حذف شود؟"
+                        confirmLabel="بله، حذف شود"
+                        onConfirm={() => onDiscardDraft(item.invoice.id)}
+                        className="w-full min-h-[40px] rounded-full border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
+                      >
+                        حذف پیش‌نویس
+                      </ConfirmAction>
+                    )}
+                  </div>
+                )}
+                {item.invoice.status === 'draft' && !wasSentBack(item.invoice) && (item.invoice.docKind ?? 'invoice') === 'invoice' && (
                   <button
                     type="button"
                     onClick={() => onConfirmDraft(item.invoice.id)}

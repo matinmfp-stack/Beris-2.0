@@ -47,6 +47,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
+import { awaitsApproval } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { isLowStock } from './engine/inventory.ts';
 import { todayIsoDate } from './engine/jalali.ts';
@@ -1061,6 +1062,16 @@ export default function App() {
     });
   };
 
+  const handleSendAgain = async (invoiceId: string) => {
+    try {
+      const res = await apiMutate(`/api/work-center/approvals/${invoiceId}/send-again`, 'POST', {}, 'فرستادن دوباره برای تأیید');
+      setDetailItem(null);
+      showToast(String(res?.statusMessage ?? '') || i18n.t('دوباره برای تأیید فرستاده شد.', 'Sent for approval again.'), { tone: 'success' });
+    } catch (err) {
+      showFailure(err, 'خطا در فرستادن دوباره');
+    }
+  };
+
   const handleConvertToInvoice = async (invoiceId: string) => {
     try {
       const res = await apiMutate(`/api/invoices/${invoiceId}/convert`, 'POST', {}, 'تبدیل به فاکتور قطعی');
@@ -1504,7 +1515,7 @@ export default function App() {
       else if (c.status === 'bounced') bouncedChecks++;
     }
     let draftInvoices = 0;
-    for (const i of wsInvoices ?? []) if (i.status === 'draft') draftInvoices++;
+    for (const i of wsInvoices ?? []) if (awaitsApproval(i)) draftInvoices++;
     let openApprovalHandoffs = 0;
     for (const pod of wsWorkPods ?? []) {
       for (const item of pod.items) {
@@ -2337,7 +2348,7 @@ export default function App() {
                         onRefreshWorkspace={async () => {
                           if (token) await fetchWorkspace(token);
                         }}
-                        onToast={(msg) => showToast(msg)}
+                        onToast={(msg) => showToast(msg, { tone: 'success' })}
                       />
                     )}
 
@@ -2576,6 +2587,7 @@ export default function App() {
                           onCreateReturn={() => setQuickModal(workflowTab === 'sales' ? 'sale_return' : 'purchase_return')}
                           onCreateExpense={() => setQuickModal('expense')}
                           onConfirmDraft={handleConfirmDraft}
+                          onSendAgain={handleSendAgain}
                           onConvertToInvoice={handleConvertToInvoice}
                           onReverseInvoice={handleReverseInvoice}
                           onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
@@ -3095,6 +3107,11 @@ export default function App() {
             showToast('یادآوری ثبت شد ✓');
           }}
           onConfirmDraft={handleConfirmDraft}
+          onSendAgain={handleSendAgain}
+          onDiscardDraft={async (invoiceId) => {
+            await handleDiscardDraft(invoiceId);
+            setDetailItem(null);
+          }}
           onReverseInvoice={handleReverseInvoice}
         />
 
