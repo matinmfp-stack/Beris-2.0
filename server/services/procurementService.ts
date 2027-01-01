@@ -16,7 +16,7 @@ import { refreshProductCostTx } from './inventoryAdjustmentService.ts';
 import { assertKeepsStock, BUY_BY_INVOICE_FA } from './catalogKindService.ts';
 import { postReturnedDeliveryCostTx } from './deliveryCostService.ts';
 import { HttpServiceError, insertExactIntegerLayers, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { listReceiptConflicts, loadUninvoicedReceipts } from './receiptLinkService.ts';
+import { assertNotStockedByInvoice, listReceiptConflicts, loadUninvoicedReceipts } from './receiptLinkService.ts';
 import { runInTransaction } from './transaction.ts';
 
 export interface ProcurementLineItem {
@@ -531,6 +531,8 @@ export function postGoodsReceiptTx(
       expiryDateIso?: string;
     }>;
     notes?: string;
+    /** A person's answer that an earlier purchase invoice of the same goods was another purchase. */
+    separateFromInvoices?: boolean;
   }
 ) {
   assertActorHolds(db, actor, ['inventory.receipt.confirm'], 'فقط انباردار، خریدار یا مدیر سیستم مجاز به ثبت رسید کالا (GRN) است.');
@@ -610,6 +612,7 @@ export function postGoodsReceiptTx(
     if (submittedProductIds.some((id) => !id) || new Set(submittedProductIds).size !== submittedProductIds.length) {
       throw new HttpServiceError(400, 'هر کالا باید فقط یک‌بار در رسید کالا درج شود.');
     }
+    assertNotStockedByInvoice(db, actor.businessId, supplier.id, submittedProductIds, params.separateFromInvoices);
 
     const previouslyReceivedByProduct = new Map<string, number>();
     if (purchaseOrder) {
@@ -857,7 +860,7 @@ export function postGoodsReceiptTx(
       action: 'ثبت رسید کالا (GRN)',
       targetType: 'goods_receipt_note',
       targetId: id,
-      summary: `رسید ${number} از «${supplier.name}» ثبت شد (${hasQuarantine ? 'بخشی در قرنطینه کنترل کیفیت' : 'موجود شد'})`,
+      summary: `رسید ${number} از «${supplier.name}» ثبت شد (${hasQuarantine ? 'بخشی در قرنطینه کنترل کیفیت' : 'موجود شد'})${params.separateFromInvoices === true ? '؛ جدا از فاکتورهای پیشین اعلام شد' : ''}`,
     });
 
     return { id, number, status: grnStatus, totalReceivedValueRial, lines: resolvedLines };

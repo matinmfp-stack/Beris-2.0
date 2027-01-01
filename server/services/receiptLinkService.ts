@@ -85,6 +85,40 @@ export function assertNoReceiptConflict(
   );
 }
 
+/**
+ * The other direction: a receipt must not add goods a confirmed purchase invoice already put in stock.
+ * Posting a receipt answers the question for every invoice recorded before it, so each invoice is asked about once.
+ */
+export function assertNotStockedByInvoice(
+  db: DatabaseSync,
+  businessId: string,
+  supplierId: string,
+  productIds: string[],
+  separateFromInvoices?: boolean
+): void {
+  if (separateFromInvoices === true) return;
+  const invoices = db
+    .prepare(
+      `SELECT DISTINCT i.id, i.number, json_extract(i.data_json, '$.issueDateIso') AS issueDateIso
+       FROM stock_valuation_layers l
+       JOIN invoices i ON i.id = l.source_id AND i.business_id = l.business_id
+       WHERE l.business_id = ? AND l.source_type = 'purchase' AND l.product_id IN (SELECT value FROM json_each(?))
+         AND i.type = 'purchase' AND i.status = 'confirmed' AND i.party_id = ?
+         AND l.created_at > COALESCE((
+           SELECT MAX(g.created_at_iso) FROM goods_receipt_notes g, json_each(g.lines_json) line
+           WHERE g.business_id = l.business_id AND g.supplier_id = i.party_id
+             AND json_extract(line.value, '$.productId') = l.product_id), '')
+       ORDER BY i.number`
+    )
+    .all(businessId, JSON.stringify(productIds), supplierId) as Array<{ id: string; number: string; issueDateIso: string | null }>;
+  if (invoices.length === 0) return;
+  throw new HttpServiceError(
+    409,
+    `فاکتور خرید ${invoices.map((i) => i.number).join('، ')} کالاهای این رسید را از همین تأمین‌کننده پیش‌تر وارد انبار کرده است. اگر این همان خرید است، رسید لازم نیست و موجودی درست است؛ اگر خرید دیگری است، جداگانه بودن آن را تأیید کنید.`,
+    { stockedInvoices: invoices }
+  );
+}
+
 /** Draft purchase invoices that cannot be confirmed until someone says what they are. */
 export function listReceiptConflicts(db: DatabaseSync, businessId: string) {
   const drafts = db

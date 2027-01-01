@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JournalLine } from '../../../src/engine/types.ts';
 import { runMigrations } from '../../migrations.ts';
-import { confirmDraftInvoiceTx, createInvoiceTx, HttpServiceError } from '../invoiceLifecycleService.ts';
+import { confirmDraftInvoiceTx, createInvoiceTx, HttpServiceError, reverseConfirmedInvoiceTx } from '../invoiceLifecycleService.ts';
 import { createPurchaseOrderTx, getProcurementOverview, postGoodsReceiptTx, runThreeWayMatchTx } from '../procurementService.ts';
 import { createReceiptInvoiceDraftTx } from '../receiptLinkService.ts';
 
@@ -102,5 +102,66 @@ describe('a purchase invoice for goods that already have a receipt', () => {
     runThreeWayMatchTx(db, actor, { poId: poId!, grnId, invoiceId: draft.id });
     confirmDraftInvoiceTx(db, { actor, invoiceId: draft.id });
     expect(stock(db)).toBe(10);
+  });
+});
+
+describe('ACC-06: a receipt for goods a purchase invoice already put in stock', () => {
+  afterEach(() => void vi.useRealTimers());
+  const order = (db: DatabaseSync, qty = 10) =>
+    createPurchaseOrderTx(db, actor, { supplierId: 'pty_s', warehouseId: 'wh', lines: [{ productId: 'prd', qty, unitPriceRial: 100 }] }).id;
+  const receipt = (db: DatabaseSync, poId: string | null, qty: number, over: Record<string, unknown> = {}) =>
+    postGoodsReceiptTx(db, actor, {
+      poId, supplierId: 'pty_s', warehouseId: 'wh', lines: [{ productId: 'prd', acceptedQty: qty, unitCostRial: 100 }], ...over,
+    });
+  const tick = (minute: number) => vi.setSystemTime(new Date(`2026-12-22T09:${String(minute).padStart(2, '0')}:00.000Z`));
+
+  it('is refused with the number of that invoice, and nothing is added twice', () => {
+    for (const withOrder of [true, false]) {
+      const db = makeDb();
+      const poId = withOrder ? order(db) : null;
+      const invoice = buy(db);
+      let error: unknown;
+      try { receipt(db, poId, 10); } catch (e) { error = e; }
+      expect((error as HttpServiceError).statusCode).toBe(409);
+      expect((error as HttpServiceError).message).toContain(invoice.number);
+      expect((error as HttpServiceError).details).toMatchObject({ stockedInvoices: [{ id: invoice.id, number: invoice.number }] });
+      expect(stock(db)).toBe(10);
+      expect(ledger1200(db)).toBe(1000);
+      expect(db.prepare('SELECT COUNT(*) AS c FROM goods_receipt_notes').get()).toEqual({ c: 0 });
+    }
+  });
+
+  it('is accepted once a person says it is another purchase, and that answer holds for later receipts', () => {
+    vi.useFakeTimers();
+    const db = makeDb();
+    tick(1);
+    const poId = order(db);
+    buy(db);
+    tick(2);
+    receipt(db, poId, 4, { separateFromInvoices: true });
+    tick(3);
+    receipt(db, poId, 2);
+    expect(stock(db)).toBe(16);
+    tick(4);
+    buy(db, { separateFromReceipts: true });
+    tick(5);
+    expect(() => receipt(db, poId, 4)).toThrow(HttpServiceError);
+    expect(stock(db)).toBe(26);
+  });
+
+  it('is not asked about other suppliers, drafts, reversed invoices or invoices made from a receipt', () => {
+    vi.useFakeTimers();
+    const db = makeDb();
+    tick(1);
+    buy(db, { partyId: 'pty_s2' });
+    buy(db, { confirmNow: false });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: buy(db).id, reason: 'اشتباه' });
+    tick(2);
+    const first = receipt(db, null, 3);
+    tick(3);
+    confirmDraftInvoiceTx(db, { actor, invoiceId: createReceiptInvoiceDraftTx(db, actor, first.id).invoice.id });
+    tick(4);
+    receipt(db, null, 5);
+    expect(stock(db)).toBe(18);
   });
 });

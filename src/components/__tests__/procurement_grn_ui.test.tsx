@@ -190,6 +190,30 @@ describe('procurement goods receipt UI', () => {
     expect(screen.getByRole('dialog', { name: 'ثبت رسید کالا برای PO-1001' })).toBeTruthy();
   });
 
+  it('ACC-06: asks whether it is another purchase when an invoice already put the goods in stock', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/enterprise/procurement/grns' && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)));
+        return bodies.length === 1
+          ? mockResponse({ error: 'فاکتور خرید F-1 این کالاها را وارد انبار کرده است.', stockedInvoices: [{ id: 'i1', number: 'F-1' }] }, false, 409)
+          : mockResponse({ id: 'grn_1', number: 'GRN-1001', status: 'posted' });
+      }
+      return mockResponse(procurement);
+    });
+    renderProcurement(fetchMock);
+    await screen.findByText('PO-1001');
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت رسید' }));
+    expect(screen.queryByRole('button', { name: 'خرید جداگانه است؛ رسید ثبت شود' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'ثبت نهایی رسید کالا' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'خرید جداگانه است؛ رسید ثبت شود' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[0].separateFromInvoices).toBeUndefined();
+    expect(bodies[1].separateFromInvoices).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('queues a GRN offline with a stable idempotency key and refreshes procurement when the queue drains', async () => {
     let procurementReads = 0;
     const synced = {

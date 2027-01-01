@@ -18,7 +18,7 @@ import {
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
-import { fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
+import { ConflictHttpError, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { GlassCard, GlassSheet } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
@@ -216,6 +216,7 @@ export function EnterpriseOpsView({
   const [grnPoId, setGrnPoId] = useState<string | null>(null);
   const [grnSubmitting, setGrnSubmitting] = useState(false);
   const [grnError, setGrnError] = useState<string | null>(null);
+  const [grnInvoiceConflict, setGrnInvoiceConflict] = useState(false);
   const [grnLineValues, setGrnLineValues] = useState<Record<string, {
     acceptedQty: string;
     quarantinedQty: string;
@@ -423,6 +424,7 @@ export function EnterpriseOpsView({
   const openGoodsReceipt = (po: ProcurementOverview['orders'][number]) => {
     setGrnPoId(po.id);
     setGrnError(null);
+    setGrnInvoiceConflict(false);
     setGrnLineValues(Object.fromEntries(po.lines.map((line) => {
       const remainingQty = Math.max(0, line.qty - getPreviouslyReceivedQty(po.id, line.productId));
       return [line.productId, {
@@ -434,7 +436,7 @@ export function EnterpriseOpsView({
     })));
   };
 
-  const handlePostGoodsReceipt = async () => {
+  const handlePostGoodsReceipt = async (answer: { separateFromInvoices?: true } = {}) => {
     if (!selectedGrnOrder || !procurement?.permissions.canReceive) return;
     const lines = selectedGrnOrder.lines.map((line) => {
       const values = grnLineValues[line.productId] ?? {
@@ -485,6 +487,7 @@ export function EnterpriseOpsView({
 
     setGrnSubmitting(true);
     setGrnError(null);
+    setGrnInvoiceConflict(false);
     try {
       const url = '/api/enterprise/procurement/grns';
       const method = 'POST' as const;
@@ -493,6 +496,7 @@ export function EnterpriseOpsView({
         supplierId: selectedGrnOrder.supplierId,
         warehouseId: selectedGrnOrder.warehouseId,
         lines: receivedLines,
+        ...answer,
       };
       const queueReceipt = (idempotencyKey: string) => {
         if (!onQueueOfflineMutation) return false;
@@ -538,7 +542,9 @@ export function EnterpriseOpsView({
       await notifyOk(
         t('رسید کالا ثبت شد؛ موجودی سالم به‌روزرسانی شد و اقلام قرنطینه در انتظار کنترل کیفیت هستند.', 'Goods receipt posted. Accepted stock was updated and quarantined items await quality review.'),
         'procurement'
-      );    } catch (err) {
+      );
+    } catch (err) {
+      setGrnInvoiceConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.stockedInvoices));
       setGrnError(err instanceof Error ? err.message : t('ثبت رسید کالا ناموفق بود.', 'Goods receipt could not be posted.'));
     } finally {
       setGrnSubmitting(false);
@@ -1622,6 +1628,16 @@ export function EnterpriseOpsView({
               <p role="alert" className="rounded-xl border border-[var(--status-danger)]/35 bg-[var(--status-danger)]/10 p-3 text-xs text-[var(--status-danger)]">
                 {grnError}
               </p>
+            )}
+            {grnInvoiceConflict && (
+              <button
+                type="button"
+                disabled={grnSubmitting}
+                onClick={() => void handlePostGoodsReceipt({ separateFromInvoices: true })}
+                className="w-full min-h-[42px] rounded-xl border border-[var(--border-hairline)] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {t('خرید جداگانه است؛ رسید ثبت شود', 'It is another purchase; post the receipt')}
+              </button>
             )}
           </div>
         )}
