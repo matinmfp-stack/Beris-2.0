@@ -274,7 +274,13 @@ describe('SAL-04: what was delivered can be invoiced, whatever happened to the o
     deliver(db, ship(db, so.id, 4));
     invoice(db, so.id);
     deliver(db, ship(db, so.id, 6));
-    expect(computeInventoryLedgerPosition(db, 'biz_test').pendingDeliveriesRial).toBe(3000);
+    const waiting = (db.prepare("SELECT lines_json FROM journal_entries WHERE business_id = 'biz_test'").all() as Array<{ lines_json: string }>)
+      .flatMap((r) => JSON.parse(r.lines_json) as Array<{ accountCode: string; debitRial: number; creditRial: number }>)
+      .filter((l) => l.accountCode === '1210')
+      .reduce((sum, l) => sum + l.debitRial - l.creditRial, 0);
+    // The first four went to the cost of the sale with their invoice; six wait for theirs.
+    expect(waiting).toBe(3000);
+    expect(computeInventoryLedgerPosition(db, 'biz_test').pendingDeliveriesRial).toBe(0);
   });
 
   it('orders invoiced before deliveries were linked are not offered again', () => {
