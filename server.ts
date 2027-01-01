@@ -55,7 +55,7 @@ import {
   insertAuditLogRow,
   listAllBusinesses,
 } from './server/db.ts';
-import { assertActorAmountLimit, assertActorHolds, resolveActorAuth } from './server/services/actorAuthorization.ts';
+import { assertActorAmountLimit, assertActorHolds, assertAdjustmentValue, resolveActorAuth } from './server/services/actorAuthorization.ts';
 import { requirePermission, requireRole } from './server/services/authorizationService.ts';
 import { sodAudit } from './server/services/actorAuthorization.ts';
 import { isRegistrationOpen, registerBusinessTx } from './server/services/businessRegistrationService.ts';
@@ -86,7 +86,6 @@ import {
   VersionConflictError,
 } from './server/middleware/security.ts';
 import {
-  assertAdjustmentValue,
   registerExtensionRoutes,
   resolveAdjustmentWarehouse,
   warehouseStockQty,

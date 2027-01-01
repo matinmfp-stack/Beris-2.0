@@ -188,6 +188,38 @@ export function enforceSegregationOfDuties(
   };
 }
 
+/** One person corrects stock only up to a value; more than that is for the owner. */
+export function assertAdjustmentValue(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  ctx: EffectivePermissionContext,
+  amountRial: number,
+  refusalFa = 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.'
+): SodException | null {
+  return enforceSegregationOfDuties(db, actor, ctx, {
+    action: 'inventory.adjustment.approve',
+    creatorUserId: actor.userId,
+    amountRial,
+    refusalFa,
+  });
+}
+
+/**
+ * Stock that arrives without a purchase keeps to the same value, whichever form adds it. It is posted
+ * against the opening balance, so whoever keeps the journal is not held to the limit.
+ */
+export function assertUnpurchasedStockValue(db: DatabaseSync, actor: LifecycleActor, amountRial: number): SodException | null {
+  const ctx = resolveActorAuth(db, actor);
+  if (ctx.permissions.includes('finance.journal.post')) return null;
+  return assertAdjustmentValue(
+    db,
+    actor,
+    ctx,
+    amountRial,
+    'ارزش این موجودی از سقف مجاز برای ثبت شما بیشتر است؛ ثبت آن با مالک یا حسابدار است.'
+  );
+}
+
 /** The whole afterJson of an entry that has nothing else to record. */
 export function sodAuditJson(exception: SodException | null): string | undefined {
   return exception ? JSON.stringify(sodAudit(exception)) : undefined;

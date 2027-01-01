@@ -48,7 +48,9 @@ import { requirePermission, requireRole } from '../services/authorizationService
 import {
   assertActorHolds,
   assertActorPermission,
-  enforceSegregationOfDuties,
+  assertAdjustmentValue,
+  assertUnpurchasedStockValue,
+  sodAudit,
   sodAuditJson,
   type SodException,
   assertActorAmountLimit,
@@ -162,21 +164,6 @@ export function resolveAdjustmentWarehouse(
   if (!warehouseId && auth.scopes.warehouseScope === 'all') warehouseId = defaultWarehouseId;
   assertActorPermission(database, actor, 'inventory.adjustment.create', { warehouseId });
   return { auth, warehouseId, defaultWarehouseId, perWarehouse };
-}
-
-/** A correction is recorded and applied by one person, so above the rule's threshold only the owner may do it. */
-export function assertAdjustmentValue(
-  database: DatabaseSync,
-  actor: Actor,
-  auth: EffectivePermissionContext,
-  amountRial: number
-): SodException | null {
-  return enforceSegregationOfDuties(database, actor, auth, {
-    action: 'inventory.adjustment.approve',
-    creatorUserId: actor.userId,
-    amountRial,
-    refusalFa: 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.',
-  });
 }
 
 export function transferStockTx(
@@ -1134,6 +1121,7 @@ export function registerExtensionRoutes(app: Express): void {
             Number.isSafeInteger(Number(costPriceRial)) && Number(costPriceRial) >= 0
               ? Number(costPriceRial)
               : prod.cost_price_rial;
+          const sodException = assertUnpurchasedStockValue(db, s, qtyInt * unitCost);
           const batchObj: ProductBatch = {
             id: `bat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             businessId: s.businessId,
@@ -1234,7 +1222,7 @@ export function registerExtensionRoutes(app: Express): void {
             targetType: 'batch',
             targetId: batchObj.id,
             summary: `ورود ${qtyInt} واحد ${prod.name} (لات ${batchObj.lotNumber})`,
-            afterJson: JSON.stringify(batchObj),
+            afterJson: JSON.stringify({ ...batchObj, ...sodAudit(sodException) }),
           });
 
           return batchObj;

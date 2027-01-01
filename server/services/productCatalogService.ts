@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import type { ProductKind, ProductTechnicalSpec, ProductVariant } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
+import { assertUnpurchasedStockValue } from './actorAuthorization.ts';
 import { addToBatchTx, requireLot } from './batchStockService.ts';
 import { parseProductKind } from './catalogKindService.ts';
 import { postStockValueJournalTx } from './inventoryAdjustmentService.ts';
@@ -272,6 +273,7 @@ export function createProductTx(
     );
 
     if (qty > 0) {
+      assertUnpurchasedStockValue(db, s, qty * costPrice);
       addOpeningStockTx(db, s, {
         productId: id,
         name: String(name).trim(),
