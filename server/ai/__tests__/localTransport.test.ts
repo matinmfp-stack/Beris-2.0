@@ -96,7 +96,7 @@ describe('asking the local model', () => {
 });
 
 describe('pictures and PDF files', () => {
-  const check = '{"partyName":"رضایی","sayadId":"1234567890123456","amountRial":5000}';
+  const check = '{"partyName":"رضایی","sayadId":"1234567890123456","amount":5000,"currency":"rial"}';
 
   it('gives a photo to the vision model', async () => {
     const server = await fake(() => chatAnswer(check));

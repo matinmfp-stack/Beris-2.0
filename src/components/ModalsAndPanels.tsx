@@ -547,6 +547,7 @@ export interface CheckPrefill {
 /** Below this a part read from a photo has to be corrected or confirmed by a person. */
 const PHOTO_CONFIDENCE_FLOOR = 0.85;
 const MISSING_CHEQUE_FIELD_FA: Record<string, string> = {
+  amountRial: 'مبلغ',
   serialNumber: 'شماره سریال',
   bankName: 'نام بانک',
   dueDateIso: 'تاریخ سررسید',

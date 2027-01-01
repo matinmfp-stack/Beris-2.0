@@ -123,6 +123,46 @@ export function resetUserPasswordTx(
 }
 
 /**
+ * A member replaces their own password: the current one is asked for, and every other device is signed out.
+ * `skipCurrent` is for a demo business only, which its owner claims with a first password.
+ */
+export function changeOwnPasswordTx(
+  db: DatabaseSync,
+  actor: LifecycleActor & { jti?: string },
+  input: { currentPassword?: unknown; newPassword?: unknown },
+  options: { skipCurrent?: boolean } = {}
+): { ok: true; revokedSessions: number } {
+  return runInTransaction(db, () => {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id = ? AND business_id = ?').get(actor.userId, actor.businessId) as
+      | { password_hash: string }
+      | undefined;
+    if (!user) throw new HttpServiceError(404, 'کاربر در این کسب‌وکار یافت نشد.');
+    if (!options.skipCurrent && !verifyPassword(String(input.currentPassword ?? ''), user.password_hash)) {
+      throw new HttpServiceError(403, 'رمز فعلی درست نیست.', { code: 'WRONG_PASSWORD' });
+    }
+    const next = assertPassword(input.newPassword);
+    if (verifyPassword(next, user.password_hash)) {
+      throw new HttpServiceError(400, 'رمز تازه باید با رمز فعلی فرق داشته باشد.');
+    }
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ? AND business_id = ?').run(
+      hashPassword(next), actor.userId, actor.businessId
+    );
+    const revokedSessions = revokeAllUserSessions(db, actor.userId, actor.businessId, actor.jti);
+    insertAuditLogRow(db, {
+      businessId: actor.businessId,
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'تغییر رمز شخصی',
+      targetType: 'user',
+      targetId: actor.userId,
+      summary: `«${actor.name}» رمز خود را عوض کرد؛ خروج از ${revokedSessions} نشست دیگر`,
+    });
+    return { ok: true, revokedSessions };
+  });
+}
+
+/**
  * Called by login once the password is verified. An account still on a temporary password gets no session
  * until the same request also brings the member's own password.
  */

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import {
   ACCOUNT_NAMES,
   assertJournalBalanced,
@@ -34,6 +34,7 @@ import type {
   ProductBatch,
   UserRole,
   Warehouse,
+  PartyType,
 } from '../../src/engine/types.ts';
 import {
   anomalyRunSummary,
@@ -50,7 +51,10 @@ import {
   enforceSegregationOfDuties,
   sodAuditJson,
   type SodException,
+  assertActorAmountLimit,
+  resolveActorAuth,
 } from '../services/actorAuthorization.ts';
+import { assertCanEditParty } from '../services/partyAccess.ts';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
 import { appendAuditLog, db, getBusinessById, insertAuditLogRow } from '../db.ts';
 import { createRateLimiter } from '../middleware/security.ts';
@@ -478,6 +482,8 @@ export function createManualJournalTx(
     createdAt: new Date().toISOString(),
   };
   const totalDebit = cleanLines.reduce((acc, l) => acc + l.debitRial, 0);
+  // Whoever writes a manual entry posts it alone: nobody else has looked at it.
+  assertActorAmountLimit(resolveActorAuth(database, actor), totalDebit);
 
   return runInTransaction(database, () => {
     database
@@ -1390,15 +1396,26 @@ export function registerExtensionRoutes(app: Express): void {
       }
 
       try {
-        const entry = createManualJournalTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
-          dateIso: String(dateIso),
-          description: String(description).trim(),
-          lines,
-          lockedUntilIso: biz.settings.lockedUntilIso,
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: {
+              entry: createManualJournalTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
+                dateIso: String(dateIso),
+                description: String(description).trim(),
+                lines,
+                lockedUntilIso: biz.settings.lockedUntilIso,
+              }),
+            },
+          }),
         });
-        res.json({ entry });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'خطا در ثبت سند حسابداری.' });
+        res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : 'خطا در ثبت سند حسابداری.' });
       }
     }
   );
@@ -1482,6 +1499,22 @@ export function registerExtensionRoutes(app: Express): void {
   );
 
   // 9. Payment Promises Tracking
+  type PromiseParty = { id: string; name: string; type: PartyType; assigned_salesperson_id: string | null };
+  /** Answers 403 when the party is outside this person's work. */
+  const refusedParty = (
+    s: NonNullable<AuthenticatedRequest['session']>,
+    party: Pick<PromiseParty, 'type' | 'assigned_salesperson_id'>,
+    res: Response
+  ): boolean => {
+    try {
+      assertCanEditParty(db, s, { type: party.type, assignedSalespersonId: party.assigned_salesperson_id });
+      return false;
+    } catch (err) {
+      if (!(err instanceof HttpServiceError)) throw err;
+      res.status(err.statusCode).json({ error: err.message });
+      return true;
+    }
+  };
   app.post(
     '/api/checks/promises',
     requireAuth,
@@ -1490,10 +1523,15 @@ export function registerExtensionRoutes(app: Express): void {
       const s = req.session!;
       const { partyId, checkId, promisedDateIso = todayIsoDate(), amountRial, notes = '' } = req.body ?? {};
       const party = db
-        .prepare('SELECT id, name FROM parties WHERE id = ? AND business_id = ?')
-        .get(String(partyId), s.businessId) as { id: string; name: string } | undefined;
+        .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
+        .get(String(partyId), s.businessId) as PromiseParty | undefined;
       if (!party) {
         res.status(400).json({ error: 'طرف‌حساب انتخاب‌شده یافت نشد.' });
+        return;
+      }
+      if (refusedParty(s, party, res)) return;
+      if (checkId && !db.prepare('SELECT 1 FROM checks WHERE id = ? AND business_id = ?').get(String(checkId), s.businessId)) {
+        res.status(400).json({ error: 'چک انتخاب‌شده یافت نشد.' });
         return;
       }
       const amt = Number(amountRial);
@@ -1555,12 +1593,19 @@ export function registerExtensionRoutes(app: Express): void {
       const nextStatus: PaymentPromise['status'] =
         status === 'kept' ? 'kept' : status === 'broken' ? 'broken' : 'open';
       const existing = db
-        .prepare('SELECT id, party_name FROM payment_promises WHERE id = ? AND business_id = ?')
-        .get(String(req.params.id), s.businessId) as { id: string; party_name: string } | undefined;
+        .prepare(
+          `SELECT pp.id, pp.party_name, p.type, p.assigned_salesperson_id
+           FROM payment_promises pp LEFT JOIN parties p ON p.id = pp.party_id AND p.business_id = pp.business_id
+           WHERE pp.id = ? AND pp.business_id = ?`
+        )
+        .get(String(req.params.id), s.businessId) as
+        | (Pick<PromiseParty, 'id' | 'assigned_salesperson_id'> & { party_name: string; type: PartyType | null })
+        | undefined;
       if (!existing) {
         res.status(404).json({ error: 'قول پرداخت یافت نشد.' });
         return;
       }
+      if (refusedParty(s, { type: existing.type ?? 'customer', assigned_salesperson_id: existing.assigned_salesperson_id }, res)) return;
 
       db.prepare('UPDATE payment_promises SET status = ? WHERE id = ? AND business_id = ?').run(
         nextStatus,

@@ -218,7 +218,11 @@ export function assertActorPolicy(
   input: { amountRial?: number; warehouseId?: string; customerGroupId?: string; action: 'create_draft' | 'approve_posting' }
 ): { requiresSecondApprover: boolean } {
   const policy = loadUserPolicyRow(db, actor.businessId, actor.userId);
-  if (!policy) return { requiresSecondApprover: false };
+  if (!policy) {
+    // No policy row means no ceiling, shift or warehouse to check against, so only the owner may go on.
+    if (ctx.isOwnerOrAdmin) return { requiresSecondApprover: false };
+    throw new HttpServiceError(403, 'سیاست دسترسی شما هنوز تعیین نشده است؛ مالک کسب‌وکار باید آن را ثبت کند.');
+  }
   const result = evaluateUserPolicyAction({
     policy: {
       ...policy,

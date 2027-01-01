@@ -25,8 +25,8 @@ export function runWithRequestContext<T>(store: RequestContextStore, fn: () => T
 export function attachRequestContext(req: Request, res: Response, next: NextFunction): void {
   const incomingId = req.header('x-request-id')?.trim();
   const requestId = incomingId && incomingId.length <= 80 ? incomingId : `req_${crypto.randomUUID()}`;
-  const forwarded = req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  const ipAddress = forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+  // Express reads X-Forwarded-For here only as far as `trust proxy` allows.
+  const ipAddress = req.ip || req.socket?.remoteAddress || 'unknown';
   const actorType: 'human' | 'ai' | 'system' = req.path.startsWith('/api/ai/') ? 'ai' : 'human';
 
   res.setHeader('X-Request-Id', requestId);

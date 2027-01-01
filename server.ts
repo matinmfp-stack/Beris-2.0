@@ -65,7 +65,7 @@ import { assertCanEditParty } from './server/services/partyAccess.ts';
 import { canSeeReviewItem } from './server/services/recordVisibility.ts';
 import { createPartyTx } from './server/services/partyService.ts';
 import { createProductTx } from './server/services/productCatalogService.ts';
-import { completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
+import { changeOwnPasswordTx, completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
 import { getUserScopedWorkspaceSnapshot } from './server/services/workspaceScopeService.ts';
 import {
   dispatchBusinessMessage,
@@ -74,8 +74,12 @@ import {
 import { forwardAsyncErrors } from './server/middleware/asyncRoutes.ts';
 import { apiErrorHandler, apiNotFoundHandler } from './server/middleware/errorHandler.ts';
 import {
+  createFailureLimiter,
   createRateLimiter,
   isProductionRuntime,
+  runsInHostedContainer,
+  securityHeaders,
+  trustedProxyCount,
   validateBase64Audio,
   validateBase64Image,
   VersionConflictError,
@@ -150,7 +154,22 @@ const aiRateLimiter = createRateLimiter({
   bucketPrefix: 'ai',
 });
 
+// Wrong passwords. Per account and address, per account from anywhere, and per address over all accounts.
+const passwordFailures = createFailureLimiter({ windowMs: 15 * 60_000 });
+const TOO_MANY_PASSWORDS_FA = 'تعداد رمزهای نادرست بیش از حد مجاز است. یک ربع دیگر دوباره امتحان کنید.';
+// Checked when no account has the given name, so the answer takes as long as for a real one.
+const NO_ACCOUNT_HASH = hashPassword(randomUUID());
+
+// `npm start` (--built) and the Windows test build serve the built client without being a production deployment.
+const serveBuiltClient =
+  process.env.NODE_ENV === 'production' ||
+  process.env.BERIS_SERVE_BUILT_CLIENT === '1' ||
+  process.argv.includes('--built');
+
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', trustedProxyCount());
+app.use(securityHeaders({ strictScripts: serveBuiltClient }));
 forwardAsyncErrors(app);
 app.use(compression());
 // Most JSON bodies are small. Only routes that accept base64 files/images/audio or bulk rows
@@ -271,13 +290,25 @@ app.post('/api/auth/demo-enter', authLimiter, (req, res) => {
 });
 
 // Real password sign-in
-app.post('/api/auth/login', authLimiter, (req, res) => {
+app.post('/api/auth/login', (req, res) => {
   const { businessId, phoneOrEmail, password, newPassword } = req.body ?? {};
   if (!phoneOrEmail || !password) {
     res.status(400).json({ error: 'شماره تماس/ایمیل و رمز عبور الزامی است.' });
     return;
   }
   const typedName = String(phoneOrEmail).trim();
+  const accountName = normalizeLoginName(phoneOrEmail).toLowerCase().slice(0, 120);
+  const address = req.ip || 'unknown';
+  const fromHere = `login:${accountName}:${address}`;
+  const failureLimits = [
+    { key: fromHere, max: 10 },
+    { key: `login:${accountName}`, max: 50 },
+    { key: `login-from:${address}`, max: 200 },
+  ];
+  if (passwordFailures.isBlocked(failureLimits)) {
+    res.status(429).json({ error: TOO_MANY_PASSWORDS_FA });
+    return;
+  }
   const accounts = db
     .prepare(
       `SELECT u.id, u.business_id, u.name, u.phone_or_email, u.password_hash, u.role,
@@ -319,9 +350,12 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
 
   const user = matching[0];
   if (!user) {
+    if (accounts.length === 0) verifyPassword(String(password), NO_ACCOUNT_HASH);
+    passwordFailures.fail(failureLimits.map((limit) => limit.key));
     res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
     return;
   }
+  passwordFailures.clear(fromHere);
   if (matching.length > 1) {
     // The password is right in several businesses, so their names are no secret to this person.
     res.status(409).json({
@@ -460,19 +494,36 @@ app.get('/api/auth/sessions', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ sessions });
 });
 
+/** Answers a request to replace the signed-in person's own password; guesses at the current one are counted. */
+function answerPasswordChange(req: AuthenticatedRequest, res: express.Response, skipCurrent: boolean): boolean {
+  const s = req.session!;
+  const key = `change:${s.businessId}:${s.userId}`;
+  if (passwordFailures.isBlocked([{ key, max: 10 }])) {
+    res.status(429).json({ error: TOO_MANY_PASSWORDS_FA });
+    return false;
+  }
+  try {
+    const result = changeOwnPasswordTx(db, s, req.body ?? {}, { skipCurrent });
+    passwordFailures.clear(key);
+    res.json(result);
+    return true;
+  } catch (err) {
+    if (!(err instanceof HttpServiceError)) throw err;
+    if (err.details?.code === 'WRONG_PASSWORD') passwordFailures.fail([key]);
+    res.status(err.statusCode).json({ error: err.message, ...(err.details ?? {}) });
+    return false;
+  }
+}
+
+app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, res) => {
+  answerPasswordChange(req, res, false);
+});
+
 // Lock demo business with a real owner password
 app.post('/api/auth/set-owner-password', requireAuth, requireRole(['owner']), (req: AuthenticatedRequest, res) => {
-  const { newPassword } = req.body ?? {};
-  if (!newPassword || String(newPassword).length < 6) {
-    res.status(400).json({ error: 'رمز عبور باید حداقل ۶ کاراکتر باشد.' });
-    return;
-  }
   const s = req.session!;
-  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ? AND business_id = ?').run(
-    hashPassword(String(newPassword)),
-    s.userId,
-    s.businessId
-  );
+  const isDemo = getBusinessById(s.businessId)?.demoUnlocked === true;
+  if (!answerPasswordChange(req, res, isDemo) || !isDemo) return;
   db.prepare('UPDATE businesses SET demo_unlocked = 0 WHERE id = ?').run(s.businessId);
   appendAuditLog({
     businessId: s.businessId,
@@ -484,7 +535,6 @@ app.post('/api/auth/set-owner-password', requireAuth, requireRole(['owner']), (r
     targetId: s.businessId,
     summary: 'ورود سریع غیرفعال و رمز اختصاصی مالک فعال شد',
   });
-  res.json({ ok: true });
 });
 
 // Workspace snapshot (STRICTLY user-scoped DTO)
@@ -2274,22 +2324,10 @@ function clientSourcePaths(root: string): string[] {
     .map((target) => fs.realpathSync(target));
 }
 
-/** AI Studio and Cloud Run reach the app from outside its container, so there it must accept outside connections. */
-function runsInHostedContainer(): boolean {
-  return Boolean(
-    process.env.K_SERVICE || process.env.APP_URL?.startsWith('https://') || process.env.DISABLE_HMR === 'true'
-  );
-}
-
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   // Only this computer can reach the server unless HOST opens it (HOST=0.0.0.0 accepts the whole network).
   const HOST = process.env.HOST || (runsInHostedContainer() ? '0.0.0.0' : '127.0.0.1');
-  // `npm start` (--built) and the Windows test build serve the built client without being a production deployment.
-  const serveBuiltClient =
-    process.env.NODE_ENV === 'production' ||
-    process.env.BERIS_SERVE_BUILT_CLIENT === '1' ||
-    process.argv.includes('--built');
   const httpServer = http.createServer(app);
 
   if (!serveBuiltClient) {

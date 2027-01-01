@@ -70,6 +70,7 @@ import { UniversalContextInspector } from './os/UniversalContextInspector.tsx';
 import { GlassSheet, useMountWhileOpen } from './os/GlassPrimitives.tsx';
 import { IdentityAvatar } from './os/IdentityAvatar.tsx';
 import { WorkspaceSwitcher } from './os/WorkspaceSwitcher.tsx';
+import { AccountSection } from './AccountSection.tsx';
 import { PersonalizeSheet } from './PersonalizeSheet.tsx';
 import { buildIslandPageContext, type IslandPageContext } from './island/pageContext.ts';
 import { useActivePageSection } from './island/pageSection.ts';
@@ -238,6 +239,8 @@ interface OsShellLayoutProps {
   onToggleDarkMode: () => void;
   language?: 'fa' | 'en';
   onToggleLanguage?: () => void;
+  onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>;
+  onSignOut?: () => Promise<void>;
   commandInput: string;
   onCommandInputChange: (val: string) => void;
   onSubmitCommand: (text: string) => void;
@@ -314,6 +317,8 @@ export function OsShellLayout({
   onToggleDarkMode,
   language = 'fa',
   onToggleLanguage,
+  onChangePassword,
+  onSignOut,
   commandInput,
   onCommandInputChange,
   onSubmitCommand,
@@ -903,7 +908,13 @@ export function OsShellLayout({
                 railCollapsed ? 'flex-col gap-1.5' : 'justify-between gap-2'
               } text-xs`}
             >
-              <div className={`flex items-center gap-2 min-w-0 ${railCollapsed ? 'justify-center' : ''}`}>
+              <button
+                type="button"
+                onClick={() => setMobileProfileOpen(true)}
+                aria-label={tr('حساب من: تغییر رمز و خروج', 'My account: password and sign out')}
+                title={tr('حساب من: تغییر رمز و خروج', 'My account: password and sign out')}
+                className={`flex items-center gap-2 min-w-0 rounded-xl p-1 -m-1 text-start cursor-pointer hover:bg-[var(--bg-surface-muted)] ${railCollapsed ? 'justify-center' : ''}`}
+              >
                 <IdentityAvatar
                   name={userName}
                   userId={hasProvider ? ctx.activeUser?.id : userName}
@@ -924,7 +935,7 @@ export function OsShellLayout({
                     </div>
                   </div>
                 )}
-              </div>
+              </button>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
@@ -1565,6 +1576,8 @@ export function OsShellLayout({
             <Palette className="w-4 h-4 text-[var(--brand-primary)]" />
             <span>{tr('شخصی‌سازی رنگ محیط و بخش‌های منو', 'Personalize colors & sections')}</span>
           </button>
+
+          {onChangePassword && onSignOut && <AccountSection onChangePassword={onChangePassword} onSignOut={onSignOut} />}
 
           {navPermissions.has('view_settings') && (
           <button

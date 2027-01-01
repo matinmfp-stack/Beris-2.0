@@ -4,6 +4,7 @@ import { todayIsoDate } from '../../src/engine/jalali.ts';
 import type { PartyType } from '../../src/engine/types.ts';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { requireRole, resolveEffectiveAuthContext } from '../services/authorizationService.ts';
+import { seesWholeBusiness } from '../services/actorAuthorization.ts';
 import { appendAuditLog, db } from '../db.ts';
 import { assertKindChangeAllowed, parseProductKind } from '../services/catalogKindService.ts';
 import { HttpServiceError } from '../services/invoiceLifecycleService.ts';
@@ -29,6 +30,41 @@ export function validateOptionalImageDataUrl(imageDataUrl: unknown): string | nu
   }
   const checked = validateBase64Image(imageDataUrl, match[1]);
   return `data:${checked.mimeType};base64,${checked.cleanBase64}`;
+}
+
+const PRICE_FIELDS = [
+  ['unitPriceRial', 'unit_price_rial'],
+  ['wholesalePriceRial', 'wholesale_price_rial'],
+  ['institutionalPriceRial', 'institutional_price_rial'],
+  ['vipPriceRial', 'vip_price_rial'],
+] as const;
+
+/**
+ * Drops the selling prices from an edit by someone who may not set them. The form always sends them back,
+ * rounded to whole tomans, so only a real difference is refused.
+ */
+function withoutPrices(existing: Record<string, unknown>, body: Record<string, unknown>): Record<string, unknown> {
+  const same = (sent: unknown, stored: unknown): boolean => {
+    const was = Number(stored ?? 0);
+    return [was, Math.floor(was / 10) * 10, Math.round(was / 10) * 10].includes(Number(sent ?? 0));
+  };
+  const refuse = (): never => {
+    throw new HttpServiceError(403, 'تغییر قیمت فروش فقط با مالک یا حسابدار است.');
+  };
+  const next = { ...body };
+  for (const [field, column] of PRICE_FIELDS) {
+    if (body[field] !== undefined && !same(body[field], existing[column])) refuse();
+    delete next[field];
+  }
+  if (body.variants !== undefined) {
+    const stored = sanitizeVariants(JSON.parse(String(existing.variants_json || '[]')));
+    next.variants = sanitizeVariants(body.variants).map((variant) => {
+      const before = stored.find((v) => v.id === variant.id)?.priceRial;
+      if (!same(variant.priceRial, before)) refuse();
+      return { ...variant, priceRial: before };
+    });
+  }
+  return next;
 }
 
 export function registerMasterDataRoutes(app: Express): void {
@@ -57,8 +93,9 @@ export function registerMasterDataRoutes(app: Express): void {
         return;
       }
 
-      const body = { ...((req.body ?? {}) as Record<string, unknown>) };
-      const costVisible = resolveEffectiveAuthContext(db, s).scopes.costPriceAllowed;
+      let body = { ...((req.body ?? {}) as Record<string, unknown>) };
+      const auth = resolveEffectiveAuthContext(db, s);
+      const costVisible = auth.scopes.costPriceAllowed;
       // The client shows zero to people who may not see the cost and sends it back; never store that.
       if (!costVisible) delete body.costPriceRial;
       try {
@@ -80,6 +117,16 @@ export function registerMasterDataRoutes(app: Express): void {
           return;
         }
         throw err;
+      }
+
+      if (!seesWholeBusiness(auth)) {
+        try {
+          body = withoutPrices(existing, body);
+        } catch (err) {
+          if (!(err instanceof HttpServiceError)) throw err;
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
       }
 
       const name = body.name !== undefined ? String(body.name).trim() : String(existing.name);

@@ -204,12 +204,13 @@ export function revokeSessionByJti(db: DatabaseSync, jti: string): boolean {
   return Number(res.changes ?? 0) > 0;
 }
 
-export function revokeAllUserSessions(db: DatabaseSync, userId: string, businessId: string): number {
+export function revokeAllUserSessions(db: DatabaseSync, userId: string, businessId: string, exceptJti = ''): number {
   const res = db
     .prepare(
-      'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND business_id = ? AND revoked_at IS NULL'
+      `UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?)
+       WHERE user_id = ? AND business_id = ? AND revoked_at IS NULL AND token_jti != ?`
     )
-    .run(new Date().toISOString(), userId, businessId);
+    .run(new Date().toISOString(), userId, businessId, exceptJti);
   return Number(res.changes ?? 0);
 }
 

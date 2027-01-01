@@ -631,7 +631,8 @@ export function SettingsView({
             </div>
           ) : (
             <p className="text-sm text-[var(--status-success)]">
-              این کسب‌وکار با رمز اختصاصی محافظت می‌شود. نقش فعلی: {ROLE_LABELS[currentRole]}
+              این کسب‌وکار با رمز اختصاصی محافظت می‌شود. نقش فعلی: {ROLE_LABELS[currentRole]}.
+              برای تغییر رمز یا خروج، روی نام یا نشانک حساب خود بزنید.
             </p>
           )}
         </section>

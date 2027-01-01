@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
 import { useSimpleSection } from './components/simple/useSimpleSection.ts';
@@ -1988,6 +1989,18 @@ export default function App() {
           darkMode={darkMode}
           onToggleDarkMode={toggleDarkMode}
           language={i18n.lang}
+          onChangePassword={async (currentPassword, newPassword) => {
+            // Sent directly: the offline queue would keep both passwords in browser storage.
+            await mutateApiJson({ url: '/api/auth/change-password', method: 'POST', token, body: { currentPassword, newPassword } });
+          }}
+          onSignOut={async () => {
+            sessionRef.current = null;
+            await signOut({
+              token,
+              scope: { businessId: currentUser.businessId, userId: currentUser.id },
+              startOver: () => window.location.reload(),
+            });
+          }}
           onToggleLanguage={() => {
             if (currentUser.role === 'owner' || currentUser.role === 'accountant') {
               void apiMutate('/api/settings', 'POST', { language: i18n.lang === 'fa' ? 'en' : 'fa' }, 'تغییر زبان').catch(

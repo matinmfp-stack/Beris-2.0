@@ -49,6 +49,82 @@ export function createRateLimiter(options: {
   };
 }
 
+/**
+ * Counts failures only, so people who get in are never slowed down. Each key has its own count and
+ * ceiling: one guessed account locks without locking its neighbours behind the same address.
+ */
+export function createFailureLimiter(options: { windowMs: number; now?: () => number }) {
+  const failures = new Map<string, number[]>();
+  const now = options.now ?? Date.now;
+  let lastSweepAt = 0;
+  const recent = (key: string): number[] => {
+    const since = now() - options.windowMs;
+    return (failures.get(key) ?? []).filter((at) => at > since);
+  };
+  return {
+    isBlocked: (limits: Array<{ key: string; max: number }>): boolean =>
+      limits.some(({ key, max }) => recent(key).length >= max),
+    fail: (keys: string[]): void => {
+      if (now() - lastSweepAt >= 60_000) {
+        lastSweepAt = now();
+        for (const key of [...failures.keys()]) if (recent(key).length === 0) failures.delete(key);
+      }
+      for (const key of keys) failures.set(key, [...recent(key), now()]);
+    },
+    clear: (key: string): void => {
+      failures.delete(key);
+    },
+  };
+}
+
+/** AI Studio and Cloud Run reach the app from outside its container, through their own proxy. */
+export function runsInHostedContainer(): boolean {
+  return Boolean(
+    process.env.K_SERVICE || process.env.APP_URL?.startsWith('https://') || process.env.DISABLE_HMR === 'true'
+  );
+}
+
+/**
+ * How many proxies in front of the server may name the visitor's address. None unless TRUST_PROXY says so:
+ * anybody can send the header. Cloud Run always puts one in front.
+ */
+export function trustedProxyCount(): number {
+  const configured = Number(process.env.TRUST_PROXY);
+  if (process.env.TRUST_PROXY?.trim() && Number.isSafeInteger(configured) && configured >= 0) return configured;
+  return runsInHostedContainer() ? 1 : 0;
+}
+
+/**
+ * `strictScripts` is off for the development client only, whose tooling runs inline scripts. The hosted
+ * previews show the app inside their own page, so there any page may frame it.
+ */
+export function securityHeaders(options: { strictScripts: boolean }) {
+  const policy = [
+    ...(options.strictScripts
+      ? [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob:",
+          "media-src 'self' data: blob:",
+          "font-src 'self' data:",
+          "connect-src 'self'",
+          "form-action 'self'",
+        ]
+      : []),
+    "object-src 'none'",
+    "base-uri 'self'",
+    ...(runsInHostedContainer() ? [] : ["frame-ancestors 'self'"]),
+  ].join('; ');
+  return (req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', policy);
+    if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+    next();
+  };
+}
+
 export function validateBase64Image(
   imageBase64: unknown,
   mimeType: unknown

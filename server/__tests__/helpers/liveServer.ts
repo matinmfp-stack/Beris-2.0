@@ -23,6 +23,7 @@ export interface LiveServer {
   login: (userId: string, password?: string) => Promise<string>;
   call: (token: string | null, method: string, url: string, body?: unknown) => Promise<HttpResult>;
   stop: () => Promise<void>;
+  base: string;
 }
 
 export function freePort(): Promise<number> {
@@ -93,6 +94,7 @@ export async function startBareServer(env: Record<string, string | undefined> = 
   return {
     db,
     call,
+    base,
     stop: async () => {
       db.close();
       const exited = new Promise((r) => child.once('exit', r));
