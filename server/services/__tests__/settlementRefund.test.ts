@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { todayIsoDate } from '../../../src/engine/jalali.ts';
 import type { InvoiceType, JournalLine } from '../../../src/engine/types.ts';
 import { runMigrations } from '../../migrations.ts';
 import { changeCheckStatusTx, createCheckTx } from '../checkService.ts';
@@ -121,12 +122,12 @@ describe('a refund by cheque', () => {
     settle(db, 'pay', 1000, [{ invoiceId: back.id, amountRial: 1000 }], true);
     expect(account(db)).toEqual([0, 0]);
     const { id } = db.prepare('SELECT id FROM checks').get() as { id: string };
-    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced' });
+    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced', reason: 'کسری موجودی', dateIso: todayIsoDate() });
     expect(account(db)).toEqual([-1000, 0]);
     expect(computeInvoiceOutstandingRial(db, actor.businessId, back.id).outstandingRial).toBe(1000);
     changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'deposited' });
     expect(account(db)).toEqual([0, 0]);
-    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced' });
+    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced', reason: 'کسری موجودی', dateIso: todayIsoDate() });
     settle(db, 'pay', 1000, [{ invoiceId: back.id, amountRial: 1000 }]);
     expect(account(db)).toEqual([0, 0]);
   });
@@ -141,7 +142,7 @@ describe('a refund by cheque', () => {
       instruments: [{ kind: 'cash', amountRial: 500 }, { kind: 'cheque', amountRial: 500, ...cheque }],
     });
     const { id } = db.prepare('SELECT id FROM checks').get() as { id: string };
-    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced' });
+    changeCheckStatusTx(db, actor, { checkId: id, nextStatus: 'bounced', reason: 'کسری موجودی', dateIso: todayIsoDate() });
     // The same invoices are open again in the list of documents and in the ledger.
     const open = (invoiceId: string) => computeInvoiceOutstandingRial(db, actor.businessId, invoiceId).outstandingRial;
     expect([open(back.id), open(purchase.id)]).toEqual([0, 500]);
@@ -155,7 +156,7 @@ describe('a refund by cheque', () => {
     paidSaleWithReturn(db);
     const check = createCheckTx(db, actor, { direction: 'payable', partyId: 'pty', amountRial: 1000, issueDateIso: '2026-12-22', ...cheque });
     expect(account(db)).toEqual([0, 0]);
-    changeCheckStatusTx(db, actor, { checkId: check.id, nextStatus: 'bounced' });
+    changeCheckStatusTx(db, actor, { checkId: check.id, nextStatus: 'bounced', reason: 'کسری موجودی', dateIso: todayIsoDate() });
     expect(account(db)).toEqual([-1000, 0]);
     changeCheckStatusTx(db, actor, { checkId: check.id, nextStatus: 'cleared' });
     expect(account(db)).toEqual([0, 0]);
