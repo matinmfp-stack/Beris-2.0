@@ -66,6 +66,8 @@ interface WarehouseAndMedicalViewProps {
   onSaveSupplierLink: (productId: string, payload: Record<string, unknown>) => Promise<void>;
   onDeleteSupplierLink: (productId: string, linkId: string) => Promise<void>;
   onOpenSupplierDossier?: (supplierId: string) => void;
+  /** Opens the sale prices left to look at after a dearer purchase. */
+  onReviewPrices?: () => void;
   /** Stock breakdowns that belong to this page but are not its list. */
   details?: ReactNode;
   onRefreshWorkspace: () => Promise<void>;
@@ -87,6 +89,7 @@ export function WarehouseAndMedicalView({
   onSaveSupplierLink,
   onDeleteSupplierLink,
   onOpenSupplierDossier,
+  onReviewPrices,
   details,
   onRefreshWorkspace,
 }: WarehouseAndMedicalViewProps) {
@@ -443,6 +446,7 @@ export function WarehouseAndMedicalView({
           onSaveSupplierLink={onSaveSupplierLink}
           onDeleteSupplierLink={onDeleteSupplierLink}
           onOpenSupplierDossier={onOpenSupplierDossier}
+          onReviewPrices={onReviewPrices}
         />
       )}
 

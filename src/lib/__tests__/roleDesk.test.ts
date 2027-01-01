@@ -93,8 +93,17 @@ describe('what waits for a person', () => {
     expect(rows({ userId: 'u_keeper' })).toEqual([]);
   });
 
+  it('for whoever sets prices: the goods bought dearer whose sale price nobody has looked at since', () => {
+    expect(rows({ userId: 'u_keeper', priceReviews: 3 })).toEqual([
+      { id: 'prices', textFa: 'قیمت فروش ۳ کالا پس از خرید گران‌تر بازبینی نشده است', textEn: '3 sale price(s) to look at after a dearer purchase', tone: 'act', open: 'prices' },
+    ]);
+    // after what is theirs to approve, before what they left half-written
+    expect(rows({ userId: 'u_owner', mayConfirm: () => true, halfWritten: 1, priceReviews: 1 }).map((row) => row.id)).toEqual(['approve', 'prices', 'half']);
+    expect(rows({ userId: 'u_keeper', priceReviews: 0 })).toEqual([]);
+  });
+
   it('never puts the separating dot beside a number', () => {
-    const all = [...rows({ userId: 'u_owner', mayConfirm: () => true, halfWritten: 3 }), ...rows({ userId: 'u_seller' })];
+    const all = [...rows({ userId: 'u_owner', mayConfirm: () => true, halfWritten: 3, priceReviews: 2 }), ...rows({ userId: 'u_seller' })];
     for (const row of all) expect(row.textFa).not.toMatch(/[·•]/);
   });
 });

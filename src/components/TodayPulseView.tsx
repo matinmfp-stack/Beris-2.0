@@ -88,6 +88,8 @@ interface TodayPulseViewProps {
   userName: string;
   activeRoleId: RoleId;
   onOpenPillar: (pillar: 'workflow' | 'finance_people' | 'command', subTarget?: string) => void;
+  /** Opens the sale prices left to look at after a dearer purchase; given where that can be answered. */
+  onOpenPriceReviews?: () => void;
   onOpenQuickScan: () => void;
   onOpenNewSale: () => void;
   onOpenAdvisor: () => void;
@@ -145,6 +147,7 @@ export function TodayPulseView({
   userName,
   activeRoleId,
   onOpenPillar,
+  onOpenPriceReviews,
   onOpenQuickScan,
   onOpenNewSale,
   onOpenAdvisor,
@@ -398,14 +401,16 @@ export function TodayPulseView({
       // The server has already run the posting check for every draft this person sees (limit, warehouse, second person).
       mayConfirm: (draft) => !!auth && !held?.[draft.id] && invoiceConfirmPermissions(draft.type).some((permission) => auth.permissions.includes(permission)),
       halfWritten,
+      priceReviews: onOpenPriceReviews ? workspace.priceReviews?.length : 0,
     });
-  }, [workspace.invoices, workspace.authContext, workspace.heldDrafts, currentUserId, halfWritten]);
+  }, [workspace.invoices, workspace.authContext, workspace.heldDrafts, workspace.priceReviews, onOpenPriceReviews, currentUserId, halfWritten]);
   const handleDeskAction = (id: DeskActionId) => {
     if (id === 'stock') onOpenPillar('workflow', 'inventory');
     else handleTriggerQuickAction(id);
   };
   const handleOpenWaiting = (row: WaitingRow) => {
     if (row.open === 'resume') handleTriggerQuickAction('sale');
+    else if (row.open === 'prices') onOpenPriceReviews?.();
     else onOpenPillar('workflow', row.open);
   };
 

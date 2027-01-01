@@ -77,9 +77,27 @@ describe('a purchase that cost more than the goods did before asks for a look at
     expect(open()).toEqual([]);
     const row = db.prepare('SELECT outcome, settled_by FROM price_reviews').get() as { outcome: string; settled_by: string };
     expect(row).toEqual({ outcome: 'kept', settled_by: 'u_owner' });
-    // settled is settled: the next dearer purchase asks again, measured from what the goods cost by then
-    buy(950_000);
-    expect(open()).toHaveLength(1);
-    expect(open()[0].costBeforeRial).toBeGreaterThan(700_000);
+  });
+
+  it.each(['changed', 'kept'] as const)('after an answer (%s), measures the next purchase from the price that was answered for, not from the mix of old and new stock', (outcome) => {
+    buy(800_000);
+    settlePriceReviewsTx(db, BIZ, ['prd_x'], owner.userId, outcome);
+    // the same goods at nearly the same price: the person has already looked at this
+    buy(800_000);
+    buy(805_000);
+    expect(open()).toEqual([]);
+    // small rises add up against the price that was answered for
+    buy(812_000);
+    expect(open()).toEqual([expect.objectContaining({ costBeforeRial: 800_000, boughtAtRial: 812_000 })]);
+  });
+
+  it('goes back to what the goods cost on average when the purchase that was answered for is reversed', () => {
+    const inv = buy(800_000);
+    settlePriceReviewsTx(db, BIZ, ['prd_x'], owner.userId, 'changed');
+    reverseConfirmedInvoiceTx(db, { actor: owner, invoiceId: inv.id, reason: 'ثبت اشتباه' });
+    expect(db.prepare('SELECT outcome FROM price_reviews').get()).toEqual({ outcome: 'reversed' });
+    const costNow = Number((db.prepare("SELECT cost_price_rial AS cost FROM products WHERE id = 'prd_x'").get() as { cost: number }).cost);
+    buy(costNow * 2);
+    expect(open()).toEqual([expect.objectContaining({ costBeforeRial: costNow, boughtAtRial: costNow * 2 })]);
   });
 });

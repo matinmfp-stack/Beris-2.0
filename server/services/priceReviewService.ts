@@ -17,8 +17,18 @@ export function notePurchasePriceTx(
   const open = db
     .prepare('SELECT id, cost_before_rial FROM price_reviews WHERE business_id = ? AND product_id = ? AND settled_at IS NULL')
     .get(p.businessId, p.productId) as { id: string; cost_before_rial: number } | undefined;
-  // An open question is measured from the cost the sale price was last set against, not from the cost of yesterday.
-  const costBeforeRial = open ? Number(open.cost_before_rial) : p.costBeforeRial;
+  // A purchase is measured from the cost the sale price was last looked at against: that of the open question, else the
+  // price the person last answered for, else what the goods cost on average. The average alone would ask again for a
+  // rise that was already answered, as long as older, cheaper stock is still in it.
+  const answered = open
+    ? undefined
+    : (db
+        .prepare(
+          `SELECT bought_at_rial FROM price_reviews WHERE business_id = ? AND product_id = ? AND outcome IN ('changed', 'kept')
+           ORDER BY settled_at DESC, rowid DESC LIMIT 1`
+        )
+        .get(p.businessId, p.productId) as { bought_at_rial: number } | undefined);
+  const costBeforeRial = open ? Number(open.cost_before_rial) : answered ? Number(answered.bought_at_rial) : p.costBeforeRial;
   if (!(costBeforeRial > 0) || !dearer(p.boughtAtRial, costBeforeRial)) {
     if (open) {
       db.prepare("UPDATE price_reviews SET settled_at = ?, outcome = 'fell' WHERE id = ?").run(p.nowIso, open.id);
@@ -61,9 +71,9 @@ export function settlePriceReviewsTx(
   return closed;
 }
 
-/** The purchase did not happen after all, so neither did its question. */
+/** The purchase did not happen after all, so neither did its question, nor an answer that was given for its price. */
 export function dropPriceReviewsOfInvoiceTx(db: DatabaseSync, businessId: string, invoiceId: string, nowIso: string): void {
-  db.prepare("UPDATE price_reviews SET settled_at = ?, outcome = 'reversed' WHERE business_id = ? AND invoice_id = ? AND settled_at IS NULL").run(
+  db.prepare("UPDATE price_reviews SET settled_at = COALESCE(settled_at, ?), outcome = 'reversed' WHERE business_id = ? AND invoice_id = ?").run(
     nowIso, businessId, invoiceId
   );
 }

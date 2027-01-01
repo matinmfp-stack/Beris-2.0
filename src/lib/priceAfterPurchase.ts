@@ -21,7 +21,7 @@ export interface PriceOffer {
   unit: string;
   invoiceId: string;
   invoiceNumber: string;
-  /** What a unit cost on average when the sale price was last looked at. */
+  /** What a unit cost when the sale price was last looked at. */
   costBeforeRial: number;
   /** What a unit cost in the latest purchase. */
   boughtAtRial: number;

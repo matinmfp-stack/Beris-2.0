@@ -99,19 +99,19 @@ export function roleDesk(roleId: RoleId, may: (permission: PermissionKey) => boo
 }
 
 export interface WaitingRow {
-  id: 'approve' | 'returned' | 'half' | 'sent';
+  id: 'approve' | 'returned' | 'prices' | 'half' | 'sent';
   textFa: string;
   textEn: string;
   /** `act`: theirs to do now. `warn`: came back to them. `quiet`: nothing to do but know. */
   tone: 'act' | 'warn' | 'quiet';
-  open: 'approvals' | 'sales' | 'purchases' | 'resume';
+  open: 'approvals' | 'sales' | 'purchases' | 'resume' | 'prices';
 }
 
 const isPurchase = (inv: Pick<InvoiceRecord, 'type'>) => inv.type === 'purchase' || inv.type === 'purchase_return';
 
 /**
- * What waits for this person: invoices they can approve, their own that came back, the half-written ones on this
- * device, and those they sent to somebody else. A draft of somebody else that they cannot approve is not theirs.
+ * What waits for this person: invoices they can approve, their own that came back, sale prices to look at after a
+ * dearer purchase, the half-written ones on this device, and those they sent to somebody else. A draft of somebody else that they cannot approve is not theirs.
  */
 export function waitingForMe(input: {
   invoices: ReadonlyArray<InvoiceRecord>;
@@ -119,8 +119,10 @@ export function waitingForMe(input: {
   /** Whether this person may post this very draft: the server's own answer where there is one. */
   mayConfirm: (draft: InvoiceRecord) => boolean;
   halfWritten: number;
+  /** Goods bought dearer whose sale price is still to be looked at; only whoever sets prices is sent any. */
+  priceReviews?: number;
 }): WaitingRow[] {
-  const { invoices, userId, mayConfirm, halfWritten } = input;
+  const { invoices, userId, mayConfirm, halfWritten, priceReviews = 0 } = input;
   const n = (value: number) => toPersianDigits(value);
   const toApprove: InvoiceRecord[] = [];
   const cameBack: InvoiceRecord[] = [];
@@ -151,6 +153,15 @@ export function waitingForMe(input: {
       textEn: `${cameBack.length} of your invoices came back`,
       tone: 'warn',
       open: place(cameBack),
+    });
+  }
+  if (priceReviews > 0) {
+    rows.push({
+      id: 'prices',
+      textFa: `قیمت فروش ${n(priceReviews)} کالا پس از خرید گران‌تر بازبینی نشده است`,
+      textEn: `${priceReviews} sale price(s) to look at after a dearer purchase`,
+      tone: 'act',
+      open: 'prices',
     });
   }
   if (halfWritten > 0) {

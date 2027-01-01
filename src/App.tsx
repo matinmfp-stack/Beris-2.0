@@ -52,6 +52,8 @@ import { waitsForMe } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
+import { toPersianDigits } from './engine/persian.ts';
+import { priceOffers } from './lib/priceAfterPurchase.ts';
 import {
   checkApprovalFatigue,
   isWithinShiftWindow,
@@ -183,6 +185,9 @@ const PartyFormModal = lazyScreen(() =>
 );
 const ProductFormModal = lazyScreen(() =>
   import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal })), { dialog: true }
+);
+const PriceReviewSheet = lazyScreen(() =>
+  import('./components/goods/PriceReviewSheet.tsx').then((m) => ({ default: m.PriceReviewSheet })), { dialog: true }
 );
 const SettingsView = lazyScreen(() =>
   import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
@@ -351,6 +356,12 @@ export default function App() {
     }>
   >([]);
   const [detailItem, setDetailItem] = useState<DetailPanelItem>(null);
+  /** The sale prices to look at after a dearer purchase: those of one purchase just posted, or all that are left. */
+  const [priceSheet, setPriceSheet] = useState<{ invoiceId?: string } | null>(null);
+  /** After a purchase is posted. The sheet is drawn only if that purchase left a question, and only for whoever is sent them. */
+  const askPricesAfter = (invoice: { id?: unknown; type?: unknown; status?: unknown } | null | undefined) => {
+    if (invoice?.type === 'purchase' && invoice.status !== 'draft' && typeof invoice.id === 'string') setPriceSheet({ invoiceId: invoice.id });
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [commandInput, setCommandInput] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
@@ -1097,6 +1108,7 @@ export default function App() {
           if (res === false) return resolve(false);
           setDetailItem(null);
           showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
+          askPricesAfter(res?.invoice ? { ...res.invoice, id: invoiceId } : null);
           resolve();
         } catch (err) {
           showFailure(err, 'خطا در تأیید');
@@ -2129,6 +2141,7 @@ export default function App() {
         // Queued offline: the queue has already said so. Otherwise say what really happened.
         if (res) {
           showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
+          askPricesAfter(res.invoice);
         }
         resolve();
       } catch (err) {
@@ -2138,6 +2151,10 @@ export default function App() {
     const posts = payload.confirmNow === true && isHighValueDocument(info?.grandTotalRial ?? 0);
     void runWithFatigueGuard(posts, save, () => resolve(false));
   });
+
+  const priceOffersShown = priceSheet
+    ? priceOffers((workspace.priceReviews ?? []).filter((review) => !priceSheet.invoiceId || review.invoiceId === priceSheet.invoiceId), workspace.products)
+    : [];
 
   return (
     <I18nContext.Provider value={i18n}>
@@ -2406,6 +2423,7 @@ export default function App() {
                         }
                       }
                     }}
+                    onOpenPriceReviews={() => setPriceSheet({})}
                     onOpenQuickScan={() => fileInputRef.current?.click()}
                     onOpenNewSale={() => setQuickModal('sale')}
                     onOpenAdvisor={() => navigateTo('assistant')}
@@ -2811,6 +2829,7 @@ export default function App() {
                           setSelectedPartyIdForParties(supplierId);
                           navigateTo('business', 'parties');
                         }}
+                        onReviewPrices={() => setPriceSheet({})}
                         onAdjustStock={async (productId, mode, qty, reason) => {
                           await apiMutate(
                             `/api/products/${productId}/adjust`,
@@ -3508,6 +3527,29 @@ export default function App() {
               {creditQuestion.messageFa}
             </QuestionDialog>
           )}
+
+          {/* Sale prices after a dearer purchase: an offer by a fixed rule, changed only by the person's own confirmation. */}
+          <Suspense fallback={null}>
+            {priceSheet && priceOffersShown.length > 0 && (
+              <PriceReviewSheet
+                key={priceSheet.invoiceId ?? 'all'}
+                offers={priceOffersShown}
+                afterPurchase={priceSheet.invoiceId !== undefined}
+                onClose={() => setPriceSheet(null)}
+                onSave={async (changes, kept) => {
+                  const res = await apiMutate('/api/products/prices', 'POST', { changes, kept }, 'تغییر قیمت فروش');
+                  if (res) {
+                    showToast(
+                      changes.length > 0
+                        ? i18n.t(`قیمت فروش ${toPersianDigits(changes.length)} کالا ثبت شد ✓`, `${changes.length} sale price(s) saved ✓`)
+                        : i18n.t('قیمت‌ها همان ماند ✓', 'Prices kept ✓'),
+                      { tone: 'success' }
+                    );
+                  }
+                }}
+              />
+            )}
+          </Suspense>
 
           {/* Full Product Catalog Modal (Create / Edit) */}
           <Suspense fallback={null}>

@@ -70,7 +70,7 @@ const handlers = () => ({
   onDeleteSupplierLink: vi.fn(async () => {}),
 });
 
-function show(workspace: WorkspaceSnapshot = workspaceOf(), over: Partial<ReturnType<typeof handlers>> = {}) {
+function show(workspace: WorkspaceSnapshot = workspaceOf(), over: Partial<ReturnType<typeof handlers>> & { onReviewPrices?: () => void } = {}) {
   const h = { ...handlers(), ...over };
   const view = render(<ProductCatalogView workspace={workspace} searchQuery="" {...h} />);
   return { ...view, h };
@@ -317,5 +317,31 @@ describe('The goods as a desk: what the sheet leaves out', () => {
     show();
     fireEvent.click(screen.getByRole('button', { name: 'روغن ذرت' }));
     expect(sheet().textContent).toContain('فروش ۳۰ روز گذشتهنداشته است');
+  });
+});
+
+describe('sale prices left to look at after a dearer purchase', () => {
+  const review = (productId: string) => ({ id: `prv_${productId}`, productId, invoiceId: 'b9', invoiceNumber: 'B-9', costBeforeRial: 1_500_000, boughtAtRial: 1_700_000, createdAtIso: `${today}T08:00:00.000Z` });
+
+  it('are said above the list to whoever was sent them, with the way to answer', () => {
+    const onReviewPrices = vi.fn();
+    show(workspaceOf({ priceReviews: [review('p1'), review('p2')] }), { onReviewPrices });
+    const note = screen.getByRole('note', { name: 'قیمت‌های بازبینی‌نشده' });
+    expect(note.textContent).toContain('قیمت فروش ۲ کالا پس از خرید گران‌تر بازبینی نشده است.');
+    expect(note.textContent).not.toMatch(DOT_BESIDE_DIGIT);
+    fireEvent.click(within(note).getByRole('button', { name: 'بازبینی قیمت‌ها' }));
+    expect(onReviewPrices).toHaveBeenCalledTimes(1);
+  });
+
+  it('are not mentioned when there is none, or to somebody who was not sent them', () => {
+    show(workspaceOf({ priceReviews: [] }), { onReviewPrices: vi.fn() });
+    expect(screen.queryByRole('note', { name: 'قیمت‌های بازبینی‌نشده' })).toBeNull();
+    cleanup();
+    show(workspaceOf(), { onReviewPrices: vi.fn() });
+    expect(screen.queryByRole('note', { name: 'قیمت‌های بازبینی‌نشده' })).toBeNull();
+    cleanup();
+    // no way to answer, no mention
+    show(workspaceOf({ priceReviews: [review('p1')] }));
+    expect(screen.queryByRole('note', { name: 'قیمت‌های بازبینی‌نشده' })).toBeNull();
   });
 });

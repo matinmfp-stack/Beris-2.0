@@ -31,6 +31,8 @@ interface ProductCatalogViewProps {
   onSaveSupplierLink: (productId: string, payload: Record<string, unknown>) => Promise<void>;
   onDeleteSupplierLink: (productId: string, linkId: string) => Promise<void>;
   onOpenSupplierDossier?: (supplierId: string) => void;
+  /** Opens the sale prices left to look at after a dearer purchase. */
+  onReviewPrices?: () => void;
 }
 
 export function ProductCatalogView({
@@ -47,6 +49,7 @@ export function ProductCatalogView({
   onSaveSupplierLink,
   onDeleteSupplierLink,
   onOpenSupplierDossier,
+  onReviewPrices,
 }: ProductCatalogViewProps) {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(initialSelectedProductId ?? null);
   // Kept here, so the list is as it was left when the page of one product closes.
@@ -409,6 +412,7 @@ export function ProductCatalogView({
         onOrderDrafts={() => void runShown('stock:reorder', onGenerateLowStockDraft, 'پیش‌نویس سفارش ساخته نشد.')}
         ordering={isBusy('stock:reorder')}
         note={actionErrorNote('stock')}
+        onReviewPrices={onReviewPrices}
       />
     </div>
   );

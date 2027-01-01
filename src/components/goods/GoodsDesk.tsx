@@ -50,6 +50,8 @@ interface GoodsDeskProps {
   ordering: boolean;
   /** What the server refused, said beside what was pressed. */
   note?: ReactNode;
+  /** Opens the sale prices left to look at after a dearer purchase; given where that can be answered. */
+  onReviewPrices?: () => void;
 }
 
 /**
@@ -58,13 +60,14 @@ interface GoodsDeskProps {
  * there is only the list, and a row opens the page of the product.
  */
 export function GoodsDesk({
-  workspace, searchQuery, state, onState, onOpenProduct, onEditProduct, onAdjust, adjusting, onOrderDrafts, ordering, note,
+  workspace, searchQuery, state, onState, onOpenProduct, onEditProduct, onAdjust, adjusting, onOrderDrafts, ordering, note, onReviewPrices,
 }: GoodsDeskProps) {
   const wide = useMediaQuery('(min-width: 1180px)');
   const today = todayIsoDate();
   const listRef = useRef<HTMLDivElement>(null);
   const seesCost = workspace.authContext?.scopes.costPriceAllowed === true;
   const products = workspace.products;
+  const toReview = workspace.priceReviews?.length ?? 0;
 
   const index = useMemo(() => goodsIndexOf(products), [products]);
   const counts = useMemo(() => goodsCounts(products), [products]);
@@ -206,6 +209,15 @@ export function GoodsDesk({
           </div>
         </div>
       </div>
+
+      {onReviewPrices && toReview > 0 && (
+        <div role="note" aria-label="قیمت‌های بازبینی‌نشده" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-2">
+          <p className="text-[13px] leading-6">{`قیمت فروش ${count(toReview)} کالا پس از خرید گران‌تر بازبینی نشده است.`}</p>
+          <button type="button" onClick={onReviewPrices} className="min-h-11 cursor-pointer rounded-full px-3 text-[13px] font-bold text-[var(--brand-primary)] sm:min-h-9">
+            بازبینی قیمت‌ها
+          </button>
+        </div>
+      )}
 
       {narrowed && found.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 px-1 text-[13px] text-[var(--text-secondary)]">
