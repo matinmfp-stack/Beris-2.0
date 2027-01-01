@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { addDaysIso } from '../../engine/jalali.ts';
 import type { Party, Product } from '../../engine/types.ts';
+import { PartiesView } from '../PartiesView.tsx';
 import { PartyFormModal } from '../PartyFormModal.tsx';
 import { ProductFormModal } from '../ProductFormModal.tsx';
 import { QuickActionModal } from '../ModalsAndPanels.tsx';
@@ -144,6 +145,7 @@ describe('SAL-07: the terms in the file of the customer reach the document', () 
 
   it('fills the days and the contract discount, says where they come from, and sends them', async () => {
     const submit = show('sale');
+    party('p1');
     goods('3');
     expect([days().value, discount().value]).toEqual(['۷', '۱۵٬۰۰۰']);
     expect(screen.getByText(/از پروندهٔ «کلینیک»: مهلت ۷ روز، تخفیف قراردادی ۱۰٪/)).toBeTruthy();
@@ -168,6 +170,7 @@ describe('SAL-07: the terms in the file of the customer reach the document', () 
 
   it('a purchase takes the days of the supplier and never the discount of a customer', async () => {
     const submit = show('purchase');
+    party('p1');
     goods('3');
     expect([days().value, discount().value]).toEqual(['۷', '']);
     expect(await sent(submit)).toMatchObject({ invoiceDiscountRial: 0 });
@@ -198,5 +201,33 @@ describe('the numbers in the file of a customer', () => {
     keep();
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({ paymentTermsDays: 15, contractDiscountBps: 1200, creditLimitRial: 1_000_005 });
+  });
+});
+
+describe('SAL-40: a promise to pay', () => {
+  it('is for today or later, in toman, and a refusal stays beside the form', async () => {
+    const onCreatePromise = vi.fn().mockRejectedValueOnce(new Error('سرور نپذیرفت')).mockResolvedValue(undefined);
+    render(
+      <PartiesView
+        parties={[{ id: 'p', name: 'کلینیک', type: 'customer', phone: '', creditLimitRial: 0, createdAt: '2026-01-01' } as Party]}
+        invoices={[]} checks={[]} journalEntries={[]} messages={[]} searchQuery="" initialSelectedPartyId="p"
+        onInspectTrace={vi.fn()} onOpenNewParty={vi.fn()} onOpenSettlement={vi.fn()} onSendMessage={vi.fn()} onCreatePromise={onCreatePromise}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /قول پرداخت/ }));
+    const day = screen.getByLabelText('تاریخ قول پرداخت') as HTMLInputElement;
+    const keep = () => fireEvent.click(screen.getByRole('button', { name: 'ثبت قول پرداخت' }));
+    const today = day.value;
+    type(screen.getByLabelText('مبلغ قول پرداخت (تومان)') as HTMLInputElement, '۱۲۵۰۰');
+    fireEvent.change(day, { target: { value: addDaysIso(today, -1) } });
+    keep();
+    expect(screen.getByRole('alert').textContent).toContain('امروز یا پس از آن');
+    expect(onCreatePromise).not.toHaveBeenCalled();
+    fireEvent.change(day, { target: { value: addDaysIso(today, 3) } });
+    keep();
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('سرور نپذیرفت'));
+    keep();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(onCreatePromise.mock.calls[1][0]).toMatchObject({ amountRial: 125_000, promisedDateIso: addDaysIso(today, 3) });
   });
 });

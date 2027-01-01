@@ -71,6 +71,7 @@ import { createEmployeeTx, setEmployeeStatusTx, updateEmployeeTx } from '../serv
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { reverseEntryTx } from '../services/journalReversalService.ts';
+import { optionalComingDay } from '../services/periodLock.ts';
 import { withoutPayrollDetail } from '../services/recordVisibility.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
 import { createAutomationTx, runAutomation, setAutomationEnabled } from '../services/automationService.ts';
@@ -1445,7 +1446,7 @@ export function registerExtensionRoutes(app: Express): void {
   // 9. Payment Promises Tracking
   type PromiseParty = { id: string; name: string; type: PartyType; assigned_salesperson_id: string | null };
   const createPromiseTx = (actor: Actor, body: Record<string, unknown>) => {
-    const { partyId, checkId, promisedDateIso = todayIsoDate(), amountRial, notes = '' } = body;
+    const { partyId, checkId, amountRial, notes = '' } = body;
     const party = db
       .prepare('SELECT id, name, type, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
       .get(String(partyId), actor.businessId) as PromiseParty | undefined;
@@ -1458,7 +1459,7 @@ export function registerExtensionRoutes(app: Express): void {
     if (!Number.isSafeInteger(amt) || amt <= 0) {
       throw new HttpServiceError(400, 'مبلغ قول پرداخت باید عدد صحیح مثبت (ریال) باشد.');
     }
-    if (!isIsoDate(promisedDateIso)) throw new HttpServiceError(400, 'تاریخ قول پرداخت خوانا نیست.');
+    const promisedDateIso = optionalComingDay(body.promisedDateIso, 'تاریخ قول پرداخت') ?? todayIsoDate();
 
     const promise: PaymentPromise = {
       id: `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,

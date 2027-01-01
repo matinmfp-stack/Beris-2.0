@@ -12,6 +12,7 @@ import {
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { postDeliveryCostTx } from './deliveryCostService.ts';
+import { optionalComingDay } from './periodLock.ts';
 import { createQuarantineReturnTx } from './supportDocsService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -391,7 +392,7 @@ export function createSalesOrderTx(
       wh.id,
       JSON.stringify(resolvedLines),
       totalAmountRial,
-      params.expectedDeliveryIso ?? null,
+      optionalComingDay(params.expectedDeliveryIso, 'زمان وعدهٔ تحویل'),
       String(params.notes ?? '').trim(),
       actor.userId,
       nowIso,

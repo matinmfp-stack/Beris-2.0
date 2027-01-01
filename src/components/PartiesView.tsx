@@ -18,7 +18,7 @@ import {
 import { analyzeSupplierPriceHistory, BALANCE_NOT_SHOWN_FA, computeCustomerLtv, findDuplicateParties, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
 import { computeCustomerDossierMetrics, computeSupplierDossierMetrics } from '../engine/catalog.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
@@ -35,10 +35,14 @@ import type {
   SourceTrace,
 } from '../engine/types.ts';
 import { DebtReminder } from './DebtReminder.tsx';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+
+const PROMISE_FIELD = 'w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]';
 
 interface PartiesViewProps {
   parties: Party[];
@@ -142,7 +146,8 @@ export function PartiesView({
     'summary' | 'activities' | 'invoices' | 'checks' | 'promises' | 'messages'
   >('summary');
   const [promiseDate, setPromiseDate] = useState(todayIsoDate());
-  const [promiseAmountToman, setPromiseAmountToman] = useState('');
+  const [promiseAmountRial, setPromiseAmountRial] = useState<number | null>(null);
+  const [promiseError, setPromiseError] = useState<string | null>(null);
   const [promiseNotes, setPromiseNotes] = useState('');
   const [mergeBusy, setMergeBusy] = useState(false);
 
@@ -987,34 +992,45 @@ export function PartiesView({
                 <div className="space-y-3">
                   {onCreatePromise && (
                     <form
+                      noValidate
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        const tom = parseInt(promiseAmountToman, 10) || 0;
-                        if (tom <= 0) return;
-                        await onCreatePromise({
-                          partyId: activeParty.id,
-                          promisedDateIso: promiseDate,
-                          amountRial: tomanToRial(tom),
-                          notes: promiseNotes,
-                        });
-                        setPromiseAmountToman('');
-                        setPromiseNotes('');
+                        setPromiseError(null);
+                        if (goToUnreadNumber(e.currentTarget)) return;
+                        if (!promiseDate || promiseDate < today) {
+                          setPromiseError('تاریخ قول پرداخت باید امروز یا پس از آن باشد.');
+                          return;
+                        }
+                        if (!promiseAmountRial) {
+                          setPromiseError('مبلغ قول پرداخت را بنویسید.');
+                          return;
+                        }
+                        try {
+                          await onCreatePromise({
+                            partyId: activeParty.id,
+                            promisedDateIso: promiseDate,
+                            amountRial: promiseAmountRial,
+                            notes: promiseNotes,
+                          });
+                          setPromiseAmountRial(null);
+                          setPromiseNotes('');
+                        } catch (err) {
+                          setPromiseError(err instanceof Error && err.message ? err.message : 'قول پرداخت ثبت نشد.');
+                        }
                       }}
-                      className="p-3 rounded-2xl bg-[var(--bg-canvas)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs"
+                      className="p-3 rounded-2xl bg-[var(--bg-canvas)] grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end"
                     >
-                      <input
-                        type="date"
-                        value={promiseDate}
-                        onChange={(e) => setPromiseDate(e.target.value)}
-                        className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
-                      />
-                      <input
-                        type="number"
-                        value={promiseAmountToman}
-                        onChange={(e) => setPromiseAmountToman(e.target.value)}
-                        placeholder="مبلغ قول پرداخت (تومان)"
-                        className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                      />
+                      <label className="block text-[var(--text-secondary)]">
+                        تاریخ قول پرداخت
+                        <input
+                          type="date"
+                          min={today}
+                          value={promiseDate}
+                          onChange={(e) => setPromiseDate(e.target.value)}
+                          className={`${PROMISE_FIELD} text-[var(--text-primary)]`}
+                        />
+                      </label>
+                      <MoneyInput label="مبلغ قول پرداخت" valueRial={promiseAmountRial} onChange={setPromiseAmountRial} className={`${PROMISE_FIELD} text-[var(--text-primary)]`} />
                       <input
                         type="text"
                         value={promiseNotes}
@@ -1028,6 +1044,11 @@ export function PartiesView({
                       >
                         ثبت قول پرداخت
                       </button>
+                      {promiseError && (
+                        <p role="alert" className="sm:col-span-4 text-[var(--status-danger)]">
+                          {promiseError}
+                        </p>
+                      )}
                     </form>
                   )}
 

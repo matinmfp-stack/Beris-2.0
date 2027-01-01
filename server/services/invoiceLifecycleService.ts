@@ -63,6 +63,7 @@ import {
   hasConfirmedReturns,
   resolveReturnSource,
 } from './returnLinkService.ts';
+import { assertInvoiceDates } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 import { docKindLabelFa } from '../../src/engine/auditText.ts';
 
@@ -1360,6 +1361,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     const finalConfirmNow = cleanDocKind === 'invoice' ? Boolean(params.confirmNow) : false;
     const issueDateIso = String(params.issueDateIso || todayIsoDate());
     const dueDateIso = String(params.dueDateIso || issueDateIso);
+    assertInvoiceDates(issueDateIso, dueDateIso);
 
     let originalInvoiceId = type.endsWith('_return') && params.originalInvoiceId ? String(params.originalInvoiceId) : undefined;
     if (originalInvoiceId && type === 'sale_return') assertReturnSource(db, actor.businessId, String(params.partyId), originalInvoiceId);
@@ -1776,6 +1778,7 @@ export function confirmDraftInvoiceTx(
       );
     }
 
+    assertInvoiceDates(inv.issueDateIso);
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
     if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId, inv.id);
 
@@ -2619,7 +2622,10 @@ export function resolveReviewItemTx(
           : `کالای ردیف ${toPersianDigits(unmatched + 1)} («${finalLines[unmatched].description}») روشن نیست؛ کالا را از فهرست انتخاب کنید.`
       );
     }
+    assertInvoiceDates(finalIssueDate);
     assertPeriodNotLocked(finalIssueDate, biz.settings.lockedUntilIso);
+    // A due date read before the (corrected) day of issue was misread; the bill is then due at once.
+    const dueDateIso = item.dueDateIso && item.dueDateIso >= finalIssueDate ? item.dueDateIso : finalIssueDate;
     const resolvedLines = resolveLineProducts(db, actor.businessId, finalLines);
     // A bill of services only brings in no goods, so there is no receipt it could wait for.
     const waitsForReceipt = isPurchase && item.kind === 'invoice_photo' && resolvedLines.some((line) => line.productKind !== 'service');
@@ -2630,7 +2636,7 @@ export function resolveReviewItemTx(
         type: item.invoiceType,
         partyId: party.id,
         issueDateIso: finalIssueDate,
-        dueDateIso: item.dueDateIso || finalIssueDate,
+        dueDateIso,
         lines: resolvedLines,
       },
       invId
@@ -2655,7 +2661,7 @@ export function resolveReviewItemTx(
       partyId: party.id,
       partyName: party.name,
       issueDateIso: finalIssueDate,
-      dueDateIso: item.dueDateIso || finalIssueDate,
+      dueDateIso,
       notes: waitsForReceipt
         ? `پیش‌نویس OCR خرید؛ موجودی فقط از مسیر رسید کالا (GRN) تغییر می‌کند. منبع: ${item.title}`
         : isPurchase

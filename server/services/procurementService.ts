@@ -24,6 +24,7 @@ import {
   listSupplierClaims,
   loadUninvoicedReceipts,
 } from './receiptLinkService.ts';
+import { optionalComingDay } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 
 export interface ProcurementLineItem {
@@ -361,6 +362,8 @@ export function createPurchaseOrderTx(
     expectedDateIso?: string;
     lines: Array<{ productId: string; qty: number; unitPriceRial: number }>;
     notes?: string;
+    /** A person said that the goods priced at zero are free. */
+    zeroPriceConfirmed?: boolean;
   }
 ) {
   const auth = assertActorHolds(db, actor, ['procurement.purchase_order.create'], 'مجوز صدور سفارش خرید (PO) ندارید.');
@@ -435,6 +438,14 @@ export function createPurchaseOrderTx(
       };
     });
 
+    const free = resolvedLines.filter((l) => l.unitPriceRial === 0).map((l) => l.productName);
+    if (free.length > 0 && params.zeroPriceConfirmed !== true) {
+      throw new HttpServiceError(
+        409,
+        `قیمت ${free.map((name) => `«${name}»`).join('، ')} در سفارش صفر است. اگر رایگان نیست، قیمت آن را بنویسید؛ اگر رایگان است، آن را تأیید کنید.`,
+        { zeroPriceLines: free }
+      );
+    }
     const totalAmountRial = resolvedLines.reduce((s, l) => s + l.lineTotalRial, 0);
     if (!Number.isSafeInteger(totalAmountRial)) {
       throw new HttpServiceError(400, 'مبلغ کل سفارش خرید از محدوده مجاز بیشتر است.');
@@ -482,7 +493,7 @@ export function createPurchaseOrderTx(
       warehouse.id,
       JSON.stringify(resolvedLines),
       totalAmountRial,
-      params.expectedDateIso ?? null,
+      optionalComingDay(params.expectedDateIso, 'تاریخ رسیدن کالا'),
       String(params.notes ?? '').trim(),
       actor.userId,
       nowIso,
