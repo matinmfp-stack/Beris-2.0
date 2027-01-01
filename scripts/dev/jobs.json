@@ -1,7 +1,7 @@
 {
   "note": "One line per real job of a real role. Effort is what scripts/dev/jobs.cjs counts on the distributor company (500 goods, 300 parties). before = the app at the named commit; after = once the job is redesigned. null = not measured yet.",
   "jobs": [
-    { "id": "sale-invoice", "role": "seller", "what": "An invoice of eight goods for one of their own customers", "before": { "at": "8452b49", "clicks": 36, "keys": 61, "fields": 17, "seconds": 87 }, "after": null },
+    { "id": "sale-invoice", "role": "seller", "what": "An invoice of eight goods for one of their own customers", "before": { "at": "8452b49", "clicks": 36, "keys": 61, "fields": 17, "seconds": 87 }, "after": { "at": "new screen, both designs, before the choice", "clicks": 11, "keys": 58, "fields": 10, "seconds": 44 } },
     { "id": "purchase-invoice", "role": "buyer", "what": "A supplier's invoice of twelve goods, two of them new", "before": null, "after": null },
     { "id": "new-product", "role": "owner", "what": "One new product that can be sold at once", "before": null, "after": null },
     { "id": "products-in-bulk", "role": "owner", "what": "Five hundred goods from a price list", "before": null, "after": null },

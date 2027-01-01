@@ -240,7 +240,8 @@ const SIZES = {
   const sold = [];
   const overLimit = [];
   for (let n = 0; n < size.sales && sellable.length; n++) {
-    const customer = customers[n % customers.length];
+    // Four in ten customers come back again and again; the others have not bought yet.
+    const customer = customers[n % Math.ceil(customers.length * 0.4)];
     customer.basket ??= Array.from({ length: int(4, 11) }, () => pick(sellable)).filter((g, i, all) => all.indexOf(g) === i);
     const lines = customer.basket
       .map((g) => [g, g.kind === 'service' ? 1 : int(2, 12), customer.pricingTier === 'wholesale' && !g.kind ? round(g.price * 0.94) : g.price])

@@ -34,10 +34,12 @@ async function open(browser, who) {
   page.on('console', (m) => m.type() === 'error' && page.problems.push(m.text().slice(0, 160)));
   page.on('response', (r) => r.url().includes('/api/') && r.status() >= 400 && page.problems.push(`${r.request().method()} ${r.url().replace(A, '')} ${r.status()}`));
   await page.goto(A);
-  if (process.env.DARK) {
-    await page.evaluate(() => localStorage.setItem('beris.dark_mode', 'dark'));
-    await page.reload();
-  }
+  // DESIGN=desk or paper opens the new invoice screen while the two designs are being chosen between.
+  await page.evaluate(([dark, design]) => {
+    if (dark) localStorage.setItem('beris.dark_mode', 'dark');
+    if (design) localStorage.setItem('beris.invoice_design', design);
+  }, [process.env.DARK, process.env.DESIGN]);
+  await page.reload();
   await page.getByLabel('شماره موبایل یا ایمیل').fill(PEOPLE[who]);
   await page.getByLabel('رمز عبور').fill(PASSWORD);
   await page.getByRole('button', { name: 'ورود', exact: true }).click();
@@ -66,6 +68,25 @@ const JOBS = {
     if (!(await newSale.isVisible().catch(() => false))) await page.getByRole('button', { name: /^فضای کسب‌وکار/ }).first().click();
     await newSale.click();
     const form = page.getByRole('dialog');
+    if (process.env.DESIGN) {
+      // The new screen: the customer field is ready on opening, and a quantity is typed right after its goods are picked.
+      await page.keyboard.type(someLetters(customer.name));
+      await form.getByRole('option', { name: customer.name, exact: false }).first().click();
+      for (const [i, g] of goods.entries()) {
+        await form.getByRole('combobox', { name: 'جست‌وجوی کالا' }).click();
+        // As a person does: a few letters, and one more at a time until the goods are among the answers.
+        const wanted = form.getByRole('option', { name: g.name, exact: false }).first();
+        await page.keyboard.type(someLetters(g.name));
+        for (let n = 5; n < g.name.length && !(await wanted.isVisible()); n++) await page.keyboard.type(g.name[n]);
+        await wanted.click();
+        await page.keyboard.type(String(2 + i));
+      }
+      await page.waitForTimeout(300);
+      await shot(page, 'sale-invoice-' + process.env.DESIGN);
+      await form.getByRole('button', { name: /ثبت فاکتور|فرستادن برای تأیید/ }).click();
+      await page.waitForTimeout(900);
+      return { role: 'seller', design: process.env.DESIGN, lines: goods.length, done: !(await form.isVisible().catch(() => false)), ...(await effort(page)), problems: page.problems.slice(0, 4) };
+    }
     await form.getByLabel('طرف‌حساب').click();
     await page.keyboard.type(someLetters(customer.name));
     await form.getByRole('option', { name: customer.name, exact: false }).first().click();
