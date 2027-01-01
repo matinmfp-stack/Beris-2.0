@@ -60,6 +60,7 @@ import type {
   WorkTaskStatus,
 } from '../../src/types/workCenter.ts';
 import { anomalyRunSummary, scanAllBusinessAnomalies } from '../ai/agent.ts';
+import { executeAiCommandMission } from '../ai/commandCenter/commandEngine.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import {
   confirmDraftInvoiceTx,
@@ -1796,8 +1797,35 @@ export function decideApprovalTx(
   });
 }
 
+interface StoredCommandPreview {
+  titleFa?: string;
+  editableFields?: Array<{ labelFa?: string; value?: unknown; type?: string; options?: Array<{ value: string; labelFa: string }> }>;
+  summary?: { lines?: Array<{ description?: string; qty?: number; unit?: string; unitPriceFormatted?: string }> };
+}
+
+/** What a waiting command will make, in words: the approver must not press a button without seeing it. */
+function missionPreview(raw: unknown): AiMission['preview'] {
+  const preview = safeJsonParse<StoredCommandPreview | null>(raw as string | null, null);
+  if (!preview) return undefined;
+  const fields = (preview.editableFields ?? []).flatMap((f) => {
+    const value = String(f.value ?? '').trim();
+    const shown = f.options?.find((o) => o.value === value)?.labelFa ?? (f.type === 'date' && value ? jalaliDateLabel(value.slice(0, 10)) : value);
+    return shown ? [`${f.labelFa}: ${shown}`] : [];
+  });
+  const lines = (preview.summary?.lines ?? []).map(
+    (l) => `${l.description}: ${toPersianDigits(l.qty ?? 0)} ${l.unit ?? ''}${l.unitPriceFormatted ? `، قیمت هر واحد: ${l.unitPriceFormatted}` : ''}`
+  );
+  return { titleFa: String(preview.titleFa ?? ''), rows: [...fields, ...lines] };
+}
+
+/** Only a command that was prepared with an action to carry out can be confirmed. */
+const missionCanExecute = (r: Record<string, unknown>): boolean =>
+  safeJsonParse<Array<{ toolRef?: string }>>(r.command_plan_json as string | null, []).some((s) => s.toolRef?.startsWith('submit_'));
+
 function mapMissionRow(r: Record<string, unknown>): AiMission {
   return {
+    canExecute: missionCanExecute(r),
+    preview: String(r.status) === 'waiting_approval' ? missionPreview(r.command_preview_json) : undefined,
     id: String(r.id),
     businessId: String(r.business_id),
     agentName: String(r.agent_name),
@@ -2134,7 +2162,7 @@ export function decideAiMissionTx(
   db: DatabaseSync,
   actor: LifecycleActor,
   params: { missionId: string; decision: 'approve' | 'reject'; reason?: string }
-): { mission: AiMission } {
+): { mission: AiMission; statusMessage: string } {
   return runInTransaction(db, () => {
     const { roleId, policy } = getEffectiveRoleId(db, actor);
     if (policy && !policy.active) {
@@ -2158,26 +2186,51 @@ export function decideAiMissionTx(
     if (params.decision === 'reject' && reason.length < 2) {
       throw new HttpServiceError(400, 'برای رد مأموریت AI، ثبت دلیل الزامی است.');
     }
+    if (mission.status !== 'waiting_approval') {
+      throw new HttpServiceError(409, `این مورد دیگر منتظر تأیید نیست (${MISSION_STATUS_LABEL_FA[mission.status]}).`);
+    }
+    const readMission = () =>
+      mapMissionRow(
+        db.prepare('SELECT * FROM ai_missions WHERE id = ? AND business_id = ?').get(mission.id, actor.businessId) as Record<string, unknown>
+      );
+
+    if (params.decision === 'approve') {
+      if (!mission.canExecute) {
+        throw new HttpServiceError(409, 'این مورد کاری برای اجرا ندارد؛ فقط می‌توانید آن را با نوشتن دلیل کنار بگذارید.');
+      }
+      // Confirming is running it: what it makes, or why it could not, is the answer.
+      const done = executeAiCommandMission(db, actor, { missionId: mission.id, confirmed: true });
+      if (!done.verified) {
+        throw new HttpServiceError(409, `کار انجام نشد و چیزی ثبت نشد: ${done.verificationNoteFa}`);
+      }
+      insertAuditLogRow(db, {
+        businessId: actor.businessId,
+        userId: actor.userId,
+        userName: actor.name,
+        userRole: actor.role,
+        action: 'تأیید مأموریت AI',
+        targetType: 'ai_mission',
+        targetId: mission.id,
+        summary: `«${mission.title}»: ${done.createdEntity?.label ?? done.summaryFa}`,
+        afterJson: JSON.stringify({ createdEntity: done.createdEntity ?? null }),
+      });
+      return { mission: readMission(), statusMessage: done.summaryFa };
+    }
+
     const nowIso = new Date().toISOString();
-    const nextStatus: AiMissionStatus = params.decision === 'approve' ? 'completed' : 'cancelled';
     const nextSteps = [
       ...mission.executedSteps,
-      {
-        label: params.decision === 'approve' ? 'تأیید انسانی' : 'رد انسانی',
-        status: params.decision === 'approve' ? ('done' as const) : ('failed' as const),
-        atIso: nowIso,
-        note: reason || undefined,
-      },
+      { label: 'رد انسانی', status: 'failed' as const, atIso: nowIso, note: reason },
     ];
     db.prepare(
       `UPDATE ai_missions
-       SET status = ?, requires_approval = 0, executed_steps_json = ?,
+       SET status = 'cancelled', requires_approval = 0, executed_steps_json = ?,
+           command_state = CASE WHEN command_state IS NULL THEN NULL ELSE 'cancelled' END,
            error_details = ?, completed_at_iso = ?, updated_at_iso = ?
        WHERE id = ? AND business_id = ?`
     ).run(
-      nextStatus,
       JSON.stringify(nextSteps),
-      params.decision === 'reject' ? reason : null,
+      reason,
       nowIso,
       nowIso,
       mission.id,
@@ -2188,15 +2241,12 @@ export function decideAiMissionTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: params.decision === 'approve' ? 'تأیید مأموریت AI' : 'رد مأموریت AI',
+      action: 'رد مأموریت AI',
       targetType: 'ai_mission',
       targetId: mission.id,
-      summary: `«${mission.title}»${reason ? `: ${reason}` : ''}`,
+      summary: `«${mission.title}»: ${reason}`,
     });
-    const refreshed = db
-      .prepare('SELECT * FROM ai_missions WHERE id = ? AND business_id = ?')
-      .get(mission.id, actor.businessId) as Record<string, unknown>;
-    return { mission: mapMissionRow(refreshed) };
+    return { mission: readMission(), statusMessage: 'این کار انجام نمی‌شود و از فهرست انتظار بیرون رفت.' };
   });
 }
 
@@ -2569,7 +2619,11 @@ export function getWorkCenterInbox(
       needsAction: m.status === 'failed' || m.status === 'waiting_approval',
       allowedActions: [
         ...(m.sourceAutomationId ? ['retry'] : []),
-        ...(m.status === 'waiting_approval' && isPrivilegedRole(roleId) ? ['approve', 'reject'] : []),
+        // The same people the command itself lets run it: whoever asked for it, or the manager.
+        ...(m.status === 'waiting_approval' && m.canExecute && isPrivilegedRole(roleId) && (roleId === 'admin' || m.initiatedByUserId === actor.userId)
+          ? ['approve']
+          : []),
+        ...(m.status === 'waiting_approval' && isPrivilegedRole(roleId) ? ['reject'] : []),
       ],
       sensitivity: m.requiresApproval ? 'high' : 'normal',
       orgScope: 'نیروی کار هوشمند',

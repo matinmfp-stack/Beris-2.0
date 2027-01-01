@@ -825,7 +825,7 @@ export function WorkCenterView({
                 `/api/work-center/missions/${missionId}/decision`,
                 { decision, reason }
               ),
-            t('تصمیم مأموریت AI ثبت شد.', 'AI mission decision recorded.')
+            (answer) => (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')
           )
         }
         onMarkNotificationRead={(id) =>

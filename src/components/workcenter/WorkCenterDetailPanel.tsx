@@ -628,6 +628,26 @@ export function WorkCenterDetailPanel({
                 </div>
               </section>
 
+              {item.mission.preview && (
+                <section className="space-y-1.5 pt-3 border-t border-[var(--border-hairline)]">
+                  <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                    {t('با تأیید شما این ساخته می‌شود', 'Confirming makes this')}
+                  </div>
+                  <div className="font-medium text-[var(--text-primary)]">{item.mission.preview.titleFa}</div>
+                  <ul className="list-disc ps-5 space-y-1 leading-relaxed text-[var(--text-primary)]">
+                    {item.mission.preview.rows.map((row) => (
+                      <li key={row}>{row}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {item.mission.status === 'completed' && item.mission.outputRefs.some((ref) => ref.type !== 'summary') && (
+                <section className="pt-3 border-t border-[var(--border-hairline)] font-medium text-[var(--status-success)]">
+                  {t('ساخته شد:', 'Made:')} {item.mission.outputRefs.filter((ref) => ref.type !== 'summary').map((ref) => ref.label).join('، ')}
+                </section>
+              )}
+
               {item.mission.errorDetails && (
                 <section className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 p-3 text-[var(--status-danger)]">
                   <div className="font-semibold">{t('جزئیات خطا', 'Error Details')}</div>
@@ -663,16 +683,32 @@ export function WorkCenterDetailPanel({
                     <span>{t('اجرای مجدد', 'Retry Mission')}</span>
                   </button>
                 )}
-                {item.mission.status === 'waiting_approval' && item.allowedActions.includes('approve') && (
+                {item.mission.status === 'waiting_approval' && item.allowedActions.includes('reject') && (
                   <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onDecideMission(item.mission!.id, 'approve')}
-                      className="min-h-[38px] px-3.5 rounded-lg border border-[var(--status-success)]/50 text-[var(--status-success)] text-xs font-medium cursor-pointer"
-                    >
-                      {t('تأیید مأموریت', 'Approve')}
-                    </button>
+                    <textarea
+                      rows={2}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      aria-label={t('دلیل رد (برای رد الزامی)', 'Reason (required to reject)')}
+                      placeholder={t('دلیل رد (برای رد الزامی)', 'Reason (required to reject)')}
+                      className="w-full rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                    {item.allowedActions.includes('approve') ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void submit(() => onDecideMission(item.mission!.id, 'approve'))}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {t('تأیید و انجام', 'Confirm and do it')}
+                      </button>
+                    ) : (
+                      <p className="w-full text-[var(--text-secondary)] leading-relaxed">
+                        {item.mission.canExecute
+                          ? t('فقط کسی که آن را خواسته یا مدیر می‌تواند آن را انجام دهد.', 'Only whoever asked for it, or a manager, can have it done.')
+                          : t('این مورد کاری برای انجام ندارد و فقط کنار گذاشته می‌شود.', 'There is nothing to carry out here; it can only be set aside.')}
+                      </p>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -683,7 +719,7 @@ export function WorkCenterDetailPanel({
                       }}
                       className="min-h-[38px] px-3.5 rounded-lg border border-[var(--status-danger)]/40 text-[var(--status-danger)] text-xs font-medium cursor-pointer"
                     >
-                      {t('رد مأموریت', 'Reject')}
+                      {t('رد با دلیل', 'Reject')}
                     </button>
                   </>
                 )}

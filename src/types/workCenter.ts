@@ -131,6 +131,10 @@ export interface AiMission {
   errorDetails?: string;
   retryCount: number;
   aiUsage: { tokens?: number; provider: string };
+  /** Confirming it makes something; without this it can only be set aside. */
+  canExecute?: boolean;
+  /** While it waits: what will be made, as the approver reads it. */
+  preview?: { titleFa: string; rows: string[] };
   sourceAutomationId?: string;
   startedAtIso: string;
   completedAtIso?: string;

@@ -921,7 +921,7 @@ export async function planAiCommand(
         description: l.description,
         qty: l.qty,
         unit: l.unit,
-        unitPriceFormatted: formatToman(l.unitPriceRial),
+        unitPriceFormatted: l.unitPriceRial > 0 ? formatToman(l.unitPriceRial) : 'ثبت نشده',
       })),
     },
     draftPayload,

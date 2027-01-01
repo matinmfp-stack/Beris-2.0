@@ -928,7 +928,7 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
           }>,
         });
         return {
-          summaryFa: `پیش‌نویس سفارش خرید شماره ${res.invoice.number} با مبلغ برآوردی ${formatToman(res.invoice.grandTotalRial)} (وضعیت: پیش‌نویس بدون اثر مالی) ذخیره شد.`,
+          summaryFa: `پیش‌نویس سفارش خرید شماره ${res.invoice.number} ${res.invoice.grandTotalRial > 0 ? `با مبلغ برآوردی ${formatToman(res.invoice.grandTotalRial)}` : 'بدون قیمت'} (وضعیت: پیش‌نویس بدون اثر مالی) ذخیره شد.`,
           output: {
             invoiceId: res.invoice.id,
             number: res.invoice.number,
