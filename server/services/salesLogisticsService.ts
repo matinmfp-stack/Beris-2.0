@@ -10,6 +10,7 @@ import {
   type LifecycleActor,
 } from './invoiceLifecycleService.ts';
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
+import { withoutCost } from './costVisibility.ts';
 import { createQuarantineReturnTx } from './supportDocsService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -255,6 +256,7 @@ export function getSalesLogisticsOverview(db: DatabaseSync, actor: LifecycleActo
       )
       .all(actor.businessId, ...(warehouseScoped ? allowedWarehouseIds : [])) as Array<Record<string, unknown>>;
   })();
+  const shownLines = <T extends object>(lines: T[]): T[] => (auth.scopes.costPriceAllowed ? lines : lines.map(withoutCost));
   const deliveries = deliveryRows.map((r) => ({
     id: String(r.id),
     number: String(r.number),
@@ -266,7 +268,7 @@ export function getSalesLogisticsOverview(db: DatabaseSync, actor: LifecycleActo
     vehicleInfo: String(r.vehicle_info ?? ''),
     routeLabel: String(r.route_label ?? ''),
     status: String(r.status),
-    lines: safeParse<Array<{ productId: string; productName: string; qty: number }>>(r.lines_json as string, []),
+    lines: shownLines(safeParse<Array<{ productId: string; productName: string; qty: number }>>(r.lines_json as string, [])),
     transportCostRial: Number(r.transport_cost_rial ?? 0),
     dispatchedAtIso: r.dispatched_at_iso ? String(r.dispatched_at_iso) : null,
     deliveredAtIso: r.delivered_at_iso ? String(r.delivered_at_iso) : null,
@@ -710,7 +712,13 @@ export function dispatchDeliveryOrderTx(
       summary: `حواله ${number} برای سفارش ${so.number} ارسال شد (${allDispatched ? 'ارسال کامل' : 'ارسال جزئی'})`,
     });
 
-    return { id: deliveryId, number, status: 'in_transit', salesOrderStatus: nextSoStatus, lines: dispatchedLines };
+    return {
+      id: deliveryId,
+      number,
+      status: 'in_transit',
+      salesOrderStatus: nextSoStatus,
+      lines: auth.scopes.costPriceAllowed ? dispatchedLines : dispatchedLines.map(withoutCost),
+    };
   });
 }
 

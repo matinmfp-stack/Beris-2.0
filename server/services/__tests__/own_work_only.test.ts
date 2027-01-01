@@ -2,8 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { addMember, BIZ, DAY, makeTeamDb, NOW, saleParams, statusOf, type TeamActor } from '../../__tests__/helpers/teamFixture.ts';
 import { createInvoiceTx } from '../invoiceLifecycleService.ts';
-import { getProcurementOverview } from '../procurementService.ts';
+import { upsertUserPolicyTx } from '../osOperationsService.ts';
+import { createPurchaseOrderTx, getProcurementOverview } from '../procurementService.ts';
+import { createSalesOrderTx, dispatchDeliveryOrderTx, getSalesLogisticsOverview } from '../salesLogisticsService.ts';
 import { getSettlementOverview } from '../settlementService.ts';
+import { resetUserPasswordTx } from '../userManagementService.ts';
 
 let db: DatabaseSync;
 let owner: TeamActor;
@@ -51,5 +54,39 @@ describe('each person works with their own part of the business', () => {
     order.run('po_b', BIZ, 'PO-2', 'wh_b', NOW, NOW);
     expect(getProcurementOverview(db, keeper).orders.map((o) => o.id)).toEqual(['po_b']);
     expect(getProcurementOverview(db, accountant).orders).toHaveLength(2);
+  });
+
+  it('counts an order together with what the person ordered from the same supplier that day', () => {
+    const buyer = addMember(db, { id: 'u_buyer', role: 'buyer' });
+    db.prepare(`INSERT INTO parties (id, business_id, name, type, phone, national_or_economic_id, credit_limit_rial, created_at)
+      VALUES ('pty_sup2', ?, 'تأمین‌کننده دو', 'supplier', '', '', 0, ?)`).run(BIZ, NOW);
+    const order = (actor: TeamActor, supplierId: string) =>
+      statusOf(() => createPurchaseOrderTx(db, actor, { supplierId, warehouseId: 'wh_a', lines: [{ productId: 'prd_x', qty: 40, unitPriceRial: 1_000_000 }] }));
+    expect([order(buyer, 'pty_sup'), order(buyer, 'pty_sup'), order(buyer, 'pty_sup2')]).toEqual(['ok', 403, 'ok']);
+    expect([order(owner, 'pty_sup'), order(owner, 'pty_sup')]).toEqual(['ok', 'ok']);
+  });
+
+  it('leaves the cost of goods out of what a salesperson receives', () => {
+    db.prepare(`INSERT INTO stock_valuation_layers (id, business_id, product_id, warehouse_id, source_type, source_id, unit_cost_rial, initial_qty, remaining_qty, acquired_date_iso, created_at)
+      VALUES ('svl_1', ?, 'prd_x', 'wh_a', 'opening', 'open', 712345, 500, 500, ?, ?)`).run(BIZ, DAY, NOW);
+    createInvoiceTx(db, saleParams(owner, 2, true, 'pty_mine'));
+    const so = createSalesOrderTx(db, seller, { partyId: 'pty_mine', warehouseId: 'wh_a', lines: [{ productId: 'prd_x', qty: 1 }] });
+    const sent = dispatchDeliveryOrderTx(db, seller, { salesOrderId: so.id, lines: [{ productId: 'prd_x', qty: 1 }] });
+    const secret = /712345|cogsTotalRial|costAllocations|unitCostRial|stockCostRial/;
+    expect(JSON.stringify(sent)).not.toMatch(secret);
+    expect(JSON.stringify(getSalesLogisticsOverview(db, seller).deliveries)).not.toMatch(secret);
+    expect(JSON.stringify(getSalesLogisticsOverview(db, accountant).deliveries)).toMatch(/712345/);
+  });
+
+  it('lets the founding owner be changed only by themselves', () => {
+    const second = addMember(db, { id: 'u_second', role: 'admin' });
+    expect(statusOf(() => upsertUserPolicyTx(db, second, 'u_owner', { active: false }))).toBe(403);
+    expect(statusOf(() => upsertUserPolicyTx(db, second, 'u_owner', { role: 'sales' }))).toBe(403);
+    expect(statusOf(() => resetUserPasswordTx(db, second, 'u_owner', 'temporary-1'))).toBe(403);
+    expect(statusOf(() => upsertUserPolicyTx(db, owner, 'u_second', { active: false }))).toBe('ok');
+    expect(statusOf(() => upsertUserPolicyTx(db, owner, 'u_second', { active: true }))).toBe('ok');
+    // Stepping down is the founder's own act; after it the next owner is the first one.
+    expect(statusOf(() => upsertUserPolicyTx(db, owner, 'u_owner', { role: 'accountant' }))).toBe('ok');
+    expect(statusOf(() => upsertUserPolicyTx(db, second, 'u_owner', { active: false }))).toBe('ok');
   });
 });

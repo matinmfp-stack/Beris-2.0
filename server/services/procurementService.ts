@@ -431,15 +431,27 @@ export function createPurchaseOrderTx(
       throw new HttpServiceError(400, 'مبلغ کل سفارش خرید از محدوده مجاز بیشتر است.');
     }
     // An order within a request somebody else approved is already a two-person decision.
+    // Orders nobody else approved, given to one supplier within a day, count as one purchase.
+    const orderedTodayRial = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(po.total_amount_rial), 0) AS total
+           FROM purchase_orders po
+           LEFT JOIN purchase_requisitions pr ON pr.id = po.requisition_id AND pr.business_id = po.business_id
+           WHERE po.business_id = ? AND po.supplier_id = ? AND po.created_by_user_id = ? AND po.status <> 'cancelled'
+             AND po.created_at_iso >= ? AND COALESCE(pr.approved_by_user_id, po.created_by_user_id) = po.created_by_user_id`
+        )
+        .get(actor.businessId, supplier.id, actor.userId, new Date(Date.now() - 86_400_000).toISOString()) as { total: number }
+    ).total;
     const sodException =
       totalAmountRial <= independentlyApprovedRial
         ? null
         : enforceSegregationOfDuties(db, actor, auth, {
             action: 'procurement.po.approve',
             creatorUserId: actor.userId,
-            amountRial: totalAmountRial,
+            amountRial: totalAmountRial + orderedTodayRial,
             refusalFa:
-              'سفارش خرید با این مبلغ باید بر پایه درخواست خریدی صادر شود که مالک یا حسابدار با همین مبلغ یا بیشتر تأیید کرده باشد.',
+              'سفارش خرید با این مبلغ (همراه سفارش‌های یک روز گذشتهٔ شما از همین تأمین‌کننده) باید بر پایه درخواست خریدی صادر شود که مالک یا حسابدار با همین مبلغ یا بیشتر تأیید کرده باشد.',
           });
     const id = genId('po');
     const number = nextDocNumber(db, 'purchase_orders', 'PO', actor.businessId);

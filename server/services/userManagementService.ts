@@ -8,7 +8,7 @@ import { hashPassword, revokeAllUserSessions, verifyPassword } from '../auth.ts'
 import { insertAuditLogRow } from '../db.ts';
 import { resolveActorAuth } from './actorAuthorization.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { ASSIGNABLE_ROLES, upsertUserPolicyTx } from './osOperationsService.ts';
+import { ASSIGNABLE_ROLES, assertNotFoundingOwner, upsertUserPolicyTx } from './osOperationsService.ts';
 import { runInTransaction } from './transaction.ts';
 import { roleLabelFa } from '../../src/engine/auditText.ts';
 
@@ -104,6 +104,7 @@ export function resetUserPasswordTx(
       | { name: string }
       | undefined;
     if (!user) throw new HttpServiceError(404, 'کاربر در این کسب‌وکار یافت نشد.');
+    assertNotFoundingOwner(db, actor, userId);
     db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ? AND business_id = ?').run(
       hashPassword(assertPassword(password)), userId, actor.businessId
     );

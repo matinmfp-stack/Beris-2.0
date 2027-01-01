@@ -101,6 +101,22 @@ export function assertNotLastOwner(db: DatabaseSync, businessId: string, userId:
   }
 }
 
+/** The first active owner runs the business with full trust, so nobody else signs them out, demotes them or sets their password. */
+export function assertNotFoundingOwner(db: DatabaseSync, actor: LifecycleActor, userId: string): void {
+  if (userId === actor.userId) return;
+  const founder = db
+    .prepare(
+      `SELECT u.id FROM users u
+       LEFT JOIN user_policies p ON p.user_id = u.id AND p.business_id = u.business_id
+       WHERE u.business_id = ? AND u.role = 'owner' AND COALESCE(p.active, 1) = 1
+       ORDER BY u.created_at, u.rowid LIMIT 1`
+    )
+    .get(actor.businessId) as { id: string } | undefined;
+  if (founder?.id === userId) {
+    throw new HttpServiceError(403, 'این حساب مالک اصلی کسب‌وکار است؛ نقش، وضعیت و رمز آن را فقط خودش تغییر می‌دهد.');
+  }
+}
+
 export function upsertUserPolicyTx(
   db: DatabaseSync,
   actor: LifecycleActor,
@@ -201,6 +217,7 @@ export function upsertUserPolicyTx(
     };
 
     if (userRow.role === 'owner' && existing.active && (nextPolicy.role !== 'admin' || !nextPolicy.active)) {
+      assertNotFoundingOwner(db, actor, userRow.id);
       assertNotLastOwner(db, actor.businessId, userRow.id);
     }
 
@@ -356,7 +373,6 @@ export function createPodHandoffTx(
     assignedToUserId?: string;
     amountRial?: number;
     lowConfidenceFields?: string[];
-    stage?: LifecycleStage;
     sourceId?: string;
     sourceType?: DocumentSourceTrace['sourceType'];
   }
@@ -402,9 +418,8 @@ export function createPodHandoffTx(
       }
     }
 
-    const requestedStage: LifecycleStage =
-      params.stage && VALID_STAGES.has(params.stage) ? params.stage : 'handed_off';
-    const canonicalState = deriveDefaultHandoffStateFromStage(requestedStage);
+    // A handoff always starts as sent; the people it concerns move it from there.
+    const canonicalState = deriveDefaultHandoffStateFromStage('handed_off');
     const stage: LifecycleStage = deriveStageFromHandoffState(canonicalState);
     const amountRial =
       typeof params.amountRial === 'number' && Number.isSafeInteger(params.amountRial) && params.amountRial >= 0

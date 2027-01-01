@@ -19,6 +19,7 @@ import { getInternalBusinessSnapshot, loadUserPolicyRow, prepareCached } from '.
 import { effectiveRoleOf } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
+import { withoutCost } from './costVisibility.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, isPayrollText } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -294,6 +295,7 @@ export function getUserScopedWorkspaceSnapshot(
         ? (isSales || isMedical) && (inv.createdBy === actor.userId || ownCustomerIds.has(inv.partyId))
         : (isBuyer || isWarehouse) && warehouseAllowed(inv.warehouseId)
     );
+    if (!costVisible) invoices = invoices.map(withoutCost);
   }
 
   // 9. Accounting, Expenses, Loans, Fixed Assets

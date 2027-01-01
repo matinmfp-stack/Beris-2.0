@@ -10,6 +10,7 @@ beforeAll(async () => {
     { id: 'u_acc_pay', role: 'accountant', payroll: true },
     { id: 'u_buyer', role: 'buyer' },
     { id: 'u_keeper', role: 'warehouse' },
+    { id: 'u_sales', role: 'sales' },
     { id: 'u_medical', role: 'medical_plugin' },
     { id: 'u_restricted', role: 'restricted' },
   ]);
@@ -32,6 +33,18 @@ it('finding 14: purchase cost reaches only roles allowed to see it', async () =>
     ];
     expect([id, costs.includes(700_000)]).toEqual([id, allowed]);
   }
+});
+
+it('a sale shown to its salesperson carries no cost of goods', async () => {
+  srv.db.prepare(`INSERT INTO stock_valuation_layers (id, business_id, product_id, warehouse_id, source_type, source_id, unit_cost_rial, initial_qty, remaining_qty, acquired_date_iso, created_at)
+    VALUES ('svl_1', ?, 'prd_x', 'wh_a', 'opening', 'open', 700000, 900, 900, ?, ?)`).run(BIZ, DAY, NOW);
+  const sale = { type: 'sale', partyId: 'pty_mine', issueDateIso: DAY, confirmNow: true, lines: [{ productId: 'prd_x', description: 'کالا', qty: 1, unit: 'عدد', unitPriceRial: 1_000_000 }] };
+  expect((await srv.call(await srv.login('u_owner'), 'POST', '/api/invoices', sale)).status).toBe(200);
+  const invoicesOf = async (id: string) => JSON.stringify((await srv.call(await srv.login(id), 'GET', '/api/workspace')).body.invoices);
+  expect(await invoicesOf('u_acc')).toMatch(/cogsTotalRial/);
+  const own = await invoicesOf('u_sales');
+  expect(own).toMatch(/pty_mine/);
+  expect(own).not.toMatch(/cogsTotalRial|costAllocations|stockCostRial/);
 });
 
 it('finding 14: a conflict answer hides the cost, and an edit by someone who cannot see it leaves it alone', async () => {

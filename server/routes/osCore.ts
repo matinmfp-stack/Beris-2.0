@@ -108,7 +108,7 @@ export function registerOsCoreRoutes(app: Express): void {
   app.post('/api/os/pods/:podId/handoffs', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { kind, titleFa, assignedToUserId, amountRial, lowConfidenceFields, stage } = req.body ?? {};
+    const { kind, titleFa, assignedToUserId, amountRial, lowConfidenceFields } = req.body ?? {};
     try {
       const result = executeIdempotentMutation(db, {
         businessId: s.businessId,
@@ -127,7 +127,6 @@ export function registerOsCoreRoutes(app: Express): void {
               assignedToUserId: typeof assignedToUserId === 'string' ? assignedToUserId : undefined,
               amountRial: typeof amountRial === 'number' ? amountRial : undefined,
               lowConfidenceFields: Array.isArray(lowConfidenceFields) ? lowConfidenceFields.map(String) : undefined,
-              stage,
             }
           ),
         }),
