@@ -87,7 +87,8 @@ describe('no stock operation touches a service', () => {
     expect([res.importedCount, res.reviewRequiredCount]).toEqual([2, 0]);
     expect(db.prepare("SELECT kind, stock_qty AS q, min_stock_threshold AS m, cost_price_rial AS c FROM products WHERE sku IN ('V1', 'V3') ORDER BY sku").all()).toEqual([
       { kind: 'service', q: 0, m: 0, c: 0 },
-      { kind: 'goods', q: 0, m: 5, c: 10 },
+      // No minimum stock is made up for goods from a list: nobody typed one.
+      { kind: 'goods', q: 0, m: 0, c: 10 },
     ]);
   });
 });

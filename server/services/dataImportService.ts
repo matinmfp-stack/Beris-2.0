@@ -7,6 +7,7 @@ import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import { effectiveRoleOf, resolveActorAuth } from './actorAuthorization.ts';
 import { parseProductKind } from './catalogKindService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { createProductTx } from './productCatalogService.ts';
 import { runInTransaction } from './transaction.ts';
 
 export type OnboardingImportKind = 'parties' | 'products' | 'bank_statements';
@@ -28,6 +29,20 @@ interface NormalizedProductRow {
   /** Present only on services; rows staged before services existed are goods. */
   kind?: 'service';
   openingStockQty: number;
+  category?: string;
+  brand?: string;
+  barcode?: string;
+  /** The person asked for the opening stock of the list to be posted, and this row can be: it has stock and its cost. */
+  postOpeningStock?: boolean;
+  /** Why the stock of this row stays out although posting was asked for. */
+  openingStockHeld?: 'no_cost' | 'by_lot';
+}
+
+/** How the opening stock of a list of goods is treated. Decided when the list is staged, so the preview says what commit does. */
+interface OpeningStockChoice {
+  post: boolean;
+  /** The business keeps goods by lot and expiry; stock then enters with its lot, from the product page. */
+  byLot: boolean;
 }
 
 interface NormalizedBankStatementRow {
@@ -124,7 +139,7 @@ function normalizeImportRow(
   kind: OnboardingImportKind,
   rawValue: unknown,
   rowIndex: number,
-  batchId: string
+  opening: OpeningStockChoice = { post: false, byLot: false }
 ): { normalized: NormalizedImportRow | null; errors: string[]; warnings: string[]; displayName: string } {
   const raw = rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)
     ? rawValue as Record<string, unknown>
@@ -196,10 +211,17 @@ function normalizeImportRow(
     errors.push(`«${name}» خدمت است و موجودی اولیه نمی‌گیرد؛ ستون موجودی این ردیف را خالی کنید.`);
   }
 
-  const sku = cleanText(raw.sku, 80) || `IMP-${batchId.slice(-6).toUpperCase()}-${rowIndex.toString().padStart(4, '0')}`;
-  if (!cleanText(raw.sku)) warnings.push('کد کالا به‌صورت خودکار از شناسه ورود ساخته شد.');
+  // Without a code the product gets the next one of the catalogue when it is saved, as one made by hand does.
+  const sku = cleanText(raw.sku, 80);
+  const hasStock = stockQty.value > 0 && !isService;
+  const held = !hasStock || !opening.post ? undefined : opening.byLot ? 'by_lot' as const : cost.value > 0 ? undefined : 'no_cost' as const;
+  const postOpeningStock = hasStock && opening.post && !held;
   if (!costProvided && !isService) warnings.push('بهای تمام‌شده در منبع موجود نبود و صفر ثبت می‌شود؛ پیش از فروش باید بررسی شود.');
-  if (stockQty.value > 0 && !isService) {
+  if (held === 'by_lot') {
+    warnings.push('این کسب‌وکار کالا را با شماره لات نگه می‌دارد؛ موجودی اولیه باید با لات و تاریخ انقضا از صفحهٔ کالا ثبت شود.');
+  } else if (held === 'no_cost') {
+    warnings.push('بهای خرید ندارد؛ موجودی اولیهٔ این ردیف ثبت نمی‌شود.');
+  } else if (hasStock && !opening.post) {
     warnings.push('موجودی اولیه ثبت نشد؛ باید از فرآیند افتتاحیه انبار با انبار و بهای معتبر عبور کند.');
   }
 
@@ -211,6 +233,11 @@ function normalizeImportRow(
     ...(isService ? { kind: 'service' as const } : {}),
     costPriceRial: isService ? 0 : costProvided ? cost.value : null,
     openingStockQty: isService ? 0 : stockQty.value,
+    ...(cleanText(raw.category, 80) ? { category: cleanText(raw.category, 80) } : {}),
+    ...(cleanText(raw.brand, 80) ? { brand: cleanText(raw.brand, 80) } : {}),
+    ...(cleanText(raw.barcode, 64) ? { barcode: toAsciiDigits(cleanText(raw.barcode, 64)) } : {}),
+    ...(postOpeningStock ? { postOpeningStock: true } : {}),
+    ...(held ? { openingStockHeld: held } : {}),
   };
   return { normalized: errors.length ? null : normalized, errors, warnings, displayName: name };
 }
@@ -223,6 +250,8 @@ export function stageOnboardingImportTx(
     rows: unknown[];
     sourceName?: string;
     sourceFormat?: string;
+    /** `'post'`: the person asked for the opening stock of a list of goods to be entered with it. */
+    openingStock?: unknown;
   }
 ) {
   assertImportPermission(db, actor);
@@ -247,7 +276,12 @@ export function stageOnboardingImportTx(
     const sourceHash = createHash('sha256')
       .update(`{"kind":${JSON.stringify(params.kind)},"rows":[${rawRowJson.join(',')}]}`)
       .digest('hex');
-    const importResults = params.rows.map((raw, index) => normalizeImportRow(params.kind, raw, index + 1, batchId));
+    const opening: OpeningStockChoice = {
+      post: params.kind === 'products' && params.openingStock === 'post',
+      byLot: keepsGoodsByLot(db, actor.businessId),
+    };
+    const importResults = params.rows.map((raw, index) => normalizeImportRow(params.kind, raw, index + 1, opening));
+    const openingStock = { rows: 0, valueRial: 0, withoutCost: 0 };
 
     const existingParties = params.kind === 'parties'
       ? (db.prepare('SELECT id, name, phone FROM parties WHERE business_id = ?').all(actor.businessId) as Array<{id:string;name:string;phone:string}>)
@@ -363,15 +397,21 @@ export function stageOnboardingImportTx(
         const product = normalized as NormalizedProductRow;
         const normalizedName = normalizePersianText(product.name);
         const normalizedSku = product.sku.toLowerCase();
-        const duplicateId = productNames.get(normalizedName) ?? productSkus.get(normalizedSku);
-        const duplicateInBatch = seenNames.has(normalizedName) || seenSecondary.has(normalizedSku);
+        const duplicateId = productNames.get(normalizedName) ?? (normalizedSku ? productSkus.get(normalizedSku) : undefined);
+        const duplicateInBatch = seenNames.has(normalizedName) || Boolean(normalizedSku && seenSecondary.has(normalizedSku));
         if (duplicateId || duplicateInBatch) {
           status = 'duplicate';
           matchedEntityId = duplicateId ?? null;
           result.warnings.push('کالا با نام یا کد مشابه در سازمان یا همین فایل وجود دارد.');
         } else {
           seenNames.add(normalizedName);
-          seenSecondary.add(normalizedSku);
+          if (normalizedSku) seenSecondary.add(normalizedSku);
+          if (product.postOpeningStock) {
+            openingStock.rows += 1;
+            openingStock.valueRial += product.openingStockQty * (product.costPriceRial ?? 0);
+          } else if (product.openingStockHeld === 'no_cost') {
+            openingStock.withoutCost += 1;
+          }
         }
       } else if (normalized && params.kind === 'bank_statements') {
         const statement = normalized as NormalizedBankStatementRow;
@@ -445,8 +485,19 @@ export function stageOnboardingImportTx(
       duplicateRows,
       invalidRows,
       previewRows,
+      ...(params.kind === 'products' ? { openingStock } : {}),
     };
   });
+}
+
+function keepsGoodsByLot(db: DatabaseSync, businessId: string): boolean {
+  const row = db.prepare('SELECT settings_json FROM businesses WHERE id = ?').get(businessId) as { settings_json: string | null } | undefined;
+  try {
+    const modules = (JSON.parse(row?.settings_json || '{}') as { enabledModules?: unknown }).enabledModules;
+    return Array.isArray(modules) && modules.includes('medical_supplies');
+  } catch {
+    return false;
+  }
 }
 
 
@@ -640,6 +691,7 @@ export function commitOnboardingImportTx(
         invalidSkipped: batch.invalid_rows,
         reviewRequiredCount: batch.review_required_rows,
         reviewRows: [],
+        openingStock: { products: 0, valueRial: 0 },
         replayed: true,
       };
     }
@@ -658,11 +710,6 @@ export function commitOnboardingImportTx(
         id, business_id, name, type, phone, national_or_economic_id, credit_limit_rial, notes, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
     );
-    const insertProduct = db.prepare(
-      `INSERT INTO products (
-        id, business_id, sku, name, unit, unit_price_rial, cost_price_rial, stock_qty, min_stock_threshold, kind
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
-    );
     const insertBankStatement = db.prepare(
       `INSERT INTO bank_statements (
         id, business_id, bank_account_id, tx_date_iso, direction, amount_rial,
@@ -676,6 +723,7 @@ export function commitOnboardingImportTx(
     let importedCount = 0;
     let reviewRequiredCount = 0;
     let lateDuplicateCount = 0;
+    const openingStock = { products: 0, valueRial: 0 };
     const reviewRows: Array<{rowIndex:number;name:string;openingStockQty:number;reason:string[]}> = [];
 
     // Re-check duplicates created between stage and commit; such rows are skipped, not fatal.
@@ -718,7 +766,7 @@ export function commitOnboardingImportTx(
       } else if (batch.entity_kind === 'products') {
         const product = normalized as NormalizedProductRow;
         lateDuplicateId = productNames.get(normalizePersianText(product.name)) ??
-          productSkus.get(product.sku.toLowerCase());
+          (product.sku ? productSkus.get(product.sku.toLowerCase()) : undefined);
       } else {
         const st = normalized as NormalizedBankStatementRow;
         lateDuplicateId = (findStatement.get(
@@ -742,16 +790,32 @@ export function commitOnboardingImportTx(
         );
       } else if (batch.entity_kind === 'products') {
         const product = normalized as NormalizedProductRow;
-        targetId = genId('prd');
-        insertProduct.run(
-          targetId, actor.businessId, product.sku, product.name, product.unit,
-          product.unitPriceRial, product.costPriceRial ?? 0, product.kind === 'service' ? 0 : 5, product.kind ?? 'goods'
-        );
-        if (product.openingStockQty > 0 || product.costPriceRial === null) {
+        const openingQty = product.postOpeningStock ? product.openingStockQty : 0;
+        // The same path as a product made by hand: its code, its opening stock in the default warehouse and its ledger entry.
+        targetId = createProductTx(db, actor, {
+          name: product.name,
+          sku: product.sku || undefined,
+          unit: product.unit,
+          unitPriceRial: product.unitPriceRial,
+          costPriceRial: product.costPriceRial ?? 0,
+          stockQty: openingQty,
+          kind: product.kind,
+          category: product.category,
+          brand: product.brand,
+          barcode: product.barcode,
+        }, { quiet: true }).id;
+        if (openingQty > 0) {
+          openingStock.products += 1;
+          openingStock.valueRial += openingQty * (product.costPriceRial ?? 0);
+        }
+        const stockLeftOut = product.openingStockQty > 0 && !product.postOpeningStock;
+        if (stockLeftOut || product.costPriceRial === null) {
           rowStatus = 'imported_review_required';
           reviewRequiredCount++;
           const reasons: string[] = [];
-          if (product.openingStockQty > 0) reasons.push('ثبت موجودی اولیه از مسیر افتتاحیه انبار انجام نشده است.');
+          if (product.openingStockHeld === 'by_lot') reasons.push('موجودی اولیه ثبت نشد چون این کالا باید با شماره لات و تاریخ انقضا وارد شود.');
+          else if (product.openingStockHeld === 'no_cost') reasons.push('موجودی اولیه ثبت نشد چون بهای خرید ندارد.');
+          else if (stockLeftOut) reasons.push('ثبت موجودی اولیه از مسیر افتتاحیه انبار انجام نشده است.');
           if (product.costPriceRial === null) reasons.push('بهای تمام‌شده ارائه نشده و صفر ذخیره شده است.');
           reviewRows.push({ rowIndex: row.row_index, name: product.name, openingStockQty: product.openingStockQty, reason: reasons });
         }
@@ -788,7 +852,7 @@ export function commitOnboardingImportTx(
       targetType: 'data_import_batch',
       targetId: batchId,
       summary: `ثبت ${importedCount} ردیف از ${batch.entity_kind}; ${reviewRequiredCount} مورد نیازمند بررسی تکمیلی`,
-      afterJson: { importedCount, reviewRequiredCount },
+      afterJson: { importedCount, reviewRequiredCount, ...(openingStock.products ? { openingStock } : {}) },
     });
 
     return {
@@ -799,6 +863,7 @@ export function commitOnboardingImportTx(
       invalidSkipped: batch.invalid_rows,
       reviewRequiredCount,
       reviewRows,
+      openingStock,
       replayed: false,
     };
   });
