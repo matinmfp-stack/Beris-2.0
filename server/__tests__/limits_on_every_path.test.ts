@@ -41,3 +41,13 @@ it('a handoff starts where every handoff starts, whatever the request says', asy
 it('the folder served to every visitor holds no working notes', () => {
   expect(fs.existsSync('public/assets/aistudio')).toBe(false);
 });
+
+it('STK-35: goods that are out of date, or whose expiry is not a date, are not received', async () => {
+  const batch = (expiryDateIso: string) => ({ productId: 'prd_x', warehouseId: 'wh_a', lotNumber: 'L-9', expiryDateIso, qty: 1, costPriceRial: 1_000 });
+  for (const day of ['2020-01-01', '1407/01/31', '2027-02-30']) {
+    const { status, body } = await post('u_owner', '/api/inventory/batches', batch(day));
+    expect([day, status]).toEqual([day, 400]);
+    expect(body.error).toContain('انقضا');
+  }
+  expect(srv.db.prepare("SELECT COUNT(*) AS c FROM product_batches WHERE lot_number = 'L-9'").get()).toEqual({ c: 0 });
+});

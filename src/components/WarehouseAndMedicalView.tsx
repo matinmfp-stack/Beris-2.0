@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
-  ArrowLeftRight,
   BarChart2,
   Building2,
   ClipboardCheck,
@@ -30,7 +29,7 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
-import { DateInput } from './forms/DateInput.tsx';
+import { LotForm, TransferForm } from './StockForms.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
@@ -103,11 +102,6 @@ export function WarehouseAndMedicalView({
   const [whName, setWhName] = useState('');
   const [whLocation, setWhLocation] = useState('');
 
-  // Transfer form
-  const [trProductId, setTrProductId] = useState(workspace.products[0]?.id ?? '');
-  const [trFromWh, setTrFromWh] = useState(workspace.warehouses[0]?.id ?? '');
-  const [trToWh, setTrToWh] = useState(workspace.warehouses[1]?.id ?? workspace.warehouses[0]?.id ?? '');
-  const [trQty, setTrQty] = useState(5);
 
   // Stocktake state: user-entered counts only (productId -> counted qty); untouched rows default to system stock.
   /** What was counted so far, per warehouse: a count belongs to the place it was made in. */
@@ -116,13 +110,6 @@ export function WarehouseAndMedicalView({
   const [stocktakeNotes, setStocktakeNotes] = useState('انبارگردانی دوره‌ای');
   const [stocktakeBusy, setStocktakeBusy] = useState(false);
 
-  // Batch receipt form
-  const [batProductId, setBatProductId] = useState(workspace.products[0]?.id ?? '');
-  const [batWhId, setBatWhId] = useState(workspace.warehouses[0]?.id ?? '');
-  const [batLot, setBatLot] = useState('');
-  const [batExpiry, setBatExpiry] = useState(addDaysIso(today, 180));
-  const [batQty, setBatQty] = useState(20);
-  const [batExisting, setBatExisting] = useState(false);
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
 
   // Contract form
@@ -265,20 +252,6 @@ export function WarehouseAndMedicalView({
     );
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await runMutation(
-      'transfer',
-      '/api/inventory/transfer',
-      { productId: trProductId, fromWarehouseId: trFromWh, toWarehouseId: trToWh, qty: trQty },
-      async () => {
-        setStatusMsg(t('انتقال بین انبارها در دفتر کل کالا ثبت شد.', 'Transfer recorded in inventory ledger.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت انتقال انجام نشد.'
-    );
-  };
-
   const handleSubmitStocktake = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canPostCount) return;
@@ -309,28 +282,9 @@ export function WarehouseAndMedicalView({
     }
   };
 
-  const handleReceiveBatch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!batLot.trim()) return;
-    await runMutation(
-      'batch',
-      '/api/inventory/batches',
-      {
-        productId: batProductId,
-        warehouseId: batWhId,
-        lotNumber: batLot.trim(),
-        mfgDateIso: today,
-        expiryDateIso: batExpiry,
-        qty: batQty,
-        existingStock: batExisting,
-      },
-      async () => {
-        setBatLot('');
-        setStatusMsg(t('بچ جدید با شماره لات و تاریخ انقضا ثبت شد.', 'Batch received and tracked.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت بچ انجام نشد.'
-    );
+  const handleSaved = async (message: string) => {
+    setStatusMsg(message);
+    await onRefreshWorkspace();
   };
 
   const handleRecallBatch = async (batchId: string, nextStatus: 'recalled' | 'active') => {
@@ -748,61 +702,7 @@ export function WarehouseAndMedicalView({
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* Warehouse Transfer */}
-            <form onSubmit={handleTransfer} className="soft-card p-5 space-y-3">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <ArrowLeftRight className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>{t('انتقال موجودی بین انبارها', 'Transfer Between Warehouses')}</span>
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <select
-                  value={trProductId}
-                  onChange={(e) => setTrProductId(e.target.value)}
-                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({formatNum(p.stockQty)} {p.unit})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={trFromWh}
-                  onChange={(e) => setTrFromWh(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {t('از:', 'From:')} {w.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={trToWh}
-                  onChange={(e) => setTrToWh(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                >
-                  {workspace.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {t('به:', 'To:')} {w.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  value={trQty}
-                  onChange={(e) => setTrQty(Number(e.target.value) || 1)}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="px-4 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت انتقال', 'Record Transfer')}
-                </button>
-              </div>
-            </form>
+            <TransferForm workspace={workspace} token={token} onSaved={handleSaved} />
 
             {/* Add Warehouse */}
             <form onSubmit={handleAddWarehouse} className="soft-card p-5 space-y-3">
@@ -910,70 +810,7 @@ export function WarehouseAndMedicalView({
       {tab === 'batches' && isMedicalEnabled && (
         <div className="space-y-5">
           {/* Receive new batch */}
-          <form onSubmit={handleReceiveBatch} className="soft-card p-5 space-y-3">
-            <h2 className="text-sm font-bold">{t('ثبت بچ / لات جدید و تاریخ انقضا', 'Receive New Batch / Lot')}</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
-              <select
-                value={batProductId}
-                onChange={(e) => setBatProductId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={batWhId}
-                onChange={(e) => setBatWhId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.warehouses.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={batLot}
-                onChange={(e) => setBatLot(e.target.value)}
-                placeholder={t('شماره لات (مثلاً LOT-2605)', 'Lot number')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <DateInput
-                ariaLabel={t('تاریخ انقضا', 'Expiry date')}
-                placeholder={t('تاریخ انقضا', 'Expiry date')}
-                value={batExpiry}
-                onChange={setBatExpiry}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  value={batQty}
-                  onChange={(e) => setBatQty(Number(e.target.value) || 1)}
-                  className="w-20 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت بچ', 'Receive')}
-                </button>
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
-              <input type="checkbox" checked={batExisting} onChange={(e) => setBatExisting(e.target.checked)} />
-              {t(
-                'این کالا از قبل در انبار است و فقط شماره لات ندارد (موجودی اضافه نمی‌شود)',
-                'These goods are already in stock and only lack a lot (stock is not increased)'
-              )}
-            </label>
-          </form>
+          <LotForm workspace={workspace} token={token} onSaved={handleSaved} />
 
           {/* Recall Trace Report Banner */}
           {recallTrace && (

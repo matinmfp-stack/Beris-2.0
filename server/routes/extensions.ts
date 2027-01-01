@@ -1026,6 +1026,15 @@ export function registerExtensionRoutes(app: Express): void {
         res.status(400).json({ error: 'اطلاعات بچ (کالا، انبار، شماره لات، تاریخ انقضا و تعداد صحیح) کامل نیست.' });
         return;
       }
+      if (!isIsoDate(expiryDateIso)) {
+        res.status(400).json({ error: 'تاریخ انقضای بچ خوانا نیست.' });
+        return;
+      }
+      // Goods that are out of date are not received. Ones that are already in stock still get their lot, so they can be found.
+      if (req.body?.existingStock !== true && expiryDateIso < todayIsoDate()) {
+        res.status(400).json({ error: 'تاریخ انقضای این کالا گذشته است و به انبار وارد نمی‌شود.' });
+        return;
+      }
 
       try {
         if (req.body?.existingStock === true) {

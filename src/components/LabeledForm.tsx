@@ -12,7 +12,7 @@ export const quietButton =
 export function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="block space-y-1">
-      <span className="text-[var(--text-secondary)]">{label}</span>
+      <span className="block text-[var(--text-secondary)]">{label}</span>
       {children}
       {hint && <span className="block text-[12px] text-[var(--text-secondary)]">{hint}</span>}
     </label>
