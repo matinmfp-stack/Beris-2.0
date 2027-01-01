@@ -1,0 +1,1076 @@
+/* Beris Dynamic Island — Authentic Apple Obsidian Black (iPhone & MacBook Form + Full Design System)
+ * Hierarchy · Type Scale · Consistency · Soft Shadows · Grid · Contrast · Design Tokens
+ * Micro-Interactions · Spacing Scale · Alignment · Layered Depth · Responsive
+ * Sits inline on the exact 40px header centerline and morphs smoothly downward without shifting layout.
+ */
+
+@property --beris-ai-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes beris-ai-edge-drift {
+  to { --beris-ai-angle: 360deg; }
+}
+
+@keyframes beris-orb-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes beris-orb-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.07); }
+}
+
+@keyframes beris-ai-glow-pulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+
+/* Header wrapper keeps clean vertical rhythm matching h-10 header modules. */
+.header-island-wrap {
+  padding-top: 0.625rem;
+}
+
+/* Desktop inline slot placed directly in the center column of the header row. */
+.beris-live-island-slot-inline {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 40px;
+  width: 100%;
+  min-width: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+
+/* Mobile inline slot placed cleanly between the menu and profile buttons. */
+.beris-live-island-slot-mobile {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1 1 auto;
+  height: 40px;
+  min-width: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+
+/* Design Token Root — Apple Obsidian Black Dynamic Island */
+.beris-capsule-slot {
+  --di-bg: rgba(9, 11, 15, 0.96);
+  --di-bg-solid: #090b0f;
+  --di-fg: #f8fafc;
+  --di-fg-muted: rgba(241, 245, 249, 0.72);
+  --di-fg-faint: rgba(241, 245, 249, 0.52);
+  --di-border: rgba(255, 255, 255, 0.12);
+  --di-hairline: rgba(255, 255, 255, 0.085);
+  --di-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  --di-fill: rgba(255, 255, 255, 0.075);
+  --di-fill-hover: rgba(255, 255, 255, 0.12);
+  --di-fill-active: rgba(255, 255, 255, 0.16);
+  --di-accent: #6ee7d4;
+  --di-accent-soft: rgba(110, 231, 212, 0.12);
+  --di-ai-gradient: linear-gradient(135deg, #5eead4 0%, #60a5fa 50%, #a78bfa 100%);
+  --di-ai-conic: conic-gradient(
+    from var(--beris-ai-angle),
+    rgba(56, 189, 248, 0.05),
+    rgba(56, 189, 248, 0.72),
+    rgba(129, 140, 248, 0.88),
+    rgba(232, 121, 249, 0.72),
+    rgba(94, 234, 212, 0.72),
+    rgba(56, 189, 248, 0.05)
+  );
+  --di-shadow-compact:
+    0 1px 3px rgba(0, 0, 0, 0.22),
+    0 10px 26px -8px rgba(0, 0, 0, 0.42),
+    0 20px 44px -16px rgba(0, 0, 0, 0.28);
+  --di-shadow-hover:
+    0 2px 6px rgba(0, 0, 0, 0.26),
+    0 14px 32px -8px rgba(0, 0, 0, 0.50),
+    0 24px 50px -16px rgba(56, 189, 248, 0.18);
+  --di-shadow-expanded:
+    0 8px 20px rgba(0, 0, 0, 0.34),
+    0 28px 68px -14px rgba(0, 0, 0, 0.62),
+    0 40px 88px -24px rgba(129, 140, 248, 0.18);
+
+  /* Spacing & radius scale (4px/8px grid, concentric r_inner = r_outer - padding) */
+  --di-space-1: 4px;
+  --di-space-2: 8px;
+  --di-space-3: 12px;
+  --di-space-4: 16px;
+  --di-radius-pill: 999px;
+  --di-radius-card: 28px;
+  --di-radius-inner: 14px;
+  --di-radius-ctrl: 11px;
+  --di-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 8px;
+  width: max-content;
+  max-width: min(468px, calc(100vw - 20px));
+  min-width: 0;
+  pointer-events: none;
+}
+
+/* Core Apple-style Dynamic Island Obsidian Surface */
+.beris-activity-capsule {
+  --activity-accent: #6ee7d4;
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(268px, calc(100vw - 124px));
+  min-width: 186px;
+  max-height: min(74vh, 560px);
+  overflow: hidden;
+  color: var(--di-fg);
+  background:
+    radial-gradient(110% 130% at 50% -48%, rgba(255, 255, 255, 0.13), transparent 56%),
+    var(--di-bg);
+  border: 1px solid var(--di-border);
+  border-radius: var(--di-radius-pill);
+  box-shadow: var(--di-highlight), var(--di-shadow-compact);
+  -webkit-backdrop-filter: blur(28px) saturate(1.75);
+  backdrop-filter: blur(28px) saturate(1.75);
+  transform-origin: top center;
+  will-change: width, height, transform;
+  transition:
+    width 240ms var(--di-ease),
+    border-radius 220ms var(--di-ease),
+    box-shadow 220ms var(--di-ease),
+    border-color 220ms var(--di-ease),
+    transform 180ms var(--di-ease);
+}
+
+.beris-activity-capsule:not(.is-expanded):hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: var(--di-highlight), var(--di-shadow-hover);
+}
+
+.beris-activity-capsule[data-idle="true"] {
+  width: min(230px, calc(100vw - 124px));
+}
+
+.beris-activity-capsule.is-expanded {
+  width: min(448px, calc(100vw - 20px));
+  border-radius: var(--di-radius-card);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: var(--di-highlight), var(--di-shadow-expanded);
+}
+
+.beris-activity-capsule.is-drag-over {
+  width: min(332px, calc(100vw - 28px));
+  border-color: rgba(110, 231, 212, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(110, 231, 212, 0.22),
+    var(--di-highlight),
+    var(--di-shadow-expanded);
+}
+
+/* Kind accents (luminous high-contrast on obsidian black) */
+.beris-activity-capsule[data-activity-kind="command"],
+.beris-activity-capsule[data-activity-kind="system"] { --activity-accent: #8ab4ff; }
+.beris-activity-capsule[data-activity-kind="document"],
+.beris-activity-capsule[data-activity-kind="approval"] { --activity-accent: #f3c46b; }
+.beris-activity-capsule[data-activity-kind="sync"] { --activity-accent: #74b8ff; }
+.beris-activity-capsule[data-activity-kind="stock"] { --activity-accent: #54d6c1; }
+.beris-activity-capsule[data-activity-kind="cheque"] { --activity-accent: #f5b971; }
+.beris-activity-capsule[data-activity-kind="reminder"] { --activity-accent: #5eead4; }
+
+/* Razor-thin masked Siri / Apple Intelligence edge aura */
+.beris-activity-capsule::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--di-ai-conic);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 280ms var(--di-ease);
+}
+
+.beris-activity-capsule[data-aura="siri_soft"]::before {
+  opacity: 0.30;
+  animation: beris-ai-edge-drift 10s linear infinite;
+}
+
+.beris-activity-capsule[data-aura="siri_vivid"]::before,
+.beris-activity-capsule[data-ai-busy="true"]::before,
+.beris-activity-capsule.is-drag-over::before {
+  opacity: 0.90;
+  animation: beris-ai-edge-drift 3.8s linear infinite, beris-ai-glow-pulse 2.2s ease-in-out infinite;
+}
+
+.beris-activity-capsule[data-aura="calm"][data-idle="true"]::before {
+  opacity: 0;
+  animation: none;
+}
+
+/* Soft inner Siri mist while AI is actively working */
+.beris-activity-capsule[data-ai-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    90% 90% at 50% 0%,
+    rgba(129, 140, 248, 0.22),
+    rgba(56, 189, 248, 0.08) 48%,
+    transparent 78%
+  );
+  z-index: 0;
+}
+
+/* Compact row aligns on exact h-10 (40px) header centerline */
+.beris-activity-capsule-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 6px 0 8px;
+}
+
+/* Leading Siri / Apple Intelligence Luminous Jewel Orb */
+.beris-activity-capsule-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  color: var(--activity-accent);
+  border-radius: 50%;
+}
+
+.beris-ai-orb {
+  position: relative;
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.36);
+  transition: transform 220ms var(--di-ease), opacity 200ms ease;
+}
+
+.beris-ai-orb::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: conic-gradient(from 0deg, #38bdf8, #818cf8, #e879f9, #5eead4, #38bdf8);
+  animation: beris-orb-spin 7s linear infinite;
+}
+
+.beris-ai-orb::after {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.42), rgba(9, 11, 16, 0.90) 68%);
+}
+
+.beris-ai-orb.is-busy {
+  animation: beris-orb-breathe 2.2s ease-in-out infinite;
+  box-shadow: 0 0 14px rgba(129, 140, 248, 0.65);
+}
+
+.beris-ai-orb.is-busy::before {
+  animation-duration: 2.2s;
+}
+
+.beris-ai-orb.is-calm {
+  opacity: 0.78;
+}
+
+.beris-activity-capsule-main {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 2px;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  border-radius: 10px;
+}
+
+.beris-activity-capsule-main:focus-visible,
+.beris-activity-capsule-expand:focus-visible,
+.beris-activity-capsule-action:focus-visible,
+.beris-activity-capsule-dismiss:focus-visible,
+.beris-activity-capsule-secondary:focus-visible,
+.beris-activity-capsule-tab:focus-visible,
+.beris-activity-capsule-chip:focus-visible,
+.beris-activity-capsule-kind-toggle:focus-visible,
+.beris-activity-capsule-dropzone:focus-visible,
+.beris-activity-capsule-split:focus-visible,
+.beris-activity-capsule-preset:focus-visible,
+.beris-aura-btn:focus-visible,
+.beris-cal-icon-btn:focus-visible {
+  outline: 2px solid var(--activity-accent);
+  outline-offset: 2px;
+}
+
+.beris-activity-capsule-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  min-width: 0;
+  text-align: start;
+}
+
+.beris-activity-capsule-title {
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.beris-activity-capsule-status {
+  overflow: hidden;
+  color: var(--di-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.beris-activity-capsule[data-idle="true"] .beris-activity-capsule-status {
+  color: var(--activity-accent);
+  font-weight: 550;
+}
+
+/* Live Circular Progress Ring (Apple Live Activity trailing glyph) */
+.beris-ring {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  transform: rotate(-90deg);
+}
+
+.beris-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 2.5;
+}
+
+.beris-ring-fill {
+  fill: none;
+  stroke: var(--activity-accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 220ms ease-out;
+}
+
+.beris-activity-capsule-progress {
+  display: block;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.18);
+  direction: ltr;
+}
+
+.beris-activity-capsule-progress > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--di-ai-gradient);
+  transform-origin: left center;
+  transition: transform 200ms ease-out;
+}
+
+.beris-activity-capsule-count {
+  flex: 0 0 auto;
+  color: rgba(244, 247, 252, 0.82);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.beris-activity-capsule-expand {
+  display: grid;
+  place-items: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  color: rgba(244, 247, 252, 0.78);
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), color 150ms var(--di-ease), transform 120ms var(--di-ease);
+}
+
+.beris-activity-capsule-expand:hover {
+  background: rgba(255, 255, 255, 0.17);
+  color: #ffffff;
+}
+
+.beris-activity-capsule-expand:active {
+  transform: scale(0.94);
+}
+
+.beris-activity-capsule-chevron {
+  flex: 0 0 auto;
+  transition: transform 200ms var(--di-ease);
+}
+
+.beris-activity-capsule.is-expanded .beris-activity-capsule-chevron {
+  transform: rotate(180deg);
+}
+
+.beris-activity-capsule-state {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+}
+
+.beris-activity-capsule-state.is-complete {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.18);
+}
+
+.beris-activity-capsule-state.is-failed {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.18);
+}
+
+/* Split Companion Bubble (true iPhone Dynamic Island Split mode) */
+.beris-activity-capsule-split {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  color: #f8fafc;
+  background:
+    radial-gradient(120% 140% at 50% -50%, rgba(255, 255, 255, 0.14), transparent 56%),
+    var(--di-bg);
+  border: 1px solid var(--di-border);
+  border-radius: var(--di-radius-pill);
+  box-shadow: var(--di-highlight), var(--di-shadow-compact);
+  -webkit-backdrop-filter: blur(24px) saturate(1.65);
+  backdrop-filter: blur(24px) saturate(1.65);
+  cursor: pointer;
+  transition: transform 160ms var(--di-ease), box-shadow 160ms var(--di-ease), border-color 160ms ease;
+}
+
+.beris-activity-capsule-split:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: var(--di-highlight), var(--di-shadow-hover);
+  transform: scale(1.04);
+}
+
+.beris-activity-capsule-split-count {
+  color: rgba(244, 247, 252, 0.84);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Expanded Card Drawer */
+.beris-activity-capsule-details {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-top: 1px solid var(--di-hairline);
+}
+
+.beris-activity-capsule-details[aria-hidden="true"] {
+  border-top-color: transparent;
+}
+
+.beris-activity-capsule-details-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--di-space-3);
+  padding: var(--di-space-3) 14px 14px;
+  max-height: min(62vh, 470px);
+  overflow-y: auto;
+  min-width: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+/* Segmented Module Switcher (Apple HIG pill tabs) */
+.beris-activity-capsule-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.065);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.beris-activity-capsule-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.beris-activity-capsule-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1 0 auto;
+  height: 31px;
+  padding: 0 9px;
+  border-radius: 10px;
+  color: rgba(244, 247, 252, 0.70);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), color 150ms var(--di-ease);
+}
+
+.beris-activity-capsule-tab:hover {
+  color: #ffffff;
+}
+
+.beris-activity-capsule-tab[aria-selected="true"] {
+  color: #090b0f;
+  background: rgba(255, 255, 255, 0.94);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* Companion Greeting Header */
+.beris-companion-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.beris-companion-greeting {
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.beris-companion-date {
+  color: var(--di-fg-faint);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.beris-activity-capsule-subtitle {
+  margin: 0;
+  color: var(--di-fg-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.beris-activity-capsule-progress-copy {
+  color: var(--di-fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unboxed Glance Strip inside Now Tab (upcoming event / quick focus) */
+.beris-glance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--di-radius-inner);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+/* Contextual AI Quick Actions */
+.beris-companion-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.beris-companion-label {
+  color: var(--di-fg-faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding-inline: 2px;
+}
+
+.beris-activity-capsule-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--di-radius-inner);
+  color: rgba(248, 250, 252, 0.94);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), border-color 150ms var(--di-ease), transform 120ms var(--di-ease);
+}
+
+.beris-activity-capsule-chip:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.beris-activity-capsule-chip:active {
+  transform: scale(0.99);
+}
+
+/* Buttons & Actions */
+.beris-capsule-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--di-space-2);
+}
+
+.beris-activity-capsule-action,
+.beris-activity-capsule-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.10);
+  border-radius: var(--di-radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), transform 120ms var(--di-ease), filter 150ms ease;
+}
+
+.beris-activity-capsule-action:hover {
+  background: rgba(255, 255, 255, 0.17);
+}
+
+.beris-activity-capsule-action:active,
+.beris-activity-capsule-dismiss:active {
+  transform: scale(0.97);
+}
+
+.beris-activity-capsule-action.is-primary {
+  color: #061816;
+  background: var(--activity-accent);
+  font-weight: 650;
+}
+
+.beris-activity-capsule-action.is-primary:hover {
+  filter: brightness(1.06);
+}
+
+.beris-activity-capsule-dismiss {
+  margin-inline-start: auto;
+  color: var(--di-fg-muted);
+  background: transparent;
+}
+
+.beris-activity-capsule-dismiss:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Concurrent Secondary Event Rows */
+.beris-activity-capsule-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  color: rgba(248, 250, 252, 0.92);
+  background: rgba(255, 255, 255, 0.055);
+  border-radius: 12px;
+  text-align: start;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease);
+}
+
+.beris-activity-capsule-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.beris-activity-capsule-secondary span:last-child {
+  color: var(--di-fg-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.beris-activity-capsule-secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Timer Module */
+.beris-timer-display {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 6px 4px;
+}
+
+.beris-timer-clock {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.beris-timer-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--di-space-2);
+}
+
+.beris-activity-capsule-preset {
+  height: 36px;
+  border-radius: var(--di-radius-ctrl);
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), border-color 150ms var(--di-ease), transform 120ms var(--di-ease);
+}
+
+.beris-activity-capsule-preset:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.beris-activity-capsule-preset:active {
+  transform: scale(0.97);
+}
+
+/* Quick File Drop Module (MacBook Dynamic Island shelf) */
+.beris-activity-capsule-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 98px;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(248, 250, 252, 0.92);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 160ms var(--di-ease), background-color 160ms var(--di-ease);
+}
+
+.beris-activity-capsule-dropzone:hover,
+.beris-activity-capsule-dropzone.is-over {
+  border-color: rgba(110, 231, 212, 0.72);
+  background: rgba(110, 231, 212, 0.09);
+}
+
+.beris-dropzone-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.beris-dropzone-hint {
+  font-size: 11.5px;
+  color: var(--di-fg-muted);
+}
+
+.beris-staged-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--di-radius-inner);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+/* Personal Shamsi Calendar Module */
+.beris-cal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.beris-cal-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--di-radius-ctrl);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: rgba(248, 250, 252, 0.94);
+  font-size: 12.5px;
+}
+
+.beris-cal-item.is-done {
+  opacity: 0.56;
+  text-decoration: line-through;
+}
+
+.beris-cal-icon-btn {
+  display: grid;
+  place-items: center;
+  color: rgba(244, 247, 252, 0.50);
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px;
+  transition: color 140ms ease;
+}
+
+.beris-cal-icon-btn.is-done-check {
+  color: #6ee7b7;
+}
+
+.beris-cal-icon-btn.is-delete:hover {
+  color: #fda4af;
+}
+
+.beris-cal-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.beris-cal-input {
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--di-radius-ctrl);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.beris-cal-input:focus {
+  border-color: var(--activity-accent);
+  box-shadow: 0 0 0 3px rgba(110, 231, 212, 0.15);
+}
+
+.beris-cal-input::placeholder {
+  color: rgba(244, 247, 252, 0.44);
+}
+
+.beris-cal-add-btn {
+  padding: 0 10px;
+}
+
+/* Customize Module (2-Column Bento Grid) */
+.beris-activity-capsule-preferences {
+  display: flex;
+  flex-direction: column;
+  gap: var(--di-space-2);
+}
+
+.beris-activity-capsule-kind-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.beris-activity-capsule-kind-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 11px;
+  color: rgba(248, 250, 252, 0.90);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: var(--di-radius-ctrl);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), border-color 150ms var(--di-ease);
+}
+
+.beris-activity-capsule-kind-toggle[aria-pressed="true"] {
+  background: rgba(110, 231, 212, 0.16);
+  border-color: rgba(110, 231, 212, 0.28);
+  color: #ffffff;
+}
+
+.beris-activity-capsule-kind-toggle span:last-child {
+  color: var(--di-fg-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.beris-activity-capsule-kind-toggle[aria-pressed="true"] span:last-child {
+  color: #6ee7d4;
+  font-weight: 600;
+}
+
+.beris-aura-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.beris-aura-btn {
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: rgba(244, 247, 252, 0.80);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms var(--di-ease), color 150ms var(--di-ease);
+}
+
+.beris-aura-btn[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: transparent;
+  color: #090b0f;
+  font-weight: 600;
+}
+
+/* Responsive (Mobile Top Dynamic Island Sheet) */
+@media (max-width: 767px) {
+  .beris-capsule-slot {
+    max-width: calc(100vw - 108px);
+  }
+  .beris-activity-capsule {
+    width: min(214px, calc(100vw - 116px));
+    min-width: 152px;
+  }
+  .beris-activity-capsule[data-idle="true"] {
+    width: min(192px, calc(100vw - 116px));
+  }
+  .beris-activity-capsule.is-expanded {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%) !important;
+    width: min(420px, calc(100vw - 18px));
+    border-radius: 26px;
+    z-index: 90;
+  }
+  .beris-activity-capsule-split {
+    min-width: 38px;
+    height: 38px;
+    padding-inline: 8px;
+  }
+}
+
+@media (max-width: 360px) {
+  .beris-activity-capsule {
+    min-width: 136px;
+  }
+  .beris-activity-capsule-progress {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .beris-activity-capsule-action,
+  .beris-activity-capsule-dismiss,
+  .beris-activity-capsule-chip,
+  .beris-activity-capsule-preset,
+  .beris-activity-capsule-kind-toggle {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .beris-activity-capsule,
+  .beris-activity-capsule-split {
+    background: #090b0f;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beris-activity-capsule,
+  .beris-activity-capsule-chevron,
+  .beris-activity-capsule-progress > span,
+  .beris-ring-fill,
+  .beris-ai-orb,
+  .beris-ai-orb::before {
+    transition: none;
+    animation: none;
+  }
+  .beris-activity-capsule::before,
+  .beris-activity-capsule[data-aura="siri_soft"]::before,
+  .beris-activity-capsule[data-aura="siri_vivid"]::before,
+  .beris-activity-capsule[data-ai-busy="true"]::before {
+    animation: none;
+  }
+}
