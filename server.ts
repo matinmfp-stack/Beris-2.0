@@ -766,6 +766,7 @@ app.post(
       withoutOriginalInvoice,
       separateFromReturns,
       zeroPriceConfirmed,
+      priceChangeReason,
     } = req.body ?? {};
 
 
@@ -803,6 +804,7 @@ app.post(
             withoutOriginalInvoice: withoutOriginalInvoice === true,
             separateFromReturns: separateFromReturns === true,
             zeroPriceConfirmed: zeroPriceConfirmed === true,
+            priceChangeReason: typeof priceChangeReason === 'string' ? priceChangeReason : undefined,
             acceptOverCredit: req.body?.acceptOverCredit === true,
           }),
         }),

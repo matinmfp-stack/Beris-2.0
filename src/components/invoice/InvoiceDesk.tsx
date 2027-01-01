@@ -25,6 +25,7 @@ import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { SourceTraceButton } from '../SourceTraceButton.tsx';
 import { Sheet, SHEET_WORDS } from './InvoiceSheet.tsx';
+import { PriceChangeNote } from './PriceChangeNote.tsx';
 
 /** How many invoices are drawn before a person asks for more. */
 const STEP = 40;
@@ -178,6 +179,10 @@ export function InvoiceDesk({
             </button>
             {state && <span className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${STATE_CLASS[state.tone]}`}>{state.words}</span>}
             {returned && <span className="rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]">برگشتی</span>}
+            {/* While it waits to be approved; once posted it is history and the sheet says it. */}
+            {inv.status === 'draft' && inv.priceChange && (
+              <span className="rounded-full bg-[var(--status-warning)]/12 px-2 py-0.5 text-[12px] font-medium text-[var(--status-warning)]">زیر قیمت فهرست</span>
+            )}
           </div>
           <div className="mt-0.5 truncate text-[12px] leading-5 text-[var(--text-secondary)]">
             <bdi>{inv.number}</bdi>
@@ -378,6 +383,8 @@ function ChosenInvoice({
   const isReturn = inv.type === 'sale_return' || inv.type === 'purchase_return';
   return (
     <>
+      {/* Read before the button under it is pressed. */}
+      {inv.priceChange && <PriceChangeNote change={inv.priceChange} className="rounded-2xl bg-[var(--bg-surface-solid)] px-4 py-3" />}
       <div className="flex flex-wrap items-center gap-2 px-1">
         {onPost && (
           <button type="button" onClick={onPost} className="min-h-10 flex-1 cursor-pointer rounded-full bg-[var(--brand-primary)] px-5 text-[13px] font-semibold text-white">

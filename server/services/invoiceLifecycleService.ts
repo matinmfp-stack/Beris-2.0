@@ -19,6 +19,8 @@ import { overCreditFa, saleCredit, type SaleCredit } from '../../src/engine/sale
 import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
+import { priceFor } from '../../src/engine/invoiceDraft.ts';
+import { cleanPriceReason, priceChangeOf, type PriceChange } from '../../src/engine/priceRule.ts';
 import type {
   BatchAllocationRecord,
   Business,
@@ -1331,6 +1333,8 @@ export interface CreateInvoiceTxParams {
   /** Required to post an invoice with `paidCheckRial`. */
   cheque?: Partial<ChequeDetails>;
   notes?: string;
+  /** Why a sale is under the price list. Asked of everyone but the owner; see `salePriceChange`. */
+  priceChangeReason?: string;
   confirmNow?: boolean;
   docKind?: DocKind;
   warehouseId?: string;
@@ -1377,6 +1381,63 @@ function assertCreditLimit(
 
 const overCreditNote = (credit: SaleCredit | null) =>
   credit ? `؛ ${formatToman(credit.overByRial)} بالاتر از سقف نسیه، با آگاهی ثبت‌کننده` : '';
+
+/**
+ * Where a sale leaves the price list: worked out here from the list of the business and the tier and contract of the
+ * customer, never from what the client says the price was.
+ */
+function salePriceChange(
+  db: DatabaseSync,
+  businessId: string,
+  lines: Array<{ productId?: string; description: string; qty: number; unitPriceRial: number; discountRial?: number }>,
+  party: { pricing_tier: string | null; contract_discount_bps: number | null },
+  invoiceDiscountRial: number
+): Pick<PriceChange, 'lines' | 'extraDiscountRial'> | null {
+  const ids = distinctProductIds(lines);
+  const rows = ids.length
+    ? (db
+        .prepare(
+          `SELECT id, unit_price_rial, wholesale_price_rial, institutional_price_rial, vip_price_rial FROM products WHERE business_id = ?${productFilterSql('id', ids)}`
+        )
+        .all(businessId, ...ids) as Array<{
+        id: string; unit_price_rial: number; wholesale_price_rial: number | null; institutional_price_rial: number | null; vip_price_rial: number | null;
+      }>)
+    : [];
+  const tier = party.pricing_tier === 'wholesale' || party.pricing_tier === 'institutional' || party.pricing_tier === 'vip' ? party.pricing_tier : undefined;
+  const list = new Map(
+    rows.map((r) => [
+      r.id,
+      priceFor(
+        {
+          unitPriceRial: r.unit_price_rial, costPriceRial: 0,
+          wholesalePriceRial: r.wholesale_price_rial ?? undefined,
+          institutionalPriceRial: r.institutional_price_rial ?? undefined,
+          vipPriceRial: r.vip_price_rial ?? undefined,
+        },
+        { pricingTier: tier },
+        'sale'
+      ).rial,
+    ])
+  );
+  return priceChangeOf(
+    lines.map((l) => ({
+      description: l.description, qty: l.qty, unitPriceRial: l.unitPriceRial, discountRial: l.discountRial,
+      listUnitPriceRial: l.productId ? list.get(l.productId) ?? null : null,
+    })),
+    invoiceDiscountRial,
+    party.contract_discount_bps ?? 0
+  );
+}
+
+function priceReasonAskFa(change: Pick<PriceChange, 'lines' | 'extraDiscountRial'>): string {
+  const names = change.lines.slice(0, 3).map((l) => `«${l.description}»`).join('، ');
+  const more = change.lines.length > 3 ? ` و ${toPersianDigits(change.lines.length - 3)} ردیف دیگر` : '';
+  const what =
+    change.lines.length === 0
+      ? 'تخفیف این فاکتور بیشتر از تخفیف قرارداد مشتری است'
+      : `قیمت ${names}${more} کمتر از قیمت فهرست است${change.extraDiscountRial > 0 ? ' و تخفیف فاکتور بیشتر از قرارداد مشتری' : ''}`;
+  return `${what}. دلیلش را بنویسید تا ثبت شود.`;
+}
 
 export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1425,9 +1486,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
     }
 
     const party = db
-      .prepare('SELECT id, name, national_or_economic_id, customer_group, assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?')
+      .prepare(
+        'SELECT id, name, national_or_economic_id, customer_group, assigned_salesperson_id, pricing_tier, contract_discount_bps FROM parties WHERE id = ? AND business_id = ?'
+      )
       .get(String(params.partyId), actor.businessId) as
-      | { id: string; name: string; national_or_economic_id: string; customer_group?: string | null; assigned_salesperson_id: string | null }
+      | {
+          id: string; name: string; national_or_economic_id: string; customer_group?: string | null; assigned_salesperson_id: string | null;
+          pricing_tier: string | null; contract_discount_bps: number | null;
+        }
       | undefined;
 
     if (!party) {
@@ -1475,6 +1541,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       id
     );
     if (isPurchaseReturn) assertReturnsAtPurchasePrice(db, actor.businessId, returnedPurchase, computed);
+
+    // A sale under the list: everyone but the owner says why before anything is written. The prices of a sales order
+    // were agreed in the order, so its invoice is not asked again.
+    const priceChange = type === 'sale' ? salePriceChange(db, actor.businessId, computed.lines, party, computed.invoiceDiscountRial) : null;
+    const priceReason = cleanPriceReason(params.priceChangeReason);
+    if (priceChange && !priceReason && !actorAuth.isOwnerOrAdmin && !params.salesOrderId) {
+      throw new HttpServiceError(409, priceReasonAskFa(priceChange), { priceChange });
+    }
 
     const defaultWh = getDefaultWarehouseId(db, actor.businessId);
     const targetWhId = params.warehouseId ? String(params.warehouseId) : defaultWh;
@@ -1532,6 +1606,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       version: 1,
       updatedAt: nowIso,
       salesOrderId: params.salesOrderId,
+      ...(priceChange ? { priceChange: { ...priceChange, ...(priceReason ? { reason: priceReason, byName: actor.name } : {}) } } : {}),
       ...(originalInvoiceId ? { originalInvoiceId } : {}),
       ...(isPurchaseReturn && !originalInvoiceId ? { withoutOriginalInvoice: true as const } : {}),
       ...(params.goodsReceiptId ? { goodsReceiptId: params.goodsReceiptId, inventoryReceiptManaged: true } : {}),
@@ -1977,6 +2052,7 @@ export function convertDocumentToInvoiceTx(
       type: sourceDoc.type,
       docKind: 'invoice',
       convertedFromId: sourceDoc.id,
+      ...(sourceDoc.priceChange ? { priceChange: sourceDoc.priceChange } : {}),
       cheque: sourceDoc.cheque,
       warehouseId: targetWarehouseId,
       status: 'confirmed',

@@ -32,6 +32,7 @@ import { invoiceStages } from '../engine/documentStages.ts';
 import { DocumentStages } from './os/DocumentStages.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { useFormDialog } from './os/useFormDialog.tsx';
+import { PriceChangeNote } from './invoice/PriceChangeNote.tsx';
 import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { SaleCreditLine } from './os/SaleCreditLine.tsx';
@@ -424,6 +425,7 @@ export function DetailPanel({
                     )}
                   </div>
                 )}
+                {item.invoice.priceChange && <PriceChangeNote change={item.invoice.priceChange} className="rounded-xl bg-[var(--bg-canvas)] p-3" />}
                 {item.invoice.status === 'draft' && <SaleCreditLine sale={{ invoiceId: item.invoice.id }} />}
                 {held && (
                   <p role="note" className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs leading-relaxed text-[var(--text-secondary)]">

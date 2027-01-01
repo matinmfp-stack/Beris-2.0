@@ -1,3 +1,4 @@
+import type { PriceChange } from './priceRule.ts';
 import type { PurchaseProductMatchCandidate } from './purchaseMatching.ts';
 export type UserRole = 'owner' | 'accountant' | 'warehouse' | 'salesperson' | 'buyer' | 'hr' | 'restricted';
 export type AppLanguage = 'fa' | 'en';
@@ -461,6 +462,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   issueDateIso: string;
   dueDateIso: string;
   notes?: string;
+  /** A sale under the price list: which rows, by how much, and the reason its seller wrote. Set by the server. */
+  priceChange?: PriceChange;
   createdBy: string;
   createdAt: string;
   confirmedAt?: string;

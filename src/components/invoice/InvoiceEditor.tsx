@@ -12,6 +12,7 @@ import type { InvoiceLineInput, InvoiceRecord, InvoiceType, Party, PartyBalanceS
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
 import { ConflictHttpError } from '../../lib/apiClient.ts';
 import { ageWords, copyStore, reviveCopy, type WorkingCopy } from '../../lib/invoiceCopies.ts';
+import { cleanPriceReason, priceChangeOf, priceChangeWords, type PriceChange } from '../../engine/priceRule.ts';
 import { Sheet, SHEET_WORDS } from './InvoiceSheet.tsx';
 import { isAnswerLost } from '../../lib/retryKeys.ts';
 import { DateInput } from '../forms/DateInput.tsx';
@@ -141,6 +142,10 @@ export function InvoiceEditor({
   const [error, setError] = useState<string | null>(null);
   /** The question the last press ended in; its answer is a button beside the message. */
   const [asked, setAsked] = useState<'free' | 'receipts' | 'returns' | null>(null);
+  const [priceReason, setPriceReason] = useState('');
+  /** What the server found under its own list, when that is not the list on this screen. */
+  const [serverPriceChange, setServerPriceChange] = useState<Pick<PriceChange, 'lines' | 'extraDiscountRial'> | null>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
   /** The goods a person said are free; another free row asks again. */
   const [confirmedFree, setConfirmedFree] = useState('');
   // «It is another return» has to survive the next question (which sale it was), or the two would ask in turns for ever.
@@ -189,11 +194,12 @@ export function InvoiceEditor({
         ...(typedDueDays !== undefined ? { dueDays: typedDueDays } : {}),
         ...(typedDiscountRial !== undefined ? { discountRial: typedDiscountRial } : {}),
         ...(cheque.sayadId || cheque.serialNumber || cheque.bankName ? { cheque } : {}),
+        ...(priceReason.trim() ? { priceReason } : {}),
         updatedAt: new Date().toISOString(),
         ...(unansweredAt ? { unansweredAt } : {}),
       })
     );
-  }, [store, copy, type, partyId, warehouseId, lines, paymentMode, typedDueDays, typedDiscountRial, cheque, unansweredAt]);
+  }, [store, copy, type, partyId, warehouseId, lines, paymentMode, typedDueDays, typedDiscountRial, cheque, unansweredAt, priceReason]);
   /** Nothing would be lost by closing: there are no rows, or this device holds them. */
   const safe = lines.length === 0 || (store !== null && stored);
   // A half-written purchase is taken up from the purchase screen, a sale from the sale screen.
@@ -271,6 +277,36 @@ export function InvoiceEditor({
   const usualSource: Line['source'] =
     type === 'purchase' ? 'last_cost' : type === 'purchase_return' ? 'none' : party?.pricingTier && party.pricingTier !== 'standard' ? party.pricingTier : 'card';
   const sourceWords = (source: Line['source']) => (source === usualSource ? null : type === 'purchase' && source === 'none' ? 'خرید قبلی ندارد' : SOURCE_FA[source]);
+  // ── a sale under the price list ──
+  const saleNote = (l: Line): { text: string } | null => {
+    if (type !== 'sale' || l.unitPriceRial === null) return null;
+    const list = priceFor(l.product, party, type).rial;
+    if (!list || l.unitPriceRial >= list) return null;
+    const less = Math.round(((list - l.unitPriceRial) * 100) / list);
+    // It begins with a word: the separating dot before it reads as a zero beside a number.
+    return { text: less > 0 ? `از قیمت فهرست ${num(less)}٪ کمتر (${money(list)})` : `کمتر از قیمت فهرست (${money(list)})` };
+  };
+  const priceChange = useMemo(
+    () =>
+      type !== 'sale'
+        ? null
+        : priceChangeOf(
+            lines.flatMap((l) =>
+              l.qty === null || l.unitPriceRial === null
+                ? []
+                : [{ description: l.product.name, qty: l.qty, unitPriceRial: l.unitPriceRial, listUnitPriceRial: priceFor(l.product, party, type).rial }]
+            ),
+            discountRial ?? 0,
+            contractBps
+          ),
+    [type, lines, party, discountRial, contractBps]
+  );
+  // Everyone but the owner says why. The server decides; this only tells the person before they press, not after.
+  const shownPriceChange = serverPriceChange ?? priceChange;
+  const asksReason = type === 'sale' && (serverPriceChange !== null || (priceChange !== null && authContext?.isOwnerOrAdmin === false));
+  useEffect(() => {
+    if (serverPriceChange) reasonRef.current?.focus();
+  }, [serverPriceChange]);
   // What the customer owes is said as soon as they are chosen; what this invoice adds joins it once there are rows.
   const owes = type === 'sale' && party && credit?.owedBy ? creditStanding(party, credit.owedBy(party.id), totals?.remainingCreditRial ?? 0) : null;
   const balance = partyBalances?.find((b) => b.partyId === partyId);
@@ -346,6 +382,7 @@ export function InvoiceEditor({
     setReturnsSeparate(false);
     setCandidates(null);
     setOrigin(null);
+    setServerPriceChange(null);
   };
   /** Puts a kept invoice on the screen. The one that was there stays kept under its own name. */
   const resume = (kept: WorkingCopy) => {
@@ -359,6 +396,7 @@ export function InvoiceEditor({
     setWarehouseId(warehouses.some((w) => w.id === kept.warehouseId) ? kept.warehouseId : '');
     setCheque(kept.cheque ?? NO_CHEQUE);
     setUnansweredAt(kept.unansweredAt);
+    setPriceReason(kept.priceReason ?? '');
     forgetQuestions();
     setError(revived.goneGoods > 0 ? `${num(revived.goneGoods)} کالای این فاکتور دیگر در فهرست کالاها نیست و برداشته شد.` : null);
     setCopiesOpen(false);
@@ -375,6 +413,7 @@ export function InvoiceEditor({
       setDiscountRial(undefined);
       setCheque(NO_CHEQUE);
       setUnansweredAt(undefined);
+      setPriceReason('');
       forgetQuestions();
       setError(null);
     }
@@ -408,6 +447,11 @@ export function InvoiceEditor({
       return setError(sayad.message ?? 'شماره سریال و نام بانک چک را وارد کنید.');
     const withoutLot = lines.find((l) => needsLot(l) && (!l.lotNumber?.trim() || !l.expiryDateIso));
     if (withoutLot) return setError(`شماره لات و تاریخ انقضای «${withoutLot.product.name}» را وارد کنید.`);
+    const reason = cleanPriceReason(priceReason);
+    if (asksReason && !reason) {
+      reasonRef.current?.focus();
+      return setError('دلیل قیمت پایین‌تر از فهرست را بنویسید.');
+    }
     setCandidates(null);
     setBusy(true);
     try {
@@ -435,6 +479,7 @@ export function InvoiceEditor({
             ? { cheque: { sayadId: sayad.normalized, serialNumber: cheque.serialNumber.trim(), bankName: cheque.bankName.trim(), dueDateIso: addDaysIso(today, dueDays ?? 0) } }
             : {}),
           confirmNow: canPost,
+          ...(reason && shownPriceChange ? { priceChangeReason: reason } : {}),
           ...(origin && !answer.withoutOriginalInvoice ? { originalInvoiceId: origin.id } : {}),
           ...answer,
           ...(zeroPriceConfirmed ? { zeroPriceConfirmed: true } : {}),
@@ -456,6 +501,8 @@ export function InvoiceEditor({
       const told = err instanceof ConflictHttpError ? err.payload ?? {} : {};
       setAsked(Array.isArray(told.uninvoicedReceipts) ? 'receipts' : Array.isArray(told.zeroPriceLines) ? 'free' : Array.isArray(told.uncreditedCustomerReturns) ? 'returns' : null);
       setCandidates(Array.isArray(told.originalInvoiceCandidates) ? (told.originalInvoiceCandidates as NonNullable<typeof candidates>) : null);
+      const under = told.priceChange as Pick<PriceChange, 'lines' | 'extraDiscountRial'> | undefined;
+      setServerPriceChange(under && Array.isArray(under.lines) && typeof under.extraDiscountRial === 'number' ? under : null);
       const priced = told.returnLines as InvoiceLineInput[] | undefined;
       if (Array.isArray(priced)) {
         // The prices of the purchase are put on the screen for the person to see; nothing is posted until they press again.
@@ -549,7 +596,7 @@ export function InvoiceEditor({
       places={placesOf(line.product)}
       incoming={!kind.out}
       earned={showCost ? rowProfit(line.product, line.qty, line.unitPriceRial) : null}
-      note={purchaseNote(line)}
+      note={type === 'sale' ? saleNote(line) : purchaseNote(line)}
       sourceWords={sourceWords(line.source)}
       pricePlaceholder={type === 'purchase_return' ? 'از فاکتور خرید' : 'فی'}
       lot={needsLot(line) ? { onLot: (lotNumber) => change(line.key, { lotNumber }), onExpiry: (expiryDateIso) => change(line.key, { expiryDateIso }) } : null}
@@ -649,11 +696,34 @@ export function InvoiceEditor({
       {earned && earned.belowCost > 0 && <div className="text-[12px]" style={{ color: LEVEL_COLOR.out }}>{`${num(earned.belowCost)} ردیف زیر قیمت خرید است`}</div>}
     </dl>
   );
+  const priceWords = asksReason && shownPriceChange ? priceChangeWords(shownPriceChange) : [];
+  const priceAsk = asksReason && shownPriceChange && (
+    <div role="group" aria-label="قیمت پایین‌تر از فهرست" className="space-y-2 rounded-xl bg-[var(--brand-primary-soft)] p-3 text-[12px] leading-5">
+      <div className="text-[13px] font-semibold">قیمت پایین‌تر از فهرست</div>
+      <ul className="space-y-0.5 text-[var(--text-secondary)] tabular-nums">
+        {priceWords.slice(0, 3).map((words) => (
+          <li key={words}>{words}</li>
+        ))}
+        {priceWords.length > 3 && <li>{`و ${num(priceWords.length - 3)} مورد دیگر`}</li>}
+      </ul>
+      <input
+        ref={reasonRef}
+        type="text"
+        aria-label="دلیل قیمت پایین‌تر از فهرست"
+        placeholder="دلیلش را بنویسید، مثلاً خرید عمده"
+        value={priceReason}
+        maxLength={200}
+        onChange={(e) => setPriceReason(e.target.value)}
+        className="min-h-11 w-full rounded-lg bg-[var(--bg-surface-solid)] px-2.5 text-[13px] outline-none focus:ring-2 focus:ring-[var(--brand-primary)] sm:min-h-9"
+      />
+      <p className="text-[var(--text-secondary)]">{canPost ? 'این دلیل کنار فاکتور می‌ماند.' : 'کسی که فاکتور را تأیید می‌کند این دلیل را کنار آن می‌بیند.'}</p>
+    </div>
+  );
   const errorBox = error && (
     <div
       role="alert"
       className={`flex items-start gap-2 p-3 rounded-xl text-[13px] leading-relaxed ${
-        asked || candidates ? 'bg-[var(--brand-primary-soft)] text-[var(--text-primary)]' : 'bg-[var(--status-danger)]/10 text-[var(--status-danger)]'
+        asked || candidates || serverPriceChange ? 'bg-[var(--brand-primary-soft)] text-[var(--text-primary)]' : 'bg-[var(--status-danger)]/10 text-[var(--status-danger)]'
       }`}
     >
       <AlertCircle aria-hidden className="size-4 mt-0.5 shrink-0" />
@@ -789,6 +859,7 @@ export function InvoiceEditor({
               <div className="rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-3">
                 {payment}
                 {sums}
+                {priceAsk}
               </div>
             )}
           </div>
@@ -811,6 +882,7 @@ export function InvoiceEditor({
             </button>
             {payment}
             {sums}
+            {priceAsk}
           </aside>
           )}
         </div>
@@ -1022,21 +1094,20 @@ function LineRow({
       <div className="min-w-0 flex-1 basis-[60%] sm:basis-0">
         <div className="truncate text-[14px] font-semibold leading-5">{product.name}</div>
         {(places || earned || note) && (
-          <div className="flex items-center gap-1.5 text-[12px] leading-4 text-[var(--text-secondary)]">
+          <div data-row-words className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] leading-4 text-[var(--text-secondary)]">
             {places && (
               <span className="flex min-w-0 items-center gap-1.5" style={alarming ? { color: LEVEL_COLOR.out } : undefined}>
                 <span aria-hidden className="size-1.5 rounded-full shrink-0" style={{ backgroundColor: LEVEL_COLOR[short ? 'out' : places.level] }} />
                 <span className="truncate">{incoming ? onHandWords(places, product.unit) : stockWords(places, product.unit, qty ?? 0)}</span>
               </span>
             )}
-            {places && (earned || note) && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
             {earned && (
               <span className="shrink-0 tabular-nums" style={{ color: earned.belowCost ? LEVEL_COLOR.out : 'var(--text-tertiary)' }}>
                 {costWords(earned)}
               </span>
             )}
             {note && (
-              <span className="shrink-0 tabular-nums" style={{ color: note.danger ? LEVEL_COLOR.out : LEVEL_COLOR.low }}>
+              <span className="tabular-nums" style={{ color: note.danger ? LEVEL_COLOR.out : LEVEL_COLOR.low }}>
                 {note.text}
               </span>
             )}

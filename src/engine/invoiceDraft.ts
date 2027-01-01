@@ -14,7 +14,11 @@ const TIER_PRICE: Record<Exclude<PricingTier, 'standard'>, 'wholesalePriceRial' 
  * The price a row starts with. A sale takes the price the product has for the tier of this customer, and the card price
  * when it has none; a purchase takes the last cost. Nothing known is an empty field: a zero is only ever typed.
  */
-export function priceFor(product: Product, party: Party | undefined, type: InvoiceType): { rial: number | null; source: PriceSource } {
+export function priceFor(
+  product: Pick<Product, 'unitPriceRial' | 'costPriceRial' | 'wholesalePriceRial' | 'institutionalPriceRial' | 'vipPriceRial'>,
+  party: Pick<Party, 'pricingTier'> | undefined,
+  type: InvoiceType
+): { rial: number | null; source: PriceSource } {
   if (type === 'purchase_return') return { rial: null, source: 'none' };
   if (type === 'purchase') return product.costPriceRial > 0 ? { rial: product.costPriceRial, source: 'last_cost' } : { rial: null, source: 'none' };
   const tier = party?.pricingTier;

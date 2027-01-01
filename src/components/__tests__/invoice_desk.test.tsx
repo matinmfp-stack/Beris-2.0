@@ -188,6 +188,33 @@ describe('on a wide screen the invoice is read beside the list', () => {
   });
 });
 
+describe('a sale under the price list', () => {
+  const cut = {
+    lines: [{ description: 'برنج طارم', listUnitPriceRial: 2_500_000, unitPriceRial: 2_300_000 }],
+    extraDiscountRial: 0, reason: 'خرید عمده، مشتری قدیمی', byName: 'فروشندهٔ یک',
+  };
+  const list = [inv('1', { status: 'draft', priceChange: cut } as never), inv('2'), inv('3', { priceChange: cut } as never)];
+
+  it('is marked on the row of a draft, so whoever approves does not compare prices by hand', () => {
+    show(list);
+    const row = (id: string) => screen.getByRole('button', { name: new RegExp(`فاکتور F-${id}$`) }).closest('[data-invoice-row]')!;
+    expect(row('1').textContent).toContain('زیر قیمت فهرست');
+    expect(row('2').textContent).not.toContain('زیر قیمت فهرست');
+    // Once posted it is history: the sheet beside the list still says it, the row does not.
+    expect(row('3').textContent).not.toContain('زیر قیمت فهرست');
+  });
+
+  it('is said beside the sheet with both prices, the reason and who wrote it, above the approve button', () => {
+    wide();
+    show(list);
+    const note = within(screen.getByRole('region', { name: 'برگهٔ فاکتور' })).getByRole('note', { name: 'قیمت پایین‌تر از فهرست' });
+    expect(note.textContent).toContain('برنج طارم: ۲۳۰٬۰۰۰ به جای ۲۵۰٬۰۰۰ (۸٪ کمتر)');
+    expect(note.textContent).toContain('دلیل (فروشندهٔ یک): خرید عمده، مشتری قدیمی');
+    fireEvent.click(screen.getByRole('button', { name: 'مشتری 2، فاکتور F-2' }));
+    expect(within(screen.getByRole('region', { name: 'برگهٔ فاکتور' })).queryByRole('note', { name: 'قیمت پایین‌تر از فهرست' })).toBeNull();
+  });
+});
+
 describe('half-written invoices of this device', () => {
   const who = { authContext: { businessId: 'b1', userId: 'u1' } } as unknown as Partial<WorkspaceSnapshot>;
   const keep = (id: string, type: 'sale' | 'purchase') =>

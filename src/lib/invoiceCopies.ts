@@ -27,6 +27,8 @@ export interface WorkingCopy {
   /** Left out while it follows the customer's contract. */
   discountRial?: number | null;
   cheque?: { sayadId: string; serialNumber: string; bankName: string };
+  /** Why a price is under the list, as far as it has been written. */
+  priceReason?: string;
   createdAt: string;
   updatedAt: string;
   /** A posting of this invoice got no answer then: the server may already hold it. */
@@ -79,6 +81,7 @@ export function parseCopy(stored: string | null): WorkingCopy | null {
     createdAt: text(v.createdAt) ? v.createdAt : v.updatedAt,
     updatedAt: v.updatedAt,
     ...(text(v.unansweredAt) ? { unansweredAt: v.unansweredAt } : {}),
+    ...(text(v.priceReason) && v.priceReason ? { priceReason: v.priceReason.slice(0, 200) } : {}),
   };
 }
 
