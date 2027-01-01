@@ -46,7 +46,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { buildLedgerAggregate, computeLiquiditySummary, computePartyBalance } from './engine/accounting.ts';
+import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { isLowStock } from './engine/inventory.ts';
 import { todayIsoDate } from './engine/jalali.ts';
@@ -1133,13 +1133,8 @@ export default function App() {
     } else if (parsed.action === 'query_customer' && parsed.partyId) {
       const party = workspace.parties.find((p) => p.id === parsed.partyId);
       const target = party
-        ? computePartyBalance(
-            party,
-            workspace.invoices,
-            workspace.checks,
-            workspace.journalEntries,
-            todayIsoDate(),
-            ledgerAggregate ?? undefined
+        ? knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
+            (b) => b.partyId === party.id
           )
         : undefined;
       setQueryMsg(
@@ -1948,6 +1943,7 @@ export default function App() {
   const renderPartiesView = (reminderToast: string) => (
     <PartiesView
       parties={workspace.parties}
+      partyBalances={workspace.partyBalances}
       invoices={workspace.invoices}
       checks={workspace.checks}
       journalEntries={workspace.journalEntries}

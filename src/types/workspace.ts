@@ -22,6 +22,7 @@ import type {
   LoanObligation,
   OcrReviewItem,
   Party,
+  PartyBalanceSummary,
   PartyActivity,
   PaymentPromise,
   Product,
@@ -50,6 +51,8 @@ export interface WorkspaceSnapshot {
   businesses: Array<Business & { demoUnlocked?: boolean }>;
   users: UserAccount[];
   parties: Party[];
+  /** Balances worked out by the server for somebody who does not see the journal; a party not listed has a balance that is not theirs to see. */
+  partyBalances?: PartyBalanceSummary[];
   partyActivities?: PartyActivity[];
   products: Product[];
   productSuppliers?: ProductSupplierLink[];

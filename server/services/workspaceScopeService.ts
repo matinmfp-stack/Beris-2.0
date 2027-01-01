@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
+import { computePartyBalances } from '../../src/engine/accounting.ts';
+import { todayIsoDate } from '../../src/engine/jalali.ts';
 import type { RoleId, UserPolicy } from '../../src/engine/osContracts.ts';
 import {
   ROLE_WORKSPACE_CONFIGS,
@@ -311,6 +313,19 @@ export function getUserScopedWorkspaceSnapshot(
   const loans = isAdmin || isAccountant ? full.loans : [];
   const fixedAssets = isAdmin || isAccountant ? full.fixedAssets : [];
 
+  // Without the journal a balance cannot be worked out in the browser, so it is worked out here for the
+  // parties this person deals with. A keeper sees suppliers by name only and gets no figure.
+  const partyBalances =
+    isAdmin || isAccountant
+      ? undefined
+      : computePartyBalances(
+          parties.filter((p) => ownCustomerIds.has(p.id) || (isBuyer && p.type !== 'customer')),
+          full.invoices,
+          full.checks,
+          full.journalEntries,
+          todayIsoDate()
+        );
+
   // 10. Checks & Payment Promises
   const checks =
     isAdmin || isAccountant
@@ -382,6 +397,7 @@ export function getUserScopedWorkspaceSnapshot(
     businesses,
     users,
     parties,
+    partyBalances,
     partyActivities,
     products,
     productSuppliers,

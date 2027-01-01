@@ -1145,6 +1145,30 @@ export function computePartyBalances(
   });
 }
 
+/**
+ * The balances a person may see. Somebody without the journal cannot work them out: the server does it for
+ * the parties it shows them, and a party missing from that list has a balance that is not shown, not zero.
+ */
+export function knownPartyBalances(
+  source: {
+    partyBalances?: PartyBalanceSummary[];
+    parties: Party[];
+    invoices: InvoiceRecord[];
+    checks: CheckRecord[];
+    journalEntries: JournalEntry[];
+  },
+  asOfIso: string,
+  ledger?: LedgerAggregate
+): PartyBalanceSummary[] {
+  return source.partyBalances ?? computePartyBalances(source.parties, source.invoices, source.checks, source.journalEntries, asOfIso, ledger);
+}
+
+/** The part of a balance that is past its due date. */
+export function overdueRial(balance: Pick<PartyBalanceSummary, 'aging'>): number {
+  const { days1To30Rial, days31To60Rial, days61To90Rial, over90DaysRial } = balance.aging;
+  return days1To30Rial + days31To60Rial + days61To90Rial + over90DaysRial;
+}
+
 /** Same result as `computePartyBalances([party], …)[0]`, for callers that need one party only. */
 export function computePartyBalance(
   party: Party,

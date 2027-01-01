@@ -28,7 +28,8 @@ import {
 import {
   buildLedgerAggregate,
   computeLiquiditySummary,
-  computePartyBalances,
+  knownPartyBalances,
+  overdueRial,
   monthlyNetSalesRial,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
@@ -272,16 +273,9 @@ export function TodayPulseView({
   const partyBalances = useMemo(
     () =>
       ledger
-        ? computePartyBalances(
-            workspace.parties,
-            workspace.invoices,
-            workspace.checks,
-            workspace.journalEntries,
-            today,
-            ledger
-          )
+        ? knownPartyBalances(workspace, today, ledger)
         : [],
-    [ledger, workspace.parties, workspace.invoices, workspace.checks, workspace.journalEntries, today]
+    [ledger, workspace, today]
   );
   // "Ask your data" reads the same scoped snapshot the rest of the page does, and is told what this person may see.
   const biData = useMemo<BiData>(
@@ -1245,7 +1239,7 @@ export function TodayPulseView({
                   {overdueParties.slice(0, 2).map((p) => (
                     <div key={p.partyId} className="py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[var(--status-warning)] font-medium tabular-nums">
-                        تأخیر {toPersianDigits(p.maxOverdueDays)} روزه «{p.partyName}» ({formatToman(p.netReceivableRial)})
+                        تأخیر {toPersianDigits(p.maxOverdueDays)} روزه «{p.partyName}» ({formatToman(overdueRial(p))})
                       </span>
                       <button
                         type="button"

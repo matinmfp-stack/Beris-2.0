@@ -9,7 +9,7 @@
  *
  * Pure: no React, no DOM, no clock of its own (the snapshot carries its date), so the server can call it too.
  */
-import { ageOpenBalance, computePartyBalances, computeProfitAndLoss, invoiceOpenBalanceRial } from './accounting.ts';
+import { ageOpenBalance, knownPartyBalances, computeProfitAndLoss, invoiceOpenBalanceRial } from './accounting.ts';
 import type { EffectivePermissionContext } from './authorization.ts';
 import {
   allocatePurchaseCostsToLines,
@@ -211,6 +211,7 @@ export function buildBiData(
   snapshot: {
     invoices: InvoiceRecord[];
     parties: Party[];
+    partyBalances?: PartyBalanceSummary[];
     checks: CheckRecord[];
     journalEntries: JournalEntry[];
     expenses?: ExpenseRecord[];
@@ -223,7 +224,7 @@ export function buildBiData(
 ): BiData {
   return {
     invoices: snapshot.invoices,
-    partyBalances: computePartyBalances(snapshot.parties, snapshot.invoices, snapshot.checks, snapshot.journalEntries, asOfIso),
+    partyBalances: knownPartyBalances(snapshot, asOfIso),
     asOfIso,
     expenses: snapshot.expenses,
     checks: snapshot.checks,

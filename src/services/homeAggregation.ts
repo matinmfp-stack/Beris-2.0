@@ -3,7 +3,8 @@ import {
   computeLiquiditySummary,
   invoiceOpenBalanceRial,
   monthlyNetSalesRial,
-  computePartyBalances,
+  knownPartyBalances,
+  overdueRial,
   getCheckReminderStage,
   performThreeWayMatch,
 } from '../engine/accounting.ts';
@@ -372,14 +373,7 @@ export function buildHomeDataBundle(
   const ledger =
     isFinanceKpiBranch || needsPartyBalances ? buildLedgerAggregate(workspace.journalEntries) : undefined;
   const partyBalances = needsPartyBalances
-    ? computePartyBalances(
-        workspace.parties,
-        scopedInvoices,
-        workspace.checks,
-        workspace.journalEntries,
-        asOfIso,
-        ledger
-      )
+    ? knownPartyBalances({ ...workspace, invoices: scopedInvoices }, asOfIso, ledger)
     : [];
 
   const dueChecks = workspace.checks.filter((c) => {
@@ -1367,7 +1361,7 @@ export function buildHomeDataBundle(
   const insights: IntelligenceInsightItem[] = [];
 
   if (overdueParties.length > 0 && activeRoleId !== 'warehouse' && permissions.has('view_finance')) {
-    const overdueSum = overdueParties.reduce((s, p) => s + p.netReceivableRial, 0);
+    const overdueSum = overdueParties.reduce((s, p) => s + overdueRial(p), 0);
     const worst = [...overdueParties].sort((a, b) => b.maxOverdueDays - a.maxOverdueDays)[0];
     insights.push({
       id: 'ins_overdue_aging',
@@ -1384,7 +1378,7 @@ export function buildHomeDataBundle(
       asOfIso: lastUpdatedIso,
       trace: {
         label: 'تحلیل مطالبات سررسیدگذشته',
-        formula: 'جمع مانده بدهکاری طرف‌حساب‌های دارای maxOverdueDays > 0',
+        formula: 'جمع بخش سررسیدگذشتهٔ مانده هر مشتری',
         documentIds: overdueParties.slice(0, 5).map((p) => p.partyId),
         details: [`بدترین تأخیر: ${worst.partyName} (${toPersianDigits(worst.maxOverdueDays)} روز)`],
         timestampIso: lastUpdatedIso,
