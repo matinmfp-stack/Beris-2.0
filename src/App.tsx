@@ -1041,7 +1041,7 @@ export default function App() {
   const handleDiscardDraft = async (invoiceId: string) => {
     try {
       await apiMutate(`/api/invoices/${invoiceId}`, 'DELETE', undefined, 'لغو پیش‌نویس');
-      showToast(i18n.t('پیش‌نویس لغو شد.', 'Draft discarded.'));
+      showToast(i18n.t('پیش‌نویس لغو شد.', 'Draft discarded.'), { tone: 'success' });
     } catch (err) {
       showFailure(err, 'خطا');
     }
@@ -1051,7 +1051,7 @@ export default function App() {
     try {
       await apiMutate(`/api/invoices/${invoiceId}/reverse`, 'POST', { reason: 'برگردان کاربر' }, 'برگردان سند');
       setDetailItem(null);
-      showToast(i18n.t('سند معکوس در دفتر روزنامه ثبت و فاکتور برگردان شد.', 'Invoice reversed with compensating journal entry.'));
+      showToast(i18n.t('سند معکوس در دفتر روزنامه ثبت و فاکتور برگردان شد.', 'Invoice reversed with compensating journal entry.'), { tone: 'success' });
     } catch (err) {
       showFailure(err, 'خطا در برگردان');
     }

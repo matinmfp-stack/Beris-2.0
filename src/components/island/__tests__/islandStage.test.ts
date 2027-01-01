@@ -12,7 +12,7 @@ const glyph = () => {
 };
 const size = (el: HTMLElement, name: string, value: number) => Object.defineProperty(el, name, { value, configurable: true });
 
-function build({ reduced = false, slotWidth = 500, slotCentre = 640, viewport = 1280, rtl = true } = {}) {
+function build({ reduced = false, slotWidth = 500, slotCentre = 640, viewport = 1280, rtl = true, pageCentre = undefined as number | undefined } = {}) {
   let pending: FrameRequestCallback | null = null;
   let clock = 0;
   const div = () => document.createElement('div');
@@ -38,6 +38,7 @@ function build({ reduced = false, slotWidth = 500, slotCentre = 640, viewport = 
     rtl: () => rtl,
     reduced: () => reduced,
     viewport: () => viewport,
+    centre: () => pageCentre ?? slotCentre,
     requestFrame: (f) => { pending = f; return 1; },
     cancelFrame: () => { pending = null; },
     onRest,
@@ -54,7 +55,8 @@ function build({ reduced = false, slotWidth = 500, slotCentre = 640, viewport = 
     while (pending && n < most) { step(); n++; }
     return n;
   };
-  return { stage, parts, step, settle, onRest, isPending: () => pending !== null };
+  const movePlace = (centre: number) => { pageCentre ??= slotCentre; slotCentre = centre; };
+  return { stage, parts, step, settle, onRest, movePlace, isPending: () => pending !== null };
 }
 
 const rest: StageAim = { open: false, title: 0, trail: null, body: 0, sign: { sign: 'dot', tone: 'teal' }, drops: [], hideTrailOpen: false, undo: false };
@@ -153,6 +155,28 @@ describe('the stage of the island', () => {
     }
   });
 
+  it('has one edge round all of it, also round a drop that is still on its way', () => {
+    const { stage, parts, settle, step } = build();
+    stage.aim(rest);
+    settle();
+    stage.aim({ ...rest, drops: [ring] });
+    const edge = () => parts.rim.getAttribute('d') ?? '';
+    let joined = 0;
+    let apart = 0;
+    while (step()) {
+      const drop = parts.drops[0].getAttribute('d') ?? '';
+      const neck = parts.necks[0].getAttribute('d') ?? '';
+      expect(edge()).toContain(parts.ink.getAttribute('d'));
+      if (!drop) continue;
+      expect(edge()).toContain(drop);
+      expect(edge()).toContain(neck);
+      if (neck) joined++;
+      else apart++;
+    }
+    expect(joined).toBeGreaterThan(3);
+    expect(apart).toBeGreaterThan(3);
+  });
+
   it('takes its drops back in while it is open', () => {
     const { stage, settle, parts } = build();
     stage.aim({ ...rest, open: true, drops: [ring] });
@@ -171,6 +195,60 @@ describe('the stage of the island', () => {
     settle();
     expect(stage.box.width).toBe(366);
     expect(175 + stage.box.x).toBe(12);
+  });
+
+  it('stands in the middle of the page, not of the room that the buttons leave, as long as there is room', () => {
+    // The buttons leave 190..690 of a page whose middle is 500.
+    const { stage, settle, parts } = build({ slotCentre: 440, slotWidth: 500, pageCentre: 500 });
+    const middle = () => 440 + stage.box.x + stage.box.width / 2;
+    stage.aim(rest);
+    settle();
+    expect(middle()).toBe(500);
+    stage.aim({ ...rest, drops: [ring] });
+    settle();
+    const drop = parseFloat(parts.dropHits[0].style.transform.slice('translateX('.length)) + 22;
+    expect((440 + stage.box.x + stage.box.width + 440 + drop - BAR / 2) / 2).toBeCloseTo(500, 0);
+    stage.aim({ ...rest, open: true });
+    settle();
+    expect(middle()).toBe(500);
+  });
+
+  it('does not move when a button beside it comes or goes', () => {
+    const { stage, parts, settle, step, movePlace } = build();
+    stage.aim(rest);
+    settle();
+    const left = () => parseFloat(parts.clip.style.transform.slice('translateX('.length));
+    expect(640 + left()).toBe(567);
+    movePlace(600);
+    stage.aim(rest);
+    // Already before the next frame, or it would flash in the wrong place for one.
+    expect(600 + left()).toBe(567);
+    step();
+    expect(600 + left()).toBe(567);
+    settle();
+    expect(600 + left()).toBe(567);
+  });
+
+  it('opens under the hand from where it stands to where it will be open', () => {
+    const { stage, settle } = build({ slotCentre: 300, slotWidth: 200, pageCentre: 500 });
+    const middle = () => 300 + stage.box.x + stage.box.width / 2;
+    stage.aim(rest);
+    settle();
+    const from = middle();
+    stage.drag('y', 0, 7);
+    expect(Math.abs(middle() - from)).toBeLessThan(12);
+    stage.drag('y', 0, 4000);
+    expect(middle()).toBeCloseTo(500, 0);
+    stage.release(0, 0);
+    settle();
+    expect(middle()).toBe(from);
+  });
+
+  it('gives way to the buttons when there is no room in the middle', () => {
+    const { stage, settle } = build({ slotCentre: 300, slotWidth: 200, pageCentre: 500 });
+    stage.aim(rest);
+    settle();
+    expect(300 + stage.box.x + stage.box.width).toBe(400);
   });
 
   it('tells whether the title fits on the bar', () => {

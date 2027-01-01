@@ -33,6 +33,8 @@ export interface IslandSurfaceProps {
   drops: readonly SurfaceDrop[];
   levels?: (() => readonly number[]) | null;
   canHover: boolean;
+  /** Stand above an open dialog; otherwise the island is part of the header, which lies under it. */
+  above: boolean;
   onToggle: () => void;
   onOpen: () => void;
   onClose: () => void;
@@ -106,6 +108,31 @@ export function IslandSurface(props: IslandSurfaceProps) {
   };
   const stage = useRef<IslandStage | null>(null);
 
+  // The top layer of the page is above every dialog, and going there does not build the island anew.
+  const lifted = useRef(false);
+  const standAbove = () => {
+    const node = root.current;
+    const slot = node?.parentElement;
+    if (!node || !slot || typeof node.showPopover !== 'function') return;
+    const place = slot.getBoundingClientRect();
+    node.style.left = `${place.left + place.width / 2}px`;
+    node.style.top = `${place.top + 2}px`;
+    if (lifted.current) return;
+    lifted.current = true;
+    node.setAttribute('popover', 'manual');
+    node.showPopover();
+  };
+  const standInHeader = () => {
+    const node = root.current;
+    if (!node || !lifted.current) return;
+    lifted.current = false;
+    node.hidePopover();
+    node.removeAttribute('popover');
+    node.style.left = '';
+    node.style.top = '';
+  };
+  const headerAgain = useRef(standInHeader);
+
   // ---- the stage -------------------------------------------------------------------------------
 
   const { forget: forgetTitle } = title;
@@ -145,7 +172,12 @@ export function IslandSurface(props: IslandSurfaceProps) {
         rtl: () => !latest.current.isEn,
         reduced: () => calm?.matches ?? false,
         viewport: () => window.innerWidth,
+        centre: () => {
+          const page = (slot.closest('header') ?? slot).getBoundingClientRect();
+          return page.left + page.width / 2;
+        },
         onRest: () => {
+          if (!latest.current.above) headerAgain.current();
           forgetTitle();
           forgetTrail();
           forgetBody();
@@ -163,6 +195,7 @@ export function IslandSurface(props: IslandSurfaceProps) {
   const aim = () => {
     const made = stage.current;
     if (!made) return;
+    if (props.above || lifted.current) standAbove();
     made.levels = props.levels ?? null;
     const { overflows } = made.aim({
       open: isOpen,
@@ -211,6 +244,15 @@ export function IslandSurface(props: IslandSurfaceProps) {
       (el.current.hit as HTMLElement | null)?.focus({ preventScroll: true });
     }
   }, [isOpen]);
+  // One body gives its place to another: whoever was in the first goes on in the second.
+  const side = body.current;
+  useLayoutEffect(() => {
+    const next = el.current[`body${side}`];
+    const active = document.activeElement;
+    if (isOpen && active && el.current.clip?.contains(active) && !next?.contains(active)) {
+      (next as HTMLElement | null)?.focus({ preventScroll: true });
+    }
+  }, [isOpen, side]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -367,16 +409,16 @@ export function IslandSurface(props: IslandSurfaceProps) {
               <stop offset="1" className="isl-edge-end" />
             </linearGradient>
           </defs>
+          <path ref={at('rim')} className="isl-rim" stroke={`url(#${edgeId})`} />
           {DROPS.map((i) => <path key={`d${i}`} ref={at(`drop${i}`)} />)}
           {DROPS.map((i) => <path key={`n${i}`} ref={at(`neck${i}`)} />)}
           <path ref={at('ink')} />
-          <path ref={at('rim')} className="isl-rim" stroke={`url(#${edgeId})`} />
         </svg>
         <button
           ref={at('hit') as Ref<HTMLButtonElement>}
           type="button"
           data-testid="island-bar"
-          className="isl-hit"
+          className="isl-hit isl-bar"
           aria-expanded={isOpen}
           aria-label={isOpen ? `${face.name}. ${isEn ? 'Close' : 'بستن'}` : face.label}
           onPointerDown={onDown}
@@ -419,7 +461,15 @@ export function IslandSurface(props: IslandSurfaceProps) {
             ))}
           </div>
           {SIDES.map((i) => (
-            <div key={i} ref={at(`body${i}`)} className="isl-body" inert={!isOpen || i !== body.current}>
+            <div
+              key={i}
+              ref={at(`body${i}`)}
+              className="isl-body"
+              role="group"
+              aria-label={i === body.current ? face.title : undefined}
+              tabIndex={-1}
+              inert={!isOpen || i !== body.current}
+            >
               {bodyUp ? body.sides[i] : null}
             </div>
           ))}

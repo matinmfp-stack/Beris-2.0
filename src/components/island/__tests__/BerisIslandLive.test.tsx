@@ -230,10 +230,68 @@ describe('what the island says', () => {
     expect(face()).toBe('rest');
   });
 
+  it('has one full stop after a sentence that already ends with one', () => {
+    show({ message: message('سند معکوس ثبت شد.') });
+    expect(said()).toBe('سند معکوس ثبت شد. باز کردن');
+  });
+
   it('works in English, left to right', () => {
     show({ isEn: true, isOffline: true });
     expect(island().getAttribute('dir')).toBe('ltr');
     expect(said()).toBe('Offline. Open');
+  });
+});
+
+describe('over an open dialog', () => {
+  const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+  const show_ = vi.fn();
+  const hide = vi.fn();
+  beforeEach(() => {
+    show_.mockClear();
+    hide.mockClear();
+    proto.showPopover = show_;
+    proto.hidePopover = hide;
+  });
+  afterEach(() => {
+    delete proto.showPopover;
+    delete proto.hidePopover;
+  });
+
+  it('a message stands above everything, and the island goes back to the header when it is over', () => {
+    const { change } = show();
+    expect(show_).not.toHaveBeenCalled();
+    const same = island();
+    change({ message: message('این سند در دورهٔ بسته است.', { tone: 'error' }) });
+    expect(show_).toHaveBeenCalledTimes(1);
+    expect(island()).toBe(same);
+    expect(island().getAttribute('popover')).toBe('manual');
+    tap();
+    // jsdom has no top layer and takes a popover for hidden.
+    fireEvent.click(within(island()).getByText('باشد'));
+    pass(1500);
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(island().hasAttribute('popover')).toBe(false);
+    expect(island().style.left).toBe('');
+  });
+
+  it('nothing else does', () => {
+    show({ isOffline: true, waitingCount: 3 });
+    tap();
+    expect(show_).not.toHaveBeenCalled();
+  });
+});
+
+describe('with the keyboard', () => {
+  it('goes along when one panel gives its place to another', () => {
+    show();
+    tap();
+    const tool = screen.getByRole('button', { name: 'تقویم' });
+    tool.focus();
+    fireEvent.click(tool);
+    pass(50);
+    const inside = document.activeElement;
+    expect(inside?.contains(screen.getByRole('textbox'))).toBe(true);
+    expect(inside).not.toBe(document.body);
   });
 });
 

@@ -174,6 +174,13 @@ describe('what the app says', () => {
     expect(shell.liveActivity?.forUserId).toBe('usr_1');
   }, 30000);
 
+  it('a reversal that was made is said as done', async () => {
+    await start((url) => (url === '/api/invoices/inv-1/reverse' ? { ok: true } : undefined));
+    await act(async () => shell.onUndoInvoice?.('inv-1'));
+    await waitFor(() => expect(shell.liveActivity?.text).toContain('برگردان شد'));
+    expect(shell.liveActivity?.tone).toBe('success');
+  });
+
   it('offers a reversal only to someone whom the server lets reverse', async () => {
     await start(undefined, []);
     expect(shell.onUndoInvoice).toBeUndefined();

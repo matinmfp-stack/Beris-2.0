@@ -100,7 +100,8 @@ const RUNNING_LABELS: Partial<typeof KIND_LABELS> = {
 type Draft = Omit<IslandFace, 'label' | 'name'>;
 
 function finish(face: Draft, isEn: boolean): IslandFace {
-  const name = face.trail ? `${face.title}${isEn ? ', ' : '، '}${face.trail}` : face.title;
+  const title = face.title.replace(/\.$/, '');
+  const name = face.trail ? `${title}${isEn ? ', ' : '، '}${face.trail}` : title;
   return { ...face, name, label: `${name}. ${isEn ? 'Open' : 'باز کردن'}` };
 }
 

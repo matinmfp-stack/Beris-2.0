@@ -427,6 +427,7 @@ function Island(props: BerisIslandLiveProps) {
             drops={drops}
             levels={primary?.face === 'voice' ? props.voiceLevels : null}
             canHover={prefs.hover && !busy.outside}
+            above={primary?.face === 'message'}
             onToggle={() => (!opening ? openOn(currentId) : opening.how === 'hover' ? openOn(opening.on) : close())}
             onOpen={() => openOn(currentId)}
             onClose={close}

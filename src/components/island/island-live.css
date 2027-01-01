@@ -37,6 +37,8 @@
   line-height: 22px;
   pointer-events: auto;
 }
+/* Above an open dialog (IslandSurface gives the place); the rest undoes the browser's own look of a popover. */
+.isl[popover] { position: fixed; right: auto; bottom: auto; margin: 0; padding: 0; border: 0; background: none; overflow: visible; }
 /* On a dark page no shadow is seen: the rim alone sets the island apart, at 3:1 or more all the way round. */
 .dark .isl { --isl-rim: 0.56; --isl-rim-end: 0.72; }
 
@@ -44,7 +46,8 @@
 .isl-shade { position: absolute; top: 0; left: 0; pointer-events: none; }
 .isl-ink { position: absolute; top: -20px; left: -300px; overflow: visible; pointer-events: none; }
 .isl-ink path { fill: #000; }
-.isl-ink .isl-rim { fill: none; stroke-width: 1; opacity: var(--isl-rim); }
+/* Half of this line lies under the ink. */
+.isl-ink .isl-rim { fill: none; stroke-width: 2; stroke-linejoin: round; opacity: var(--isl-rim); }
 .isl-edge-top { stop-color: #fff; }
 .isl-edge-end { stop-color: #fff; stop-opacity: var(--isl-rim-end); }
 
@@ -99,6 +102,12 @@
 .isl-drop svg { display: block; }
 .isl button:focus-visible, .isl input:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
 .isl-clip button:focus-visible, .isl-clip input:focus-visible { outline-offset: -2px; }
+/* The ring of the bar is its own edge: a second outline would cross the shape when it is open. */
+@supports selector(:has(*)) {
+  .isl .isl-bar:focus-visible { outline: none; }
+  .isl:has(.isl-bar:focus-visible) .isl-rim { stroke: #2dd4bf; stroke-width: 5; opacity: 1; }
+  html:not(.dark) .isl:has(.isl-bar:focus-visible) .isl-rim { stroke: #0f9f8f; }
+}
 
 /* ---- the open body ---- */
 
@@ -114,6 +123,7 @@
   visibility: hidden;
   pointer-events: auto;
 }
+.isl-body:focus { outline: none; }
 .isl-stack { display: flex; flex-direction: column; gap: 14px; }
 .isl-row { display: flex; gap: 8px; margin: 0; }
 .isl-big { font-size: 27px; font-weight: 650; line-height: 38px; letter-spacing: -0.01em; color: #fff; }

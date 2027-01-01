@@ -47,6 +47,8 @@ export interface StageEnv {
   rtl: () => boolean;
   reduced: () => boolean;
   viewport: () => number;
+  /** The middle of the page, where the island stands as long as the buttons beside it leave it room. */
+  centre: () => number;
   requestFrame?: (callback: FrameRequestCallback) => number;
   cancelFrame?: (id: number) => void;
   /** Everything stands still. */
@@ -143,10 +145,12 @@ export class IslandStage {
   private readonly springs: Spring[];
 
   private goal: StageAim | null = null;
+  /** Where the middle of the place was when it was last measured. */
+  private stood: number | null = null;
   private trailWidth = 0;
   /** The width at which the trail no longer touches the title. */
   private trailFits = 0;
-  private hand: { axis: 'x' | 'y'; height: number; width: number } | null = null;
+  private hand: { axis: 'x' | 'y'; height: number; width: number; shift: number } | null = null;
   private time = 0;
   private last = 0;
   private frameId: number | null = null;
@@ -199,7 +203,16 @@ export class IslandStage {
     const S = ISLAND_SPRINGS;
     const across = grows ? S.openWidth : falls ? S.closeWidth : S.moveWidth;
     this.w.to(width, ...across);
-    this.shift.to(goal.open ? this.centred(wide) : 0, ...across);
+    const place = this.parts.slot.getBoundingClientRect();
+    const stood = place.left + place.width / 2;
+    // Its place has moved under it, because a button came or went: it stays where it was and goes on from there.
+    const moved = this.stood === null ? 0 : this.stood - stood;
+    this.stood = stood;
+    this.shift.x += moved;
+    if (moved) this.paint();
+    const spare = Math.max(0, (place.width - width - dropsOut * DROP) / 2);
+    const middle = goal.open ? this.onScreen(wide) : Math.round(clamp(this.env.centre(), stood - spare, stood + spare));
+    this.shift.to(middle - stood, ...across);
     this.h.to(height, ...(grows ? S.openHeight : falls ? S.closeHeight : S.moveHeight));
 
     const veil = (pair: readonly Spring[], current: number | null, shown: boolean, coming: readonly [number, number]) =>
@@ -248,7 +261,7 @@ export class IslandStage {
   drag(axis: 'x' | 'y', dx: number, dy: number): void {
     const goal = this.goal;
     if (!goal || this.env.reduced()) return;
-    this.hand ??= { axis, height: this.h.x, width: this.w.x };
+    this.hand ??= { axis, height: this.h.x, width: this.w.x, shift: this.shift.x };
     if (this.hand.axis === 'x') {
       if (!goal.open) this.slide.set(rubber(dx, 150));
     } else {
@@ -262,7 +275,7 @@ export class IslandStage {
         const share = clamp(pull / (HEAD + (body || 120) - BAR));
         const wide = this.openWidth();
         this.w.set(mix(this.hand.width, wide, share));
-        this.shift.set(mix(0, this.centred(wide), share));
+        this.shift.set(mix(this.hand.shift, this.onScreen(wide) - (this.stood ?? 0), share));
         this.bodies[goal.body].set(share);
         this.away.forEach((spring) => spring.set(Math.min(spring.x, 1 - clamp(share * 4))));
       }
@@ -296,12 +309,10 @@ export class IslandStage {
     return Math.min(WIDE, this.env.viewport() - MARGIN * 2);
   }
 
-  /** How far an open body of this width must move from the middle of its place to stay on the screen. */
-  private centred(wide: number): number {
-    const place = this.parts.slot.getBoundingClientRect();
-    const middle = place.left + place.width / 2;
+  /** Where the middle of an open body of this width stands. */
+  private onScreen(wide: number): number {
     const low = MARGIN + wide / 2;
-    return Math.round(clamp(middle, low, Math.max(low, this.env.viewport() - MARGIN - wide / 2)) - middle);
+    return Math.round(clamp(this.env.centre(), low, Math.max(low, this.env.viewport() - MARGIN - wide / 2)));
   }
 
   private side(): 1 | -1 {
@@ -361,8 +372,10 @@ export class IslandStage {
     const near = clamp(this.near.x) * (1 - e);
     css(parts.scale, 'transform', `scale(${(this.pressed.x * (1 + near * 0.018)).toFixed(4)})`);
 
-    attr(parts.ink, 'd', bodyPath(x, 0, width, height, radius));
-    let rim = bodyPath(x + 0.5, 0.5, width - 1, height - 1, Math.max(1, radius - 0.5));
+    const ink = bodyPath(x, 0, width, height, radius);
+    attr(parts.ink, 'd', ink);
+    // The edge is one line behind all of the ink: only what reaches past the whole shape is seen of it.
+    let rim = ink;
 
     // Each drop leaves from the end of the one before it: the first from the body, the second from the first.
     const end = middle + side * (width / 2);
@@ -373,9 +386,11 @@ export class IslandStage {
       const out = a > 0.01;
       const r = mix(11, BAR / 2, clamp(a));
       const at = inside + side * DROP * a;
-      attr(drop, 'd', out ? bodyPath(at - r, BAR / 2 - r, r * 2, r * 2, r) : '');
-      attr(parts.necks[i], 'd', out && height < BAR + 8 ? neckPath(from.x, from.r, at, r, BAR / 2) : '');
-      if (this.away[i].x > 0.98) rim += bodyPath(at - r + 0.5, BAR / 2 - r + 0.5, r * 2 - 1, r * 2 - 1, r - 0.5);
+      const round = out ? bodyPath(at - r, BAR / 2 - r, r * 2, r * 2, r) : '';
+      const neck = out && height < BAR + 8 ? neckPath(from.x, from.r, at, r, BAR / 2) : '';
+      attr(drop, 'd', round);
+      attr(parts.necks[i], 'd', neck);
+      rim += round + neck;
       const shown = clamp((a - 0.55) / 0.35);
       const hit = parts.dropHits[i];
       css(hit, 'transform', `translateX(${px(at - TOUCH / 2)})`);
