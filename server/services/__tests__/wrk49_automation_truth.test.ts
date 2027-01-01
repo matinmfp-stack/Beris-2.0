@@ -5,7 +5,7 @@ import { addMember, BIZ, lastAudit, makeTeamDb, NOW, statusOf, type TeamActor } 
 const snap: { value: Record<string, unknown> } = { value: {} };
 vi.mock('../../db.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../db.ts')>()),
-  getInternalBusinessSnapshot: () =>
+  internalSnapshotOf: () =>
     new Proxy({ business: { id: 'biz_team', name: 'تست', settings: {} }, ...snap.value } as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : []) }),
 }));
 

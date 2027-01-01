@@ -21,6 +21,7 @@ const fill = () => {
   fireEvent.change(screen.getByPlaceholderText('۸۷۶۵۴۳'), { target: { value: '876543' } });
   fireEvent.change(screen.getByLabelText('نام بانک'), { target: { value: 'ملت' } });
   fireEvent.change(screen.getByLabelText('مبلغ (تومان)'), { target: { value: '5000000' } });
+  fireEvent.change(screen.getByLabelText('تعداد روز تا سررسید'), { target: { value: '30' } });
 };
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'تأیید و ثبت چک' }));
 const radio = (name: RegExp) => screen.getByRole('radio', { name }) as HTMLInputElement;
