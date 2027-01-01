@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { CheckRecord, InvoiceRecord, Party, Product } from '../../engine/types.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { AccountantView } from '../AccountantView.tsx';
@@ -9,6 +9,7 @@ import { EnterpriseOpsView } from '../enterprise/EnterpriseOpsView.tsx';
 import { DetailPanel } from '../ModalsAndPanels.tsx';
 import { PartiesView } from '../PartiesView.tsx';
 import { ProductCatalogView } from '../ProductCatalogView.tsx';
+import { ApprovalInboxView } from '../ApprovalInboxView.tsx';
 import { TodayPulseView } from '../TodayPulseView.tsx';
 import { appSnapshot, jsonResponse } from './appTestKit.tsx';
 
@@ -286,39 +287,38 @@ describe('steps that are hard to undo', () => {
   });
 });
 
-describe('discarding a draft on Today', () => {
-  it('sends one request for a double click', async () => {
+const draftSale = {
+  id: 'inv_1', number: 'F-1', type: 'sale', status: 'draft', partyId: 'p_1', partyName: 'فروشگاه امید',
+  issueDateIso: '2026-12-20', dueDateIso: '2026-12-20', grandTotalRial: 1_000_000, lines: [],
+} as unknown as InvoiceRecord;
+const withDraft = () => workspaceWith({ invoices: [draftSale], parties: [party('p_1', 'فروشگاه امید')] });
+
+describe('WRK-13: a draft is deleted after a question', () => {
+  const today = (save: () => Promise<void>) => (
+    <TodayPulseView
+      workspace={withDraft()} userName="مالک" activeRoleId="admin" uiMode="pro" showBriefing={false}
+      onOpenPillar={vi.fn()} onOpenQuickScan={vi.fn()} onOpenNewSale={vi.fn()} onOpenAdvisor={vi.fn()}
+      onConfirmDraft={vi.fn()} onDiscardDraft={save} onInspectTrace={vi.fn()} onSelectInvoice={vi.fn()}
+    />
+  );
+  const approvals = (save: () => Promise<void>) => (
+    <ApprovalInboxView
+      workspace={withDraft()} activeRoleId="admin" recentApprovalTimestampsMs={[]}
+      onConfirmDraft={vi.fn()} onDiscardDraft={save} onTransitionHandoff={vi.fn()} onOpenOcrReview={vi.fn()}
+      onOpenPods={vi.fn()} onOpenChecks={vi.fn()} onInspectTrace={vi.fn()}
+    />
+  );
+
+  it.each([['Today', today], ['the approval inbox', approvals]] as const)('on %s: names the draft, and a double click sends one request', async (_name, page) => {
     const { save, finish } = pendingSave();
-    const draft = {
-      id: 'inv_1',
-      number: 'F-1',
-      type: 'sale',
-      status: 'draft',
-      partyId: 'p_1',
-      partyName: 'فروشگاه امید',
-      issueDateIso: '2026-12-20',
-      dueDateIso: '2026-12-20',
-      grandTotalRial: 1_000_000,
-      lines: [],
-    } as unknown as InvoiceRecord;
-    render(
-      <TodayPulseView
-        workspace={workspaceWith({ invoices: [draft], parties: [party('p_1', 'فروشگاه امید')] })}
-        userName="مالک"
-        activeRoleId="admin"
-        uiMode="pro"
-        onOpenPillar={vi.fn()}
-        onOpenQuickScan={vi.fn()}
-        onOpenNewSale={vi.fn()}
-        onOpenAdvisor={vi.fn()}
-        onConfirmDraft={vi.fn()}
-        onDiscardDraft={save}
-        onInspectTrace={vi.fn()}
-        onSelectInvoice={vi.fn()}
-        showBriefing={false}
-      />
-    );
-    clickTwice(screen.getByRole('button', { name: 'لغو' }));
+    render(page(save));
+    fireEvent.click(screen.getByRole('button', { name: 'حذف' }));
+    expect(save).not.toHaveBeenCalled();
+    const question = screen.getByRole('group', { name: /F-1.*فروشگاه امید.*حذف شود/ });
+    fireEvent.click(within(question).getByRole('button', { name: 'انصراف' }));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'حذف' }));
+    clickTwice(screen.getByRole('button', { name: 'بله، حذف شود' }));
     expect(save).toHaveBeenCalledTimes(1);
     await act(async () => finish());
   });

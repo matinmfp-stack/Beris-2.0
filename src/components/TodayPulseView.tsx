@@ -48,7 +48,6 @@ import {
   getQuickActionsForRole,
 } from '../services/homeAggregation.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
-import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { AiBriefingCard } from './home/AiBriefingCard.tsx';
 import { type HomeInspectorPayload, KpiDetailPanel } from './home/KpiDetailPanel.tsx';
 import {
@@ -59,6 +58,7 @@ import { OnboardingGuideCard, useOnboardingGuideOpen } from './experience/Onboar
 import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { AdaptiveMissionControl } from './home/AdaptiveMissionControl.tsx';
+import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { DetailSections, type DetailSectionInput } from './os/DetailSections.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { CalmHome } from './home/CalmHome.tsx';
@@ -203,7 +203,6 @@ export function TodayPulseView({
   const [taskTitle, setTaskTitle] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState(workspace.users[0]?.id ?? '');
   const [taskBusy, setTaskBusy] = useState(false);
-  const { run, isBusy } = useAsyncAction();
   // The calm home shows three cards; the detailed sections wait behind one disclosure and remember the choice.
   const [detailsOpen, setDetailsOpen] = useState(() => {
     try {
@@ -1386,14 +1385,14 @@ export function TodayPulseView({
                   >
                     تأیید و ثبت
                   </button>
-                  <button
-                    type="button"
-                    disabled={isBusy(`discard:${inv.id}`)}
-                    onClick={() => void run(`discard:${inv.id}`, async () => onDiscardDraft(inv.id))}
-                    className="disabled:opacity-50 min-h-[38px] px-3 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer"
+                  <ConfirmAction
+                    question={`پیش‌نویس ${inv.number} «${inv.partyName}» حذف شود؟`}
+                    confirmLabel="بله، حذف شود"
+                    onConfirm={async () => onDiscardDraft(inv.id)}
+                    className="min-h-[38px] px-3 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] text-xs font-medium cursor-pointer"
                   >
-                    لغو
-                  </button>
+                    حذف
+                  </ConfirmAction>
                 </div>
               </div>
             ) : (

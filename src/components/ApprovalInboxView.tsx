@@ -22,6 +22,7 @@ import type { CheckRecord, InvoiceRecord, OcrReviewItem, SourceTrace } from '../
 import { useI18n } from '../i18n/index.tsx';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.tsx';
+import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -571,15 +572,16 @@ export function ApprovalInboxView({
                   <div className="flex flex-wrap items-center gap-2">
                     {item.kind === 'draft_invoice' && item.invoice && (
                       <>
-                        <button
-                          type="button"
+                        <ConfirmAction
                           disabled={isBusy}
-                          onClick={() => handleDiscardSelectedDraft(item.invoice!)}
+                          question={t(`پیش‌نویس ${item.invoice.number} «${item.invoice.partyName}» حذف شود؟`, `Delete draft ${item.invoice.number}?`)}
+                          confirmLabel={t('بله، حذف شود', 'Yes, delete')}
+                          onConfirm={() => handleDiscardSelectedDraft(item.invoice!)}
                           className="min-h-[34px] pointer-coarse:min-h-[44px] px-3.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{t('حذف', 'Discard')}</span>
-                        </button>
+                        </ConfirmAction>
                         <button
                           type="button"
                           disabled={isBusy}
