@@ -36,7 +36,7 @@ describe('retryAiMissionTx', () => {
     ).run(now);
     db.prepare(
       `INSERT INTO automations (id, business_id, title, prompt_text, trigger_type, action_summary, enabled, created_at)
-       VALUES ('auto_1', 'biz_1', 'کمبود', 'p', 'low_stock', 'a', 1, ?)`
+       VALUES ('auto_1', 'biz_1', 'کمبود', 'کالاهای کم‌موجود را نشان بده', 'low_stock', 'a', 1, ?)`
     ).run(now);
     db.prepare(
       `INSERT INTO ai_missions (id, business_id, agent_name, mission_type, title, goal, initiated_by_user_id,

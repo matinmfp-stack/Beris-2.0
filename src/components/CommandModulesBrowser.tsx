@@ -79,7 +79,7 @@ const MODULE_GROUPS: Array<{
       { id: 'financial_statements', title: 'صورت‌های مالی', subtitle: 'سود و زیان، ترازنامه و جریان نقد', icon: FileSpreadsheet, target: { pillar: 'command', tab: 'analytics', analyticsSub: 'reports' } },
       { id: 'analytics_overview', title: 'تحلیل و شاخص‌ها', subtitle: 'روند فروش، حاشیه سود و وصول', icon: BarChart3, target: { pillar: 'command', tab: 'analytics', analyticsSub: 'overview' } },
       { id: 'decision_twin', title: 'دوقلوی دیجیتال مالی', subtitle: 'شبیه‌سازی نقدینگی و سناریوها', icon: TrendingUp, target: { pillar: 'command', tab: 'analytics', analyticsSub: 'simulator' } },
-      { id: 'automations', title: 'اتوماسیون‌های هوشمند', subtitle: 'قواعد خودکار هشدار و یادآوری', icon: Zap, target: { pillar: 'command', tab: 'analytics', analyticsSub: 'automations' } },
+      { id: 'automations', title: 'اتوماسیون‌های هوشمند', subtitle: 'بررسی‌های آماده که با یک دکمه اجرا می‌شود', icon: Zap, target: { pillar: 'command', tab: 'analytics', analyticsSub: 'automations' } },
     ],
   },
   {

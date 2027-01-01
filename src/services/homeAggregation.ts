@@ -1,3 +1,4 @@
+import { readAutomationRule, RUNS_ON_BUTTON_FA } from '../engine/automationRules.ts';
 import {
   buildLedgerAggregate,
   computeLiquiditySummary,
@@ -1869,16 +1870,17 @@ export function buildPersonalWorkspaceBundle(params: {
   // --- AI Missions (derived ONLY from real automations, pending OCR queue, and AI audit logs) ---
   const aiMissions: WorkspaceAiMissionItem[] = [];
   for (const auto of workspace.automations.slice(0, 4)) {
+    const reading = readAutomationRule(auto.promptText);
     aiMissions.push({
       id: `ai_auto_${auto.id}`,
       kind: 'automation',
       titleFa: auto.title,
-      purposeFa: auto.actionSummary,
+      purposeFa: reading.ok ? reading.actionSummary : reading.reason,
       dataUsedFa: auto.triggerType === 'expiry_watch' ? 'بچ‌ها و تاریخ انقضا' : auto.triggerType === 'low_stock' ? 'موجودی کالا' : 'اسناد و چک‌ها',
       authorityLevelFa: 'فقط تحلیل و پیش‌نویس (بدون ثبت مستقیم)',
       supervisorFa: activeRoleId === 'admin' ? 'مدیر کسب‌وکار' : roleCfg.titleFa,
-      currentStepFa: auto.lastResultSummary ?? (auto.enabled ? 'آماده اجرا در چرخه بعدی' : 'متوقف‌شده توسط کاربر'),
-      status: auto.enabled ? 'ready' : 'paused',
+      currentStepFa: auto.lastResultSummary ?? (auto.enabled ? RUNS_ON_BUTTON_FA : 'کنار گذاشته شده'),
+      status: auto.enabled && reading.ok ? 'ready' : 'paused',
       requiresHumanAction: false,
       lastRunAt: auto.lastRunAt,
       target: { pillar: 'command', subTarget: 'automations' },

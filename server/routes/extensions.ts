@@ -9,11 +9,7 @@ import {
   computeBalanceSheet,
   computeProfitAndLoss,
 } from '../../src/engine/accounting.ts';
-import {
-  findExpiringBatches,
-  isLowStock,
-  traceBatchRecallImpact,
-} from '../../src/engine/inventory.ts';
+import { traceBatchRecallImpact } from '../../src/engine/inventory.ts';
 import { addDaysIso, isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
@@ -21,7 +17,6 @@ import type {
   AccountCode,
   AiMemoryItem,
   AppLanguage,
-  AutomationRule,
   InstitutionalContract,
   InvoiceRecord,
   JournalEntry,
@@ -34,10 +29,8 @@ import type {
   PartyType,
 } from '../../src/engine/types.ts';
 import {
-  anomalyRunSummary,
   generateMorningBriefing,
   runBusinessAgent,
-  scanAllBusinessAnomalies,
 } from '../ai/agent.ts';
 import { localAiFor, noteAiFailure } from '../ai/sources.ts';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
@@ -80,7 +73,7 @@ import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoic
 import { reverseEntryTx } from '../services/journalReversalService.ts';
 import { withoutPayrollDetail } from '../services/recordVisibility.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
-import { recordAutomationMissionTx } from '../services/workCenterService.ts';
+import { createAutomationTx, runAutomation, setAutomationEnabled } from '../services/automationService.ts';
 import { getUserScopedWorkspaceSnapshot } from '../services/workspaceScopeService.ts';
 
 type Actor = { userId: string; businessId: string; name: string; role: UserRole };
@@ -925,148 +918,44 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
-  // 4. Natural Language Automations
-  app.post(
-    '/api/automations',
-    requireAuth,
-    requireRole(['owner', 'accountant']),
-    (req: AuthenticatedRequest, res) => {
-      const s = req.session!;
-      const { promptText, title } = req.body ?? {};
-      if (!promptText || String(promptText).trim().length < 4) {
-        res.status(400).json({ error: 'توضیح قانون اتوماسیون را وارد کنید.' });
-        return;
-      }
-
-      const txt = String(promptText).trim();
-      const lower = txt.toLowerCase();
-      let triggerType: AutomationRule['triggerType'] = 'daily_briefing';
-      let actionSummary = 'تولید گزارش خلاصه مدیریتی و شناسایی اولویت‌ها';
-      if (txt.includes('معوق') || txt.includes('بده') || lower.includes('overdue')) {
-        triggerType = 'overdue_check';
-        actionSummary = 'شناسایی مشتریان با تأخیر سررسید و آماده‌سازی لیست پیگیری';
-      } else if (txt.includes('انقضا') || txt.includes('بچ') || lower.includes('expir')) {
-        triggerType = 'expiry_watch';
-        actionSummary = 'بررسی لات‌های نزدیک به انقضا و پیشنهاد خروج FEFO';
-      } else if (txt.includes('موجودی') || txt.includes('انبار') || lower.includes('stock')) {
-        triggerType = 'low_stock';
-        actionSummary = 'بررسی کالاهای زیر نقطه سفارش و پیشنهاد خرید';
-      }
-
-      const rule: AutomationRule = {
-        id: `auto_${crypto.randomUUID()}`,
-        businessId: s.businessId,
-        title: String(title || txt.slice(0, 46)).trim(),
-        promptText: txt,
-        triggerType,
-        actionSummary,
-        enabled: true,
-        createdAt: new Date().toISOString(),
-      };
-
-      db.prepare(
-        `INSERT INTO automations (id, business_id, title, prompt_text, trigger_type, action_summary, enabled, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
-      ).run(rule.id, rule.businessId, rule.title, rule.promptText, rule.triggerType, rule.actionSummary, rule.createdAt);
-
-      appendAuditLog({
-        businessId: s.businessId,
-        userId: s.userId,
-        userName: s.name,
-        userRole: s.role,
-        action: 'ساخت اتوماسیون هوشمند',
-        targetType: 'automation',
-        targetId: rule.id,
-        summary: `اتوماسیون «${rule.title}» فعال شد`,
-      });
-
-      res.json({ automation: rule });
-    }
-  );
-
-  app.post('/api/automations/:id/run', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+  // 4. Rules that check the records when somebody presses the button; nothing runs them by itself yet.
+  const automationActor = (req: AuthenticatedRequest): Actor => {
     const s = req.session!;
-    const row = db
-      .prepare('SELECT * FROM automations WHERE id = ? AND business_id = ?')
-      .get(String(req.params.id), s.businessId) as
-      | { id: string; trigger_type: AutomationRule['triggerType']; title: string }
-      | undefined;
-    if (!row) {
-      res.status(404).json({ error: 'اتوماسیون یافت نشد.' });
-      return;
-    }
-
-    let snapshot;
+    return { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role };
+  };
+  const answerAutomation = (res: Response, work: () => unknown) => {
     try {
-      snapshot = getUserScopedWorkspaceSnapshot(
-        db,
-        { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-        { includeWorkTasks: false }
-      );
+      res.json(work());
     } catch (err) {
-      if (err instanceof HttpServiceError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
+      if (err instanceof HttpServiceError) res.status(err.statusCode).json({ error: err.message });
+      else {
+        console.error('[automations]', err);
+        res.status(500).json({ error: 'خطا در قانون بررسی. دوباره تلاش کنید.' });
       }
-      res.status(404).json({ error: 'کسب‌وکار یافت نشد.' });
-      return;
     }
-    const today = todayIsoDate();
-    let resultSummary = '';
-
-    if (row.trigger_type === 'expiry_watch') {
-      const expiring = findExpiringBatches(snapshot.batches, snapshot.products, snapshot.warehouses, today, 60);
-      resultSummary =
-        expiring.length === 0
-          ? 'هیچ بچی در ۶۰ روز آینده منقضی نمی‌شود.'
-          : `${expiring.length} بچ نیازمند توجه (اولویت اول: ${expiring[0].productName} - ${expiring[0].batch.lotNumber}).`;
-    } else if (row.trigger_type === 'low_stock') {
-      const low = snapshot.products.filter(isLowStock);
-      resultSummary =
-        low.length === 0 ? 'موجودی تمام کالاها کافی است.' : `${low.length} قلم زیر نقطه سفارش: ${low.map((p) => p.name).slice(0, 3).join('، ')}.`;
-    } else {
-      resultSummary = anomalyRunSummary(scanAllBusinessAnomalies(snapshot, today));
-    }
-
-    const nowIso = new Date().toISOString();
-    db.prepare('UPDATE automations SET last_run_at = ?, last_result_summary = ? WHERE id = ? AND business_id = ?').run(
-      nowIso,
-      resultSummary,
-      row.id,
-      s.businessId
+  };
+  app.post('/api/automations', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
+    const { promptText, title } = req.body ?? {};
+    const actor = automationActor(req);
+    answerAutomation(res, () =>
+      executeIdempotentMutation(db, {
+        businessId: actor.businessId,
+        idempotencyKey: req.header('Idempotency-Key'),
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: createAutomationTx(db, actor, { promptText: String(promptText ?? ''), title: typeof title === 'string' ? title : undefined }),
+        }),
+      }).body
     );
-    try {
-      recordAutomationMissionTx(
-        db,
-        { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-        row.id,
-        resultSummary,
-        'completed'
-      );
-    } catch {
-      // Non-blocking mission log
-    }
-
-    res.json({ ok: true, lastRunAt: nowIso, lastResultSummary: resultSummary });
   });
-
-  app.post('/api/automations/:id/toggle', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
-    const s = req.session!;
-    const row = db
-      .prepare('SELECT enabled FROM automations WHERE id = ? AND business_id = ?')
-      .get(String(req.params.id), s.businessId) as { enabled: number } | undefined;
-    if (!row) {
-      res.status(404).json({ error: 'اتوماسیون یافت نشد.' });
-      return;
-    }
-    const next = row.enabled === 1 ? 0 : 1;
-    db.prepare('UPDATE automations SET enabled = ? WHERE id = ? AND business_id = ?').run(
-      next,
-      String(req.params.id),
-      s.businessId
-    );
-    res.json({ ok: true, enabled: next === 1 });
-  });
+  app.post('/api/automations/:id/run', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) =>
+    answerAutomation(res, () => runAutomation(db, automationActor(req), String(req.params.id)))
+  );
+  app.post('/api/automations/:id/toggle', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) =>
+    answerAutomation(res, () => setAutomationEnabled(db, automationActor(req), String(req.params.id)))
+  );
 
   // 5. Warehouses, Batch/FEFO, Transfers & Recall Traceability
   app.post(

@@ -4,7 +4,6 @@ import {
   isWarehouseAllowedFailClosed,
   type EffectivePermissionContext,
 } from '../../src/engine/authorization.ts';
-import { findExpiringBatches, isLowStock } from '../../src/engine/inventory.ts';
 import { awaitsApproval, freeOfChargeLines } from '../../src/engine/approvals.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
@@ -33,7 +32,6 @@ import {
 } from '../../src/engine/policies.ts';
 import type {
   ApprovalRequest,
-  AutomationRule,
   InvoiceRecord,
   OcrReviewItem,
   UserRole,
@@ -59,9 +57,9 @@ import type {
   WorkTask,
   WorkTaskStatus,
 } from '../../src/types/workCenter.ts';
-import { anomalyRunSummary, scanAllBusinessAnomalies } from '../ai/agent.ts';
 import { executeAiCommandMission } from '../ai/commandCenter/commandEngine.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
+import { NOTHING_FOUND_FA, runAutomationCheck } from './automationCheck.ts';
 import {
   confirmDraftInvoiceTx,
   findReviewItemSubmitter,
@@ -143,6 +141,12 @@ const MISSION_STATUS_LABEL_FA: Record<AiMissionStatus, string> = {
   failed: 'خطا در اجرا',
   cancelled: 'لغوشده',
 };
+
+/** A rule only looks at the records, so its run is never «تکمیل‌شده» as if the work in its name had been done. */
+function missionStatusLabelFa(mission: AiMission): string {
+  if (!mission.sourceAutomationId || mission.status !== 'completed') return MISSION_STATUS_LABEL_FA[mission.status];
+  return mission.outputRefs[0]?.label.startsWith(NOTHING_FOUND_FA) ? NOTHING_FOUND_FA : 'بررسی انجام شد';
+}
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -2092,28 +2096,14 @@ export function retryAiMissionTx(
     const autoRow = db
       .prepare('SELECT * FROM automations WHERE id = ? AND business_id = ?')
       .get(mission.sourceAutomationId, actor.businessId) as
-      | { id: string; trigger_type: AutomationRule['triggerType']; title: string }
+      | { id: string; prompt_text: string; title: string }
       | undefined;
     if (!autoRow) {
       throw new HttpServiceError(404, 'قانون اتوماسیون منبع یافت نشد.');
     }
 
     const snapshot = preSnapshot ?? getUserScopedWorkspaceSnapshot(db, actor, { includeWorkTasks: false });
-    const today = todayIsoDate();
-    let resultSummary = '';
-    if (autoRow.trigger_type === 'expiry_watch') {
-      const expiring = findExpiringBatches(snapshot.batches, snapshot.products, snapshot.warehouses, today, 60);
-      resultSummary =
-        expiring.length === 0
-          ? 'هیچ بچی در ۶۰ روز آینده منقضی نمی‌شود.'
-          : `${toPersianDigits(expiring.length)} بچ نیازمند توجه`;
-    } else if (autoRow.trigger_type === 'low_stock') {
-      const low = snapshot.products.filter(isLowStock);
-      resultSummary =
-        low.length === 0 ? 'موجودی تمام کالاها کافی است.' : `${toPersianDigits(low.length)} قلم زیر نقطه سفارش`;
-    } else {
-      resultSummary = anomalyRunSummary(scanAllBusinessAnomalies(snapshot, today));
-    }
+    const resultSummary = runAutomationCheck(snapshot, autoRow.prompt_text);
 
     const nowIso = new Date().toISOString();
     const nextSteps = [
@@ -2614,7 +2604,7 @@ export function getWorkCenterInbox(
       priorityScore: score,
       priorityReasonFa: m.status === 'failed' ? 'خطا در اجرای مأموریت AI · قابل تلاش مجدد' : reasonFa,
       createdAtIso: m.startedAtIso,
-      statusLabelFa: MISSION_STATUS_LABEL_FA[m.status],
+      statusLabelFa: missionStatusLabelFa(m),
       statusKey: m.status,
       needsAction: m.status === 'failed' || m.status === 'waiting_approval',
       allowedActions: [
