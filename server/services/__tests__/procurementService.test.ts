@@ -238,7 +238,8 @@ describe('purchase order goods receipt integrity', () => {
     expect(quantities).toEqual({ stock_qty: 12, quarantined_qty: 1, damaged_qty: 1 });
 
     const order = db.prepare('SELECT status FROM purchase_orders WHERE id = ?').get(po.id) as { status: string };
-    expect(order.status).toBe('received');
+    // One unit arrived damaged: the order still waits for its replacement.
+    expect(order.status).toBe('partially_received');
   });
 
   it('rejects fractional, negative and duplicate receipt lines without partial stock updates', () => {

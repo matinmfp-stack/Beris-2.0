@@ -109,6 +109,7 @@ interface ProcurementOverview {
     grandTotalRial: number;
     receipts: Array<{ id: string; number: string }>;
   }>;
+  supplierClaims?: Array<{ receiptId: string; receiptNumber: string; supplierName: string; productId: string; productName: string; qty: number; valueRial: number }>;
   permissions: { canApprove: boolean; canReceive: boolean; canMatch: boolean };
 }
 
@@ -423,14 +424,14 @@ export function EnterpriseOpsView({
     () => (procurement?.inspections ?? []).filter((qc) => qc.status === 'pending'),
     [procurement?.inspections]
   );
-  // One pass over all GRNs: received qty (accepted + quarantined + damaged) per `poId:productId`.
+  // One pass over all GRNs: what each order has brought in, per `poId:productId`. Damaged goods are still owed.
   const receivedQtyByPoProduct = useMemo(() => {
     const totals = new Map<string, number>();
     for (const grn of procurement?.grns ?? []) {
       if (!grn.poId) continue;
       for (const line of grn.lines ?? []) {
         const key = `${grn.poId}:${line.productId}`;
-        totals.set(key, (totals.get(key) ?? 0) + line.acceptedQty + line.quarantinedQty + line.damagedQty);
+        totals.set(key, (totals.get(key) ?? 0) + line.acceptedQty + line.quarantinedQty);
       }
     }
     return totals;
@@ -963,7 +964,7 @@ export function EnterpriseOpsView({
                   )}
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <span className="text-[12px] text-[var(--text-secondary)]">
-                      {t('مقایسه خودکار تعداد فیزیکی دریافت، تعداد فاکتور و قیمت واحد با تلورانس ۱٪', 'Compares physical received quantity, invoiced quantity and unit prices with 1% tolerance')}
+                      {t('مقایسه خودکار تعداد سالم رسیده، تعداد فاکتور و قیمت واحد با تلورانس ۱٪', 'Compares the sound quantity received, invoiced quantity and unit prices with 1% tolerance')}
                     </span>
                     <button
                       type="button"
@@ -1052,6 +1053,15 @@ export function EnterpriseOpsView({
                           </button>
                         )}
                       </div>
+                  )}</PagedItems>
+                  <PagedItems items={procurement?.supplierClaims ?? []} pageSize={4}>{(claim) => (
+                    <p key={`${claim.receiptId}:${claim.productId}`} className="py-2 leading-relaxed">
+                      <strong>{t('طلب از تأمین‌کننده:', 'Owed by the supplier:')}</strong>{' '}
+                      {t(
+                        `${fmtNum(claim.qty)} ${workspace.products.find((p) => p.id === claim.productId)?.unit ?? 'عدد'} «${claim.productName}» آسیب‌دیده از ${claim.supplierName}، رسید ${claim.receiptNumber} (${formatToman(claim.valueRial)}). در فاکتور نمی‌آید؛ منتظر جایگزین.`,
+                        `${claim.qty} damaged "${claim.productName}" from ${claim.supplierName}, receipt ${claim.receiptNumber} (${formatToman(claim.valueRial)}). Not invoiced; waiting for the replacement.`
+                      )}
+                    </p>
                   )}</PagedItems>
                   <PagedItems items={pendingInspections} pageSize={4}>{(qc) => (
                       <div key={qc.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
@@ -1627,8 +1637,8 @@ export function EnterpriseOpsView({
 
             <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
               {t(
-                'رسید یا کامل ثبت می‌شود یا هیچ بخشی از آن ثبت نمی‌شود. کالای قرنطینه تا تأیید کنترل کیفیت قابل فروش نیست.',
-                'Receipt posting is atomic. If any line exceeds the remaining order quantity or the supplier/warehouse does not match the PO, nothing is posted. Quarantined units remain unavailable until quality approval.'
+                'رسید یا کامل ثبت می‌شود یا هیچ بخشی از آن ثبت نمی‌شود. کالای قرنطینه تا تأیید کنترل کیفیت قابل فروش نیست. کالای آسیب‌دیده در فاکتور نمی‌آید و طلب شما از تأمین‌کننده می‌ماند.',
+                'Receipt posting is atomic. If any line exceeds the remaining order quantity or the supplier/warehouse does not match the PO, nothing is posted. Quarantined units remain unavailable until quality approval. Damaged units are not invoiced and stay a claim on the supplier.'
               )}
             </p>
           </div>

@@ -16,7 +16,14 @@ import { refreshProductCostTx } from './inventoryAdjustmentService.ts';
 import { assertKeepsStock, BUY_BY_INVOICE_FA } from './catalogKindService.ts';
 import { postReturnedDeliveryCostTx } from './deliveryCostService.ts';
 import { HttpServiceError, insertExactIntegerLayers, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { assertNotStockedByInvoice, listReceiptConflicts, loadUninvoicedReceipts } from './receiptLinkService.ts';
+import {
+  afterQualityControl,
+  assertNotStockedByInvoice,
+  goodQty,
+  listReceiptConflicts,
+  listSupplierClaims,
+  loadUninvoicedReceipts,
+} from './receiptLinkService.ts';
 import { runInTransaction } from './transaction.ts';
 
 export interface ProcurementLineItem {
@@ -114,7 +121,7 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
   }));
 
   const uninvoicedReceiptIds = new Set(loadUninvoicedReceipts(db, actor.businessId).map((r) => r.id));
-  const grns = (
+  const grns = afterQualityControl(db, actor.businessId, (
     db
       .prepare(`SELECT * FROM goods_receipt_notes WHERE business_id = ?${inScope} ORDER BY created_at_iso DESC LIMIT 100`)
       .all(actor.businessId, ...scopeParams) as Array<Record<string, unknown>>
@@ -132,7 +139,7 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
     notes: String(r.notes ?? ''),
     uninvoiced: uninvoicedReceiptIds.has(String(r.id)),
     createdAtIso: String(r.created_at_iso),
-  }));
+  })));
 
   const inspections = (
     db
@@ -191,6 +198,7 @@ export function getProcurementOverview(db: DatabaseSync, actor: LifecycleActor) 
     inspections,
     matches,
     receiptConflicts: listReceiptConflicts(db, actor.businessId),
+    supplierClaims: listSupplierClaims(db, actor.businessId),
     permissions: { canApprove, canReceive, canMatch },
   };
 }
@@ -614,26 +622,9 @@ export function postGoodsReceiptTx(
     }
     assertNotStockedByInvoice(db, actor.businessId, supplier.id, submittedProductIds, params.separateFromInvoices);
 
-    const previouslyReceivedByProduct = new Map<string, number>();
-    if (purchaseOrder) {
-      const priorReceipts = db
-        .prepare('SELECT lines_json FROM goods_receipt_notes WHERE business_id = ? AND po_id = ?')
-        .all(actor.businessId, purchaseOrder.id) as Array<{ lines_json: string }>;
-      for (const priorReceipt of priorReceipts) {
-        for (const line of safeParse<GrnLineItem[]>(priorReceipt.lines_json, [])) {
-          const physicalQty =
-            Number(line.acceptedQty ?? 0) +
-            Number(line.quarantinedQty ?? 0) +
-            Number(line.damagedQty ?? 0);
-          if (Number.isSafeInteger(physicalQty) && physicalQty > 0) {
-            previouslyReceivedByProduct.set(
-              line.productId,
-              (previouslyReceivedByProduct.get(line.productId) ?? 0) + physicalQty
-            );
-          }
-        }
-      }
-    }
+    const previouslyReceivedByProduct = purchaseOrder
+      ? goodQtyOfOrder(db, actor.businessId, purchaseOrder.id)
+      : new Map<string, number>();
 
     const id = genId('grn');
     const number = nextDocNumber(db, 'goods_receipt_notes', 'GRN', actor.businessId);
@@ -822,28 +813,8 @@ export function postGoodsReceiptTx(
     );
 
     if (purchaseOrder) {
-      const allGrns = db
-        .prepare('SELECT lines_json FROM goods_receipt_notes WHERE business_id = ? AND po_id = ?')
-        .all(actor.businessId, purchaseOrder.id) as Array<{ lines_json: string }>;
-      const receivedByProduct = new Map<string, number>();
-      for (const grn of allGrns) {
-        for (const grnLine of safeParse<GrnLineItem[]>(grn.lines_json, [])) {
-          const physicalQty =
-            Number(grnLine.acceptedQty ?? 0) +
-            Number(grnLine.quarantinedQty ?? 0) +
-            Number(grnLine.damagedQty ?? 0);
-          if (Number.isSafeInteger(physicalQty) && physicalQty > 0) {
-            receivedByProduct.set(
-              grnLine.productId,
-              (receivedByProduct.get(grnLine.productId) ?? 0) + physicalQty
-            );
-          }
-        }
-      }
-
-      const fullyReceived = [...orderedByProduct.entries()].every(
-        ([productId, orderedQty]) => (receivedByProduct.get(productId) ?? 0) >= orderedQty
-      );
+      const received = goodQtyOfOrder(db, actor.businessId, purchaseOrder.id);
+      const fullyReceived = [...orderedByProduct].every(([productId, orderedQty]) => (received.get(productId) ?? 0) >= orderedQty);
       db.prepare('UPDATE purchase_orders SET status = ?, updated_at_iso = ? WHERE id = ? AND business_id = ?').run(
         fullyReceived ? 'received' : 'partially_received',
         nowIso,
@@ -865,6 +836,21 @@ export function postGoodsReceiptTx(
 
     return { id, number, status: grnStatus, totalReceivedValueRial, lines: resolvedLines };
   });
+}
+
+/** What an order has brought in so far, per product. Damaged goods do not count: their replacement is still to come. */
+function goodQtyOfOrder(db: DatabaseSync, businessId: string, poId: string): Map<string, number> {
+  const receipts = (
+    db.prepare('SELECT id, lines_json FROM goods_receipt_notes WHERE business_id = ? AND po_id = ?').all(businessId, poId) as Array<{
+      id: string;
+      lines_json: string;
+    }>
+  ).map((r) => ({ id: r.id, lines: safeParse<GrnLineItem[]>(r.lines_json, []) }));
+  const total = new Map<string, number>();
+  for (const line of afterQualityControl(db, businessId, receipts).flatMap((r) => r.lines)) {
+    total.set(line.productId, (total.get(line.productId) ?? 0) + goodQty(line));
+  }
+  return total;
 }
 
 function isBatchTracked(db: DatabaseSync, businessId: string, productId: string): boolean {
@@ -1085,6 +1071,13 @@ export function resolveQualityInspectionTx(
           "UPDATE goods_receipt_notes SET status = 'posted', updated_at_iso = ? WHERE id = ? AND business_id = ?"
         ).run(nowIso, qc.source_id, actor.businessId);
       }
+      if (damagedQty > 0) {
+        // The order counted these as received; now it waits for their replacement.
+        db.prepare(
+          `UPDATE purchase_orders SET status = 'partially_received', updated_at_iso = ?
+           WHERE business_id = ? AND status = 'received' AND id = (SELECT po_id FROM goods_receipt_notes WHERE id = ? AND business_id = ?)`
+        ).run(nowIso, actor.businessId, qc.source_id, actor.businessId);
+      }
     }
 
     insertAuditLogRow(db, {
@@ -1197,7 +1190,9 @@ export function runThreeWayMatchTx(
       grandTotalRial?: number;
     }>(inv.data_json, {});
     const poLines = safeParse<ProcurementLineItem[]>(po.lines_json, []);
-    const grnLines = safeParse<GrnLineItem[]>(grn.lines_json, []);
+    const [{ lines: grnLines }] = afterQualityControl(db, actor.businessId, [
+      { id: grn.id, lines: safeParse<GrnLineItem[]>(grn.lines_json, []) },
+    ]);
     // Services on the bill are an expense: they have no order or receipt to be matched with.
     const services = new Set(
       (db.prepare("SELECT id FROM products WHERE business_id = ? AND kind = 'service'").all(actor.businessId) as Array<{ id: string }>).map((p) => p.id)
@@ -1223,7 +1218,7 @@ export function runThreeWayMatchTx(
     };
 
     const poByProduct = new Map<string, { qty: number; value: number; name: string }>();
-    const grnByProduct = new Map<string, { physicalQty: number; acceptedQty: number; quarantinedQty: number; damagedQty: number; value: number; name: string }>();
+    const grnByProduct = new Map<string, { physicalQty: number; acceptedQty: number; damagedQty: number; value: number; name: string }>();
     const invoiceByProduct = new Map<string, { qty: number; value: number; name: string }>();
 
     for (const line of poLines) {
@@ -1249,15 +1244,14 @@ export function runThreeWayMatchTx(
       const physicalQty = acceptedQty + quarantinedQty + damagedQty;
       if (!Number.isSafeInteger(physicalQty)) throw new HttpServiceError(409, 'تعداد دریافتی از محدوده مجاز بیشتر است.');
       const current = grnByProduct.get(line.productId) ?? {
-        physicalQty: 0, acceptedQty: 0, quarantinedQty: 0, damagedQty: 0, value: 0,
+        physicalQty: 0, acceptedQty: 0, damagedQty: 0, value: 0,
         name: line.productName || line.productId,
       };
       current.physicalQty += physicalQty;
       current.acceptedQty += acceptedQty;
-      current.quarantinedQty += quarantinedQty;
       current.damagedQty += damagedQty;
-      current.value += physicalQty * unitCostRial;
-      if (![current.physicalQty, current.acceptedQty, current.quarantinedQty, current.damagedQty, current.value].every(Number.isSafeInteger)) {
+      current.value += acceptedQty * unitCostRial;
+      if (![current.physicalQty, current.acceptedQty, current.damagedQty, current.value].every(Number.isSafeInteger)) {
         throw new HttpServiceError(409, 'مقادیر رسید از محدوده مجاز بیشتر است.');
       }
       grnByProduct.set(line.productId, current);
@@ -1306,7 +1300,10 @@ export function runThreeWayMatchTx(
       const grnLine = grnByProduct.get(productId);
       const invoiceLine = invoiceByProduct.get(productId);
       const poQty = poLine?.qty ?? 0;
-      const grnQty = grnLine?.physicalQty ?? 0;
+      const physicalQty = grnLine?.physicalQty ?? 0;
+      // Only sound goods are paid for; quality control has decided on every unit by now.
+      const grnQty = grnLine?.acceptedQty ?? 0;
+      const damagedQty = grnLine?.damagedQty ?? 0;
       const invoiceQty = invoiceLine?.qty ?? 0;
       const productName = invoiceLine?.name ?? grnLine?.name ?? poLine?.name ?? productId;
 
@@ -1320,13 +1317,13 @@ export function runThreeWayMatchTx(
           invoiceQty
         );
       }
-      if (grnQty > poQty) {
+      if (physicalQty > poQty) {
         addDiscrepancy(
           productId,
           'receipt_over_order',
-          `مقدار فیزیکی دریافتی «${productName}» از مقدار سفارش بیشتر است: سفارش ${poQty}، رسید ${grnQty}.`,
+          `مقدار فیزیکی دریافتی «${productName}» از مقدار سفارش بیشتر است: سفارش ${poQty}، رسید ${physicalQty}.`,
           poQty,
-          grnQty,
+          physicalQty,
           invoiceQty
         );
       }
@@ -1334,7 +1331,7 @@ export function runThreeWayMatchTx(
         addDiscrepancy(
           productId,
           'qty_mismatch',
-          `اختلاف تعداد برای «${productName}»: سفارش ${poQty}، دریافت فیزیکی ${grnQty}، فاکتور ${invoiceQty}.`,
+          `اختلاف تعداد برای «${productName}»: سفارش ${poQty}، سالم رسیده ${grnQty}${damagedQty > 0 ? `، آسیب‌دیده ${damagedQty} (پرداخت ندارد)` : ''}، فاکتور ${invoiceQty}.`,
           poQty,
           grnQty,
           invoiceQty
@@ -1400,8 +1397,9 @@ export function runThreeWayMatchTx(
       invoicePartyId: inv.party_id,
       poUpdatedAtIso: po.updated_at_iso,
       grnUpdatedAtIso: grn.updated_at_iso,
+      damagedQty: [...grnByProduct.values()].reduce((sum, line) => sum + line.damagedQty, 0),
       orderRemainingQty: [...poByProduct.entries()].reduce(
-        (sum, [productId, line]) => sum + Math.max(0, line.qty - (grnByProduct.get(productId)?.physicalQty ?? 0)),
+        (sum, [productId, line]) => sum + Math.max(0, line.qty - (grnByProduct.get(productId)?.acceptedQty ?? 0)),
         0
       ),
     };

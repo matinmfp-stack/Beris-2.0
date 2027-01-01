@@ -24,11 +24,93 @@ export interface UninvoicedReceipt {
   lines: ReceiptLine[];
 }
 
-const physicalQty = (l: ReceiptLine) => Number(l.acceptedQty ?? 0) + Number(l.quarantinedQty ?? 0) + Number(l.damagedQty ?? 0);
+/** Goods the supplier delivered sound, or that quality control has not decided on yet. Damaged goods are not among them. */
+export const goodQty = (l: Pick<ReceiptLine, 'acceptedQty' | 'quarantinedQty'>) => Number(l.acceptedQty ?? 0) + Number(l.quarantinedQty ?? 0);
 
-/** Goods receipts no confirmed purchase invoice has been matched with, or made from, yet. */
+/**
+ * Receipts as they stand today: what was set aside on arrival has since been accepted or found damaged.
+ * The stored receipt keeps what was counted at the door.
+ */
+export function afterQualityControl<L extends Pick<ReceiptLine, 'productId' | 'acceptedQty' | 'quarantinedQty' | 'damagedQty'>, R extends { id: string; lines: L[] }>(
+  db: DatabaseSync,
+  businessId: string,
+  receipts: R[]
+): R[] {
+  const decided = new Map(
+    (
+      db
+        .prepare(
+          `SELECT source_id, product_id, accepted_qty, damaged_qty FROM quality_inspections
+           WHERE business_id = ? AND source_type = 'grn' AND status != 'pending' AND source_id IN (SELECT value FROM json_each(?))`
+        )
+        .all(businessId, JSON.stringify(receipts.map((r) => r.id))) as Array<{ source_id: string; product_id: string; accepted_qty: number; damaged_qty: number }>
+    ).map((q) => [`${q.source_id}:${q.product_id}`, q])
+  );
+  return receipts.map((r) => ({
+    ...r,
+    lines: r.lines.map((l) => {
+      const qc = decided.get(`${r.id}:${l.productId}`);
+      if (!qc) return l;
+      return {
+        ...l,
+        acceptedQty: Number(l.acceptedQty ?? 0) + Number(qc.accepted_qty),
+        quarantinedQty: 0,
+        damagedQty: Number(l.damagedQty ?? 0) + Number(qc.damaged_qty),
+      };
+    }),
+  }));
+}
+
+export interface SupplierClaim {
+  receiptId: string;
+  receiptNumber: string;
+  receivedDateIso: string;
+  supplierId: string;
+  supplierName: string;
+  productId: string;
+  productName: string;
+  qty: number;
+  valueRial: number;
+}
+
+/** Goods that arrived damaged and whose replacement has not come: they are not paid for, and the supplier still owes them. */
+export function listSupplierClaims(db: DatabaseSync, businessId: string): SupplierClaim[] {
+  const receipts = db
+    .prepare(
+      `SELECT g.id, g.number, g.received_date_iso, g.supplier_id, g.supplier_name, g.lines_json
+       FROM goods_receipt_notes g LEFT JOIN purchase_orders po ON po.id = g.po_id AND po.business_id = g.business_id
+       WHERE g.business_id = ? AND COALESCE(po.status, '') NOT IN ('received', 'cancelled')
+         AND (EXISTS (SELECT 1 FROM json_each(g.lines_json) line WHERE json_extract(line.value, '$.damagedQty') > 0)
+           OR EXISTS (SELECT 1 FROM quality_inspections q
+                      WHERE q.business_id = g.business_id AND q.source_type = 'grn' AND q.source_id = g.id AND q.damaged_qty > 0))
+       ORDER BY g.created_at_iso DESC LIMIT 200`
+    )
+    .all(businessId) as Array<Record<string, string>>;
+  const settled = afterQualityControl(
+    db,
+    businessId,
+    receipts.map((r) => ({ id: r.id, row: r, lines: JSON.parse(r.lines_json) as ReceiptLine[] }))
+  );
+  return settled.flatMap(({ row, lines }) =>
+    lines
+      .filter((l) => Number(l.damagedQty ?? 0) > 0)
+      .map((l) => ({
+        receiptId: row.id,
+        receiptNumber: row.number,
+        receivedDateIso: row.received_date_iso,
+        supplierId: row.supplier_id,
+        supplierName: row.supplier_name,
+        productId: l.productId,
+        productName: l.productName,
+        qty: Number(l.damagedQty),
+        valueRial: Number(l.damagedQty) * Number(l.unitCostRial),
+      }))
+  );
+}
+
+/** Goods receipts no confirmed purchase invoice has been matched with, or made from, yet. Damaged goods get no invoice. */
 export function loadUninvoicedReceipts(db: DatabaseSync, businessId: string, supplierId?: string): UninvoicedReceipt[] {
-  return (
+  const receipts = (
     db
       .prepare(
         `SELECT g.id, g.number, g.po_id, g.supplier_id, g.warehouse_id, g.received_date_iso, g.status, g.lines_json
@@ -54,6 +136,7 @@ export function loadUninvoicedReceipts(db: DatabaseSync, businessId: string, sup
     status: String(r.status),
     lines: JSON.parse(String(r.lines_json)) as ReceiptLine[],
   }));
+  return afterQualityControl(db, businessId, receipts).filter((r) => r.lines.some((l) => goodQty(l) > 0));
 }
 
 export function findReceiptConflicts(
@@ -64,7 +147,7 @@ export function findReceiptConflicts(
   if (invoice.type !== 'purchase' || invoice.inventoryReceiptManaged) return [];
   const productIds = new Set(invoice.lines.map((l) => l.productId).filter(Boolean));
   return loadUninvoicedReceipts(db, businessId, invoice.partyId)
-    .filter((r) => r.lines.some((l) => productIds.has(l.productId)))
+    .filter((r) => r.lines.some((l) => productIds.has(l.productId) && goodQty(l) > 0))
     .map((r) => ({ id: r.id, number: r.number }));
 }
 
@@ -154,12 +237,13 @@ export function assertMatchesOwnReceipt(db: DatabaseSync, businessId: string, in
   if (receipt.status === 'qc_pending') {
     throw new HttpServiceError(409, 'تا تعیین تکلیف اقلام قرنطینه، فاکتور این رسید قابل تأیید نیست.');
   }
+  const payable = receipt.lines.filter((l) => goodQty(l) > 0);
   const same =
-    invoice.lines.length === receipt.lines.length &&
-    receipt.lines.every((r) =>
-      invoice.lines.some((l) => l.productId === r.productId && l.qty === physicalQty(r) && l.unitPriceRial === r.unitCostRial)
+    invoice.lines.length === payable.length &&
+    payable.every((r) =>
+      invoice.lines.some((l) => l.productId === r.productId && l.qty === goodQty(r) && l.unitPriceRial === r.unitCostRial)
     );
-  if (!same) throw new HttpServiceError(409, 'اقلام فاکتور با رسید کالا یکسان نیست.');
+  if (!same) throw new HttpServiceError(409, 'اقلام فاکتور با کالای سالم رسید یکسان نیست. کالای آسیب‌دیده در فاکتور نمی‌آید.');
   return true;
 }
 
@@ -200,10 +284,10 @@ export function createReceiptInvoiceDraftTx(
       issueDateIso: todayIsoDate(),
       goodsReceiptId: receipt.id,
       notes: `فاکتور رسید ${receipt.number}`,
-      lines: receipt.lines.map((l) => ({
+      lines: receipt.lines.filter((l) => goodQty(l) > 0).map((l) => ({
         productId: l.productId,
         description: l.productName,
-        qty: physicalQty(l),
+        qty: goodQty(l),
         unit: productUnit(db, actor.businessId, l.productId),
         unitPriceRial: l.unitCostRial,
       })),

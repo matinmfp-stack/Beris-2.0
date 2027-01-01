@@ -120,6 +120,22 @@ afterEach(() => {
 });
 
 describe('procurement goods receipt UI', () => {
+  it('STK-08: damaged units are listed as owed by the supplier, and can still be received', async () => {
+    renderProcurement(vi.fn(async () => mockResponse({
+      ...procurement,
+      orders: [{ ...procurement.orders[0], status: 'partially_received' }],
+      grns: [{
+        id: 'grn_1', number: 'GRN-1001', poId: 'po_1', supplierName: 'تأمین تجهیزات پارس', status: 'posted', totalReceivedValueRial: 600_000, receivedDateIso: '2026-12-22',
+        lines: [{ productId: 'prd_glove', productName: 'دستکش نیتریل', orderedQty: 10, acceptedQty: 6, quarantinedQty: 0, damagedQty: 4, unitCostRial: 100_000 }],
+      }],
+      supplierClaims: [{ receiptId: 'grn_1', receiptNumber: 'GRN-1001', supplierName: 'تأمین تجهیزات پارس', productId: 'prd_glove', productName: 'دستکش نیتریل', qty: 4, valueRial: 400_000 }],
+    })));
+    expect((await screen.findByText('طلب از تأمین‌کننده:')).parentElement?.textContent).toContain('۴ بسته «دستکش نیتریل» آسیب‌دیده');
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت رسید' }));
+    await screen.findByRole('dialog');
+    expect((screen.getByLabelText('سالم') as HTMLInputElement).value).toBe('۴');
+  });
+
   it('opens the PO receipt sheet, edits accepted and quarantined quantities, then posts the exact scoped payload', async () => {
     let submittedBody: Record<string, unknown> | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

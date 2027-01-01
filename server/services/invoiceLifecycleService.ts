@@ -50,7 +50,7 @@ import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
-import { assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced } from './receiptLinkService.ts';
+import { afterQualityControl, assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced, type ReceiptLine } from './receiptLinkService.ts';
 import {
   assertNoReturnConflict,
   assertReturnSource,
@@ -1643,7 +1643,7 @@ export function confirmDraftInvoiceTx(
     if (inv.type === 'purchase' && inv.inventoryReceiptManaged && !assertMatchesOwnReceipt(db, actor.businessId, inv)) {
       const match = db
         .prepare(
-          `SELECT m.status, m.grn_id, m.discrepancy_json, m.summary_json,
+          `SELECT m.status, m.grn_id, m.discrepancy_json, m.summary_json, grn.lines_json AS grn_lines_json,
                   po.updated_at_iso AS po_updated_at_iso,
                   grn.updated_at_iso AS grn_updated_at_iso
            FROM three_way_match_records m
@@ -1657,6 +1657,7 @@ export function confirmDraftInvoiceTx(
             grn_id: string;
             discrepancy_json: string;
             summary_json: string;
+            grn_lines_json: string;
             po_updated_at_iso: string;
             grn_updated_at_iso: string;
           }
@@ -1683,7 +1684,12 @@ export function confirmDraftInvoiceTx(
         summary = {};
       }
       const currentFingerprint = buildPurchaseMatchFingerprint(inv);
+      const [receipt] = afterQualityControl(db, actor.businessId, [
+        { id: match.grn_id, lines: JSON.parse(match.grn_lines_json) as ReceiptLine[] },
+      ]);
       const snapshotIsCurrent =
+        // Matches made while damaged goods still counted as received do not say how many were damaged.
+        Number(summary.damagedQty ?? 0) === receipt.lines.reduce((sum, line) => sum + Number(line.damagedQty ?? 0), 0) &&
         summary.invoiceFingerprint === currentFingerprint &&
         summary.invoicePartyId === inv.partyId &&
         summary.poUpdatedAtIso === match.po_updated_at_iso &&

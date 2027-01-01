@@ -396,18 +396,8 @@ export function computeInventoryLedgerPosition(db: DatabaseSync, businessId: str
   }
 
   let pendingReceiptsRial = 0;
-  const uninvoicedReceipts = loadUninvoicedReceipts(db, businessId);
-  const released = db.prepare(
-    `SELECT product_id, SUM(accepted_qty) AS qty FROM quality_inspections
-     WHERE business_id = ? AND source_type = 'grn' AND source_id = ? GROUP BY product_id`
-  );
-  for (const grn of uninvoicedReceipts) {
-    const releasedQty = new Map(
-      (released.all(businessId, grn.id) as Array<{ product_id: string; qty: number }>).map((r) => [r.product_id, Number(r.qty)])
-    );
-    for (const l of grn.lines) {
-      pendingReceiptsRial += (Number(l.acceptedQty) + (releasedQty.get(l.productId) ?? 0)) * Number(l.unitCostRial);
-    }
+  for (const grn of loadUninvoicedReceipts(db, businessId)) {
+    for (const l of grn.lines) pendingReceiptsRial += Number(l.acceptedQty) * Number(l.unitCostRial);
   }
 
   let pendingDeliveriesRial = 0;

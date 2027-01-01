@@ -199,11 +199,11 @@ describe('Enterprise OS Transformation — Integrity & End-to-End Scenarios', ()
         today,
         today,
         JSON.stringify({
-          // Three-way matching compares the supplier invoice with all physical units received,
-          // including quarantined/damaged units after quality inspection has been resolved.
-          lines: [{ productId: 'prd_1', productName: 'کیت تشخیصی A', qty: 10, unitPriceRial: 100_000 }],
-          subtotalRial: 1_000_000,
-          grandTotalRial: 1_000_000,
+          // Three-way matching compares the supplier invoice with the sound units: seven on arrival and
+          // one more after quality control. The two damaged ones are not paid for.
+          lines: [{ productId: 'prd_1', productName: 'کیت تشخیصی A', qty: 8, unitPriceRial: 100_000 }],
+          subtotalRial: 800_000,
+          grandTotalRial: 800_000,
           paidCashRial: 0,
           paidBankRial: 0,
           paidCheckRial: 0,
