@@ -17,8 +17,10 @@ const BANDS_HZ: ReadonlyArray<readonly [from: number, to: number]> = [
 /** Null where the browser cannot listen; the recording itself does not need it. */
 export function createVoiceMeter(stream: MediaStream): VoiceMeter | null {
   if (typeof AudioContext === 'undefined') return null;
+  let made: AudioContext | null = null;
   try {
     const context = new AudioContext();
+    made = context;
     if (context.state === 'suspended') void context.resume().catch(() => {});
     const source = context.createMediaStreamSource(stream);
     const analyser = context.createAnalyser();
@@ -45,6 +47,7 @@ export function createVoiceMeter(stream: MediaStream): VoiceMeter | null {
       },
     };
   } catch {
+    void made?.close().catch(() => {});
     return null;
   }
 }

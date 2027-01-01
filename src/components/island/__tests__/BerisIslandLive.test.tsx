@@ -42,7 +42,7 @@ const GRANTED = new Set(['purchase.review']);
 function screenOf(width: number) {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query.includes('reduced-motion') || (query.includes('max-width: 767px') && window.innerWidth < 768),
+    matches: query.includes('reduced-motion') || (query === NARROW && window.innerWidth < 768),
     media: query,
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -56,6 +56,8 @@ function show(props: Partial<BerisIslandLiveProps> = {}) {
   return { change: (p: Partial<BerisIslandLiveProps>) => { view.rerender(ui(p)); pass(50); }, unmount: view.unmount };
 }
 
+/** The same border as `md` in the header, which follows the size of the letters; see useSlot. */
+const NARROW = 'not all and (min-width: 48rem)';
 const pass = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 const island = () => screen.getByTestId('beris-activity-capsule');
 const bar = () => within(island()).getByTestId('island-bar');
@@ -124,6 +126,11 @@ describe('what the island says', () => {
     expect(face()).toBe('rest');
     change({ message: message('ثبت شد') });
     expect(face()).toBe('message');
+    // A screen reader speaks only when something in the region is new.
+    const before = screen.getByTestId('island-announcer').firstElementChild;
+    change({ message: message('ثبت شد') });
+    expect(announced()).toBe('ثبت شد');
+    expect(screen.getByTestId('island-announcer').firstElementChild).not.toBe(before);
   });
 
   it('opens by itself for a message that does not fit one line, whole, but not while the person types', () => {
@@ -135,6 +142,13 @@ describe('what the island says', () => {
     expect(within(island()).getByText('انجام نشد')).toBeTruthy();
     pass(60_000);
     expect(open()).toBe(true);
+    // A press elsewhere may have been meant for what was there before it opened: it folds, and stays red until it is seen.
+    fireEvent.pointerDown(document.body);
+    pass(60_000);
+    expect(open()).toBe(false);
+    expect(face()).toBe('message');
+    expect(island().getAttribute('data-tone')).toBe('red');
+    tap();
     fireEvent.pointerDown(document.body);
     pass(50);
     expect(face()).toBe('rest');
@@ -392,6 +406,19 @@ describe('the timer', () => {
     expect(said()).toContain('۱۵:۰۰');
   });
 
+  it('takes the length that is chosen while another one runs', () => {
+    const { change } = show();
+    act(() => requestPersonalTimer(300));
+    change({ isOffline: true });
+    fireEvent.pointerDown(document.body);
+    pass(1500);
+    pass(50);
+    press(/^آفلاین/);
+    press('زمان‌سنج');
+    press('۴۵ دقیقه');
+    expect(JSON.parse(window.localStorage.getItem('beris.personal-timer.b1.u1') ?? '{}').durationSeconds).toBe(2700);
+  });
+
   it('announces its end once, also when the computer slept through it', () => {
     window.localStorage.setItem('beris.personal-timer.b1.u1', JSON.stringify({ startedAtIso: new Date(NOW.getTime() - 7200_000).toISOString(), durationSeconds: 1500 }));
     const first = show();
@@ -412,8 +439,11 @@ describe('the timer', () => {
     change({ commandBusy: true });
     expect(face()).toBe('think');
     const drop = within(island()).getByRole('button', { name: /^زمان‌سنج/ });
+    drop.focus();
     fireEvent.click(drop);
     pass(50);
+    // The drop is gone into the island; whoever came by the keyboard goes on from there.
+    expect(document.activeElement).toBe(bar());
     expect(face()).toBe('timer');
     expect(open()).toBe(true);
     fireEvent.pointerDown(document.body);

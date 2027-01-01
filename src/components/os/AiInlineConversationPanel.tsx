@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
   ArrowUpLeft,
   CheckCircle2,
@@ -188,6 +188,8 @@ export function AiInlineConversationPanel({
   const busyRef = useRef(false);
   const loadedScopeRef = useRef<string | null>(null);
   const conversationHydratingRef = useRef(true);
+  // A thread that arrives at once changes no other state, and a question that waits for it would wait for ever.
+  const [threadsLoaded, threadLoaded] = useReducer((n: number) => n + 1, 0);
 
   /** A source document is opened where its list is; the panel steps aside, as it does for a suggested screen. */
   const openSourceList = useCallback((section: string, subTab?: string) => {
@@ -478,6 +480,7 @@ export function AiInlineConversationPanel({
       .finally(() => {
         if (active) {
           conversationHydratingRef.current = false;
+          threadLoaded();
           setLoadingConversation(false);
         }
       });
@@ -494,7 +497,7 @@ export function AiInlineConversationPanel({
     handledQuestionRef.current = queuedQuestion.id;
     onQuestionConsumed(queuedQuestion.id);
     void sendQuestion(queuedQuestion.text);
-  }, [open, queuedQuestion, loadingConversation, busy, token, onQuestionConsumed, sendQuestion]);
+  }, [open, queuedQuestion, threadsLoaded, loadingConversation, busy, token, onQuestionConsumed, sendQuestion]);
 
   useEffect(() => {
     if (!open) return;

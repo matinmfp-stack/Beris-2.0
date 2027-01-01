@@ -67,6 +67,7 @@ import type { CommandIntent, GlobalSearchResultItem } from './island/searchTypes
 import { requestNewTask } from './workcenter/newTaskRequest.ts';
 import type { QuickCreateActionDef } from '../navigation/navigationRegistry.ts';
 import type { CapsuleEvent } from './os/capsuleTypes.ts';
+import { isCapsuleEventInAudience, mayShowEvent } from './island/activityPresentation.ts';
 import { UniversalContextInspector } from './os/UniversalContextInspector.tsx';
 import { GlassSheet, useMountWhileOpen } from './os/GlassPrimitives.tsx';
 import { IdentityAvatar } from './os/IdentityAvatar.tsx';
@@ -455,6 +456,10 @@ export function OsShellLayout({
   const fmtNum = (val: number) => (isEn ? String(val) : toPersianDigits(val));
 
   const effectiveWorkBadge = approvalBadgeCount ?? workflowBadgeCount;
+  // The dock shows an event under the same two conditions as the island: this person, and with this permission.
+  const islandPerson = { businessId: activeBusinessId ?? '', userId: identityKey, workspaceId: hasProvider ? ctx.activeWorkspaceId : null };
+  const dockEvent =
+    capsuleEvent && mayShowEvent(capsuleEvent, grantedPermissions) && isCapsuleEventInAudience(capsuleEvent, islandPerson) ? capsuleEvent : null;
   const mobileTabs = useMemo(
     () => getMobileTabsForRole(activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn),
     [activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn]
@@ -1243,9 +1248,9 @@ export function OsShellLayout({
 
         {/* The dock takes what the person says to Beris; the island in the header says what Beris has to say. */}
         <BerisIslandLive
-          businessId={activeBusinessId ?? ''}
-          userId={(hasProvider && ctx.activeUser?.id) || userName}
-          workspaceId={hasProvider ? ctx.activeWorkspaceId : null}
+          businessId={islandPerson.businessId}
+          userId={islandPerson.userId}
+          workspaceId={islandPerson.workspaceId}
           warehouseId={hasProvider ? ctx.activeWarehouseId : null}
           isEn={isEn}
           grantedPermissions={grantedPermissions}
@@ -1306,7 +1311,7 @@ export function OsShellLayout({
           onToggleVoice={onToggleVoice}
           onTriggerScanCamera={onTriggerScanCamera}
           onTriggerUploadFile={onTriggerUploadFile ?? onTriggerScanCamera}
-          capsuleEvent={capsuleEvent}
+          capsuleEvent={dockEvent}
           grantedPermissions={grantedPermissions}
           onCapsuleAction={onCapsuleAction}
           onDismissCapsuleEvent={onDismissCapsuleEvent}

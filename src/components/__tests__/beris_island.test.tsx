@@ -340,6 +340,19 @@ describe('Shell with the island', () => {
     expect(document.querySelector('main')?.className).toContain('pb-[var(--island-clearance');
   });
 
+  it('keeps from the dock too what this person may not see', () => {
+    const rule: CapsuleEvent = { id: 'rule-1', kind: 'approval', priority: 'normal', title: 'سقف تأیید همکار', permission: 'system.permissions.manage', audience: { businessIds: ['b1'] }, draft: { ref: 'rule-1', docKind: 'policy', fields: [{ label: 'سقف', value: 'نمونه' }] }, actions: [] };
+    const view = renderShell({ capsuleEvent: rule, grantedPermissions: new Set(['system.permissions.manage']) });
+    const openDock = () => fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', ctrlKey: true });
+    openDock();
+    expect(screen.getByTestId('capsule-card-draft')).toBeTruthy();
+    view.unmount();
+    renderShell({ capsuleEvent: rule, grantedPermissions: new Set() });
+    openDock();
+    expect(screen.queryByTestId('capsule-card-draft')).toBeNull();
+    expect(screen.queryByText(/سقف تأیید همکار/)).toBeNull();
+  });
+
   it('opens the record inspector for a search result and the create form for an action', async () => {
     const onCreateAction = vi.fn();
     renderShell({ onCreateAction });

@@ -125,6 +125,7 @@ describe('the plans of this person', () => {
     window.localStorage.setItem(plansKey('b1', 'u1'), JSON.stringify([
       { id: 'old', dateKey: '2027-01-01', title: 'گرفتن فاکتورها', createdAtIso: NOW.toISOString() },
       { id: 7, title: 'x' }, null, 'y',
+      { id: 'no-day', dateKey: 'rubbish', title: 'x' }, { id: 'no-month', dateKey: '2027-13-45', title: 'x' },
     ]));
     expect(use().result.current.plans.map((p) => p.id)).toEqual(['old']);
     expect(use('b2').result.current.plans).toEqual([]);

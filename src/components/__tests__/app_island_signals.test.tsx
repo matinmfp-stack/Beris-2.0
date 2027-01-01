@@ -2,7 +2,7 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { appSnapshot, jsonResponse, stubAppServer } from './appTestKit.tsx';
+import { appSnapshot, jsonResponse, nextSignIn, stubAppServer } from './appTestKit.tsx';
 import type { IslandMessage } from '../island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from '../os/capsuleTypes.ts';
 
@@ -12,6 +12,8 @@ interface Shell {
   onCancelVoice?: () => void;
   onCancelCommand?: () => void;
   onUndoInvoice?: (id: string) => void;
+  onRunQuickAiPrompt: (text: string) => void;
+  onSwitchBusiness: (id: string) => void;
   commandBusy: boolean;
   commandHeard?: string;
   isRecordingVoice: boolean;
@@ -48,10 +50,20 @@ const start = async (answer: (url: string, init?: RequestInit) => unknown = () =
   return fetchMock;
 };
 
+const first = { ...nextSignIn };
+/** A colleague without any permission signs in on the same device. */
+const switchPerson = async () => {
+  Object.assign(nextSignIn, { token: 'tok_2', user: { id: 'usr_2', businessId: 'biz_1', name: 'همکار', role: 'sales' } });
+  await act(async () => shell.onSwitchBusiness('biz_1'));
+  await screen.findByTestId('shell');
+};
+const answerReply = (reply: string) => ({ parsed: { action: 'business_answer', reply } });
+
 beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => {
+  Object.assign(nextSignIn, first);
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -109,9 +121,104 @@ describe('a recording', () => {
     await act(async () => shell.onToggleVoice());
     await waitFor(() => expect(sent()).toBe(1));
   }, 30000);
+
+  it('ends when somebody else signs in, and is not sent', async () => {
+    const { sent } = await listen();
+    await switchPerson();
+    expect(shell.isRecordingVoice).toBe(false);
+    expect(stopTrack).toHaveBeenCalled();
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(sent()).toBe(0);
+  }, 30000);
+});
+
+describe('the microphone', () => {
+  it('pressed twice before it is allowed is opened once, and let go when the recording is thrown away', async () => {
+    const tracks: Array<ReturnType<typeof vi.fn>> = [];
+    const allow: Array<() => void> = [];
+    class QuietRecorder {
+      static isTypeSupported = () => true;
+      mimeType = 'audio/webm';
+      onstop: (() => void) | null = null;
+      start() {}
+      stop() {
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', QuietRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () =>
+          new Promise((resolve) => {
+            const stop = vi.fn();
+            tracks.push(stop);
+            allow.push(() => resolve({ getTracks: () => [{ stop }] }));
+          }),
+      },
+    });
+    await start();
+    await act(async () => void shell.onToggleVoice());
+    await act(async () => void shell.onToggleVoice());
+    await act(async () => allow.forEach((yes) => yes()));
+    expect(shell.isRecordingVoice).toBe(true);
+    await act(async () => shell.onCancelVoice?.());
+    expect(shell.isRecordingVoice).toBe(false);
+    for (const stop of tracks) expect(stop).toHaveBeenCalled();
+  }, 30000);
+});
+
+describe('when somebody else signs in on the same device', () => {
+  it('the question of the first is over: its answer is shown to nobody', async () => {
+    let answer: (body: unknown) => void = () => {};
+    await start((url) => (url === '/api/ai/command' ? new Promise((resolve) => (answer = resolve)) : undefined));
+    await act(async () => shell.onRunQuickAiPrompt('ماندهٔ مشتری نمونه؟'));
+    expect(shell.commandBusy).toBe(true);
+    await switchPerson();
+    expect(shell.commandBusy).toBe(false);
+    expect(shell.commandHeard).toBeFalsy();
+    await act(async () => answer(answerReply('ماندهٔ محرمانه')));
+    expect(screen.queryByText(/محرمانه/)).toBeNull();
+  }, 30000);
+
+  it('an answer that was already on screen is gone', async () => {
+    await start((url) => (url === '/api/ai/command' ? answerReply('ماندهٔ محرمانه') : undefined));
+    await act(async () => shell.onRunQuickAiPrompt('ماندهٔ مشتری نمونه؟'));
+    expect(await screen.findByText(/محرمانه/)).toBeTruthy();
+    await switchPerson();
+    expect(screen.queryByText(/محرمانه/)).toBeNull();
+  }, 30000);
+
+  it('a photo that the first one sent is not reported to the second', async () => {
+    let read: (body: unknown) => void = () => {};
+    const queue = [{ id: 'rev_1', status: 'pending', kind: 'invoice_photo', invoiceType: 'purchase', title: 'خرید', fields: [], lines: [], createdAt: '2027-01-01T08:00:00.000Z' }];
+    stubAppServer(appSnapshot({ authContext: { permissions: ALL }, reviewQueue: queue }), (url) =>
+      url === '/api/ai/ocr-invoice' ? new Promise((resolve) => (read = resolve)) : undefined
+    );
+    const { container } = render(<App />);
+    await screen.findByTestId('shell', undefined, SLOW_START);
+    const file = new File(['%PDF-1.4'], 'خرید.pdf', { type: 'application/pdf' });
+    fireEvent.change(container.querySelector('input[type=file][accept*=pdf]')!, { target: { files: [file] } });
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/ai/ocr-invoice')).toBe(true));
+    await switchPerson();
+    await act(async () => read({ reviewItem: { id: 'rev_1' } }));
+    await act(async () => new Promise((done) => setTimeout(done, 30)));
+    expect(shell.capsuleEvent).toBeFalsy();
+  }, 30000);
 });
 
 describe('a question to the assistant', () => {
+  it('that is asked while another one runs takes its place, so cancelling leaves nothing behind', async () => {
+    const answers: Array<(body: unknown) => void> = [];
+    await start((url) => (url === '/api/ai/command' ? new Promise((resolve) => answers.push(resolve)) : undefined));
+    await act(async () => shell.onRunQuickAiPrompt('سود این ماه؟'));
+    await act(async () => shell.onRunQuickAiPrompt('موجودی بانک؟'));
+    await act(async () => shell.onCancelCommand?.());
+    await act(async () => answers.forEach((answer) => answer(answerReply('پاسخ دیررسیده'))));
+    expect(screen.queryByText(/دیررسیده/)).toBeNull();
+    expect(shell.commandBusy).toBe(false);
+  }, 30000);
+
   it('can be cancelled: its late answer is not shown and the next one may be asked', async () => {
     let answer: (body: unknown) => void = () => {};
     const asked: string[] = [];
@@ -198,6 +305,9 @@ describe('what the app says', () => {
     expect(shell.capsuleEvent?.permission).toBe('system.permissions.manage');
     expect(shell.capsuleEvent?.audience).toMatchObject({ businessIds: ['biz_1'], userIds: ['usr_1'] });
     expect(shell.capsuleEvent?.permission).not.toBe(SELF);
+    await switchPerson();
+    expect(shell.capsuleEvent).toBeFalsy();
+    Object.assign(nextSignIn, first);
     cleanup();
 
     stubAppServer(appSnapshot({ users, userPolicies, authContext: { permissions: [] } }), (url) =>

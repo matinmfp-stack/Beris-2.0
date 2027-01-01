@@ -61,6 +61,14 @@ describe('the loudness of the microphone', () => {
     expect(close).toHaveBeenCalled();
   });
 
+  it('leaves nothing running when it could not be made', () => {
+    const { close } = stubAudio(0, 1, 0);
+    const Context = AudioContext as unknown as new () => object;
+    vi.stubGlobal('AudioContext', class extends Context { createMediaStreamSource = () => { throw new Error('no audio track'); }; });
+    expect(createVoiceMeter(stream)).toBeNull();
+    expect(close).toHaveBeenCalled();
+  });
+
   it('is not there in a browser that cannot listen, and the recording goes on without it', () => {
     vi.stubGlobal('AudioContext', undefined);
     expect(createVoiceMeter(stream)).toBeNull();

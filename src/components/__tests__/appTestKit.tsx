@@ -32,11 +32,14 @@ export function ShellStub(props: {
 
 const OWNER = { id: 'usr_1', businessId: 'biz_1', name: 'مالک', role: 'owner' };
 
-/** Stands in for the sign-in screen: the owner is signed in as soon as it appears. */
+/** Whoever signs in the next time the sign-in screen appears. */
+export const nextSignIn = { token: 'tok', user: OWNER };
+
+/** Stands in for the sign-in screen: the owner, or `nextSignIn`, is signed in as soon as it appears. */
 export function AuthGateStub(props: { onSignedIn: (token: string, user: typeof OWNER) => Promise<void> | void }) {
   const { onSignedIn } = props;
   useEffect(() => {
-    void onSignedIn('tok', OWNER);
+    void onSignedIn(nextSignIn.token, nextSignIn.user);
     // Once, when the gate opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -94,7 +97,7 @@ export function stubAppServer(
   extra?: (url: string, init?: RequestInit) => unknown
 ) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    const special = extra?.(url, init);
+    const special = await extra?.(url, init);
     if (special !== undefined) return jsonResponse(special);
     if (url === '/api/auth/businesses') return jsonResponse({ businesses: [{ id: 'biz_1', name: 'فروشگاه نمونه' }] });
     if (url === '/api/workspace') return jsonResponse(workspace);

@@ -58,11 +58,14 @@ export function BerisIslandLive(props: BerisIslandLiveProps) {
   return <Island key={JSON.stringify([props.businessId, props.userId])} {...props} />;
 }
 
+/** The header changes at `md`, which is 48rem: with larger letters in the browser that is more than 768 px. */
+const NARROW = 'not all and (min-width: 48rem)';
+
 /** The place in the header that is in use at this width. */
 function useSlot(): HTMLElement | null {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const look = useCallback(() => {
-    const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+    const narrow = typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches;
     setSlot(document.getElementById(narrow ? ISLAND_MOBILE_CAPSULE_SLOT_ID : ISLAND_HEADER_SLOT_ID));
   }, []);
   // After every render too: the header may have been drawn anew.
@@ -197,7 +200,7 @@ function Island(props: BerisIslandLiveProps) {
     seen: past.seen,
     arrivedAt: new Map(events.map((event) => [event.id, past.arrivedAt.get(event.id) ?? (past.started ? nowMs : -Infinity)])),
     front: ownTools ? null : (opening?.on ?? null),
-    maxDrops: typeof window !== 'undefined' && window.innerWidth < 768 ? 1 : 2,
+    maxDrops: slot?.id === ISLAND_MOBILE_CAPSULE_SLOT_ID ? 1 : 2,
     nowMs,
   });
   const primary = ownTools ? null : turn.primary;
@@ -245,10 +248,11 @@ function Island(props: BerisIslandLiveProps) {
     }
   };
 
-  const close = () => {
+  const close = (elsewhere = false) => {
     if (!opening) return;
     setOpening(null);
-    const read = opening.how !== 'hover' || Date.now() - opening.sinceMs >= READ_MS;
+    // What opened by itself may have come under a press that was on its way to something else. It folds and stays.
+    const read = opening.how === 'hover' ? Date.now() - opening.sinceMs >= READ_MS : !(opening.how === 'auto' && elsewhere);
     if (primary && read) putAside(primary, false);
   };
 
@@ -450,6 +454,8 @@ function Island(props: BerisIslandLiveProps) {
                 timer={timer}
                 onStartTimer={(seconds) => {
                   setOpening(null);
+                  // Chosen here, a length replaces the timer that runs.
+                  timer.stop();
                   timer.start(seconds);
                 }}
                 plans={plans}
@@ -460,7 +466,10 @@ function Island(props: BerisIslandLiveProps) {
           />,
           slot
         )}
-      <div className="sr-only" aria-live="polite" data-testid="island-announcer">{spoken}</div>
+      <div className="sr-only" aria-live="polite" data-testid="island-announcer">
+        {/* New for every event, or the same sentence twice would be read once. */}
+        {spoken && <span key={currentId}>{spoken}</span>}
+      </div>
     </>
   );
 }

@@ -37,7 +37,8 @@ export interface IslandSurfaceProps {
   above: boolean;
   onToggle: () => void;
   onOpen: () => void;
-  onClose: () => void;
+  /** `elsewhere`: the person pressed something else, which may not have been about the island. */
+  onClose: (elsewhere?: boolean) => void;
   onHover: (inside: boolean) => void;
   onPutAside: () => void;
   onUndo: () => void;
@@ -257,7 +258,7 @@ export function IslandSurface(props: IslandSurfaceProps) {
   useEffect(() => {
     if (!isOpen) return;
     const press = (event: Event) => {
-      if (!root.current?.contains(event.target as Node)) latest.current.onClose();
+      if (!root.current?.contains(event.target as Node)) latest.current.onClose(true);
     };
     const key = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && event.target === document.body) latest.current.onClose();
@@ -482,7 +483,13 @@ export function IslandSurface(props: IslandSurfaceProps) {
             className="isl-hit isl-drop"
             aria-label={drops[i]?.label}
             disabled={!drops[i] || isOpen}
-            onClick={() => drops[i] && props.onDrop(drops[i].id)}
+            onClick={() => {
+              const drop = drops[i];
+              if (!drop) return;
+              // The drop goes into the island, and the keyboard with it.
+              if (document.activeElement === el.current[`dropHit${i}`]) (el.current.hit as HTMLElement).focus({ preventScroll: true });
+              props.onDrop(drop.id);
+            }}
           >
             <svg viewBox="-20 -20 40 40" width="44" height="44" aria-hidden="true">
               <Sign groupRef={at(`dropGlyph${i}`)} />

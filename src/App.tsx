@@ -435,6 +435,8 @@ export default function App() {
   const [voiceMeter, setVoiceMeter] = useState<VoiceMeter | null>(null);
   const sendRecordingRef = useRef(true);
   const commandAbortRef = useRef<AbortController | null>(null);
+  /** The last time the microphone was asked for; a stream that answers an earlier one is let go at once. */
+  const micAskRef = useRef<object | null>(null);
   const assistantPanelRef = useRef<AssistantPanelHandle | null>(null);
   const recentRiskyApprovalsRef = useRef<number[]>([]);
   // Mirror of the ref for rendering: children (ApprovalInboxView) must see updates.
@@ -547,17 +549,47 @@ export default function App() {
     });
   }, []);
 
+  /** Nothing more is expected from the server; whatever still arrives is thrown away. */
+  const cancelCommand = useCallback(() => {
+    commandAbortRef.current?.abort();
+    commandAbortRef.current = null;
+    setAssistantBusy(false);
+    assistantPanelRef.current?.stop();
+  }, []);
+
+  const endRecording = useCallback((send: boolean) => {
+    sendRecordingRef.current = send;
+    micAskRef.current = null;
+    mediaRecorderRef.current?.stop();
+    setIsRecordingVoice(false);
+  }, []);
+
   const applySession = useCallback((nextToken: string, nextUser: UserAccount) => {
     const previous = sessionRef.current?.user;
     if (previous && (previous.id !== nextUser.id || previous.businessId !== nextUser.businessId)) {
       // User switch: never leave the previous user's snapshot on the device.
       clearWorkspaceCache({ businessId: previous.businessId, userId: previous.id });
       pendingCacheWriteRef.current = null;
+      // Nor what they were asking, saying or being shown.
+      endRecording(false);
+      cancelCommand();
+      setCommandInput('');
+      setCommandHeard('');
+      setPendingInlineQuestion(null);
+      setDraftPreview(null);
+      setClarifyingQ(null);
+      setQueryMsg(null);
+      setDraftSheetOpen(false);
+      setExpensePrefill(null);
+      setCheckPrefill(null);
+      setQuickModal(null);
+      setCapsuleEvent(null);
+      setToast(null);
     }
     sessionRef.current = { token: nextToken, user: nextUser };
     setToken(nextToken);
     setCurrentUser(nextUser);
-  }, []);
+  }, [cancelCommand, endRecording]);
 
   const fetchWorkspace = useCallback(
     (authToken: string): Promise<WorkspaceSnapshot> => {
@@ -1177,6 +1209,9 @@ export default function App() {
     return user && { businessIds: [user.businessId], userIds: [user.id] };
   };
 
+  /** False once somebody else has signed in: what the first one was waiting for is not theirs. */
+  const stillHere = () => sessionRef.current?.token === token;
+
   const handlePhotoUploadDirect = async (imageDataUrl: string, title: string) => {
     if (!token) return;
     if (isOffline) {
@@ -1209,10 +1244,12 @@ export default function App() {
         body: JSON.stringify({ imageDataUrl, title, providerMode: aiProviderMode }),
       });
       const data = await safeReadJson<{ aiStatus?: typeof aiStatus; reviewItem?: { id: string } }>(res, 'خطا در استخراج تصویر');
+      if (!stillHere()) return;
       if (data.aiStatus) {
         setAiStatus(data.aiStatus);
       }
       await fetchWorkspace(token);
+      if (!stillHere()) return;
       navigateTo('business', 'review');
       setCapsuleEvent({
         id: data.reviewItem ? `${SCANNED}${data.reviewItem.id}` : `scan_${Date.now()}`,
@@ -1232,6 +1269,7 @@ export default function App() {
         actions: [{ id: 'open_review', label: i18n.t('بازبینی و تأیید', 'Open review'), intent: 'primary' }],
       });
     } catch (err) {
+      if (!stillHere()) return;
       if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
         setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
       }
@@ -1263,6 +1301,7 @@ export default function App() {
         res,
         'خطا در خواندن تصویر چک'
       );
+      if (!stillHere()) return;
       if (data.aiStatus) {
         setAiStatus(data.aiStatus);
       }
@@ -1271,6 +1310,7 @@ export default function App() {
       setQuickModal('check');
       showToast(i18n.t('اطلاعات چک استخراج شد — لطفاً بررسی و تأیید کنید.', 'Check extracted — please verify.'));
     } catch (err) {
+      if (!stillHere()) return;
       if (err instanceof HttpJsonError && err.payload && typeof err.payload === 'object' && 'aiStatus' in err.payload) {
         setAiStatus((err.payload as { aiStatus: typeof aiStatus }).aiStatus);
       }
@@ -1314,6 +1354,8 @@ export default function App() {
   };
 
   const beginCommand = () => {
+    // Only the last question counts; an earlier one that is still out is not answered any more.
+    commandAbortRef.current?.abort();
     const asking = new AbortController();
     commandAbortRef.current = asking;
     setAssistantBusy(true);
@@ -1325,19 +1367,6 @@ export default function App() {
         setAssistantBusy(false);
       },
     };
-  };
-  /** Nothing more is expected from the server; whatever still arrives is thrown away. */
-  const cancelCommand = () => {
-    commandAbortRef.current?.abort();
-    commandAbortRef.current = null;
-    setAssistantBusy(false);
-    assistantPanelRef.current?.stop();
-  };
-
-  const endRecording = (send: boolean) => {
-    sendRecordingRef.current = send;
-    mediaRecorderRef.current?.stop();
-    setIsRecordingVoice(false);
   };
 
   const handleVoiceMic = async () => {
@@ -1354,8 +1383,14 @@ export default function App() {
       showRefusal(describeVoiceUnavailable(aiProviderMode === 'local', i18n.lang));
       return;
     }
+    const ask = {};
+    micAskRef.current = ask;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (micAskRef.current !== ask) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
       const mime = pickSupportedAudioMimeType();
       const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
@@ -1365,7 +1400,7 @@ export default function App() {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       recorder.onstop = async () => {
-        mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+        stream.getTracks().forEach((tr) => tr.stop());
         mediaStreamRef.current = null;
         mediaRecorderRef.current = null;
         meter?.close();
@@ -1430,6 +1465,7 @@ export default function App() {
       setVoiceMeter(meter);
       setIsRecordingVoice(true);
     } catch (err) {
+      if (micAskRef.current !== ask) return;
       mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       mediaStreamRef.current = null;
       showRefusal(describeVoiceError(err, i18n.lang));

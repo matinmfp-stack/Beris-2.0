@@ -188,11 +188,15 @@ function fresh(seconds: number): CapsuleTimerState {
 const MAX_PLANS = 60;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+/** A day that exists: anything else would break the calendar that has to write it out. */
+const isDateKey = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T12:00:00`));
+
 function parsePlans(stored: unknown): IslandPersonalEvent[] {
   if (!Array.isArray(stored)) return [];
   return stored
     .filter(isRecord)
-    .filter((item) => typeof item.id === 'string' && typeof item.title === 'string' && typeof item.dateKey === 'string')
+    .filter((item) => typeof item.id === 'string' && typeof item.title === 'string' && isDateKey(item.dateKey))
     .map((item) => ({
       id: item.id as string,
       title: item.title as string,
