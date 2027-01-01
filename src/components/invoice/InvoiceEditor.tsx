@@ -1,9 +1,9 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { AlertCircle, Eye, Minus, Plus, Search, ShoppingBasket, UserRound, X } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Minus, Plus, Search, ShoppingBasket, UserRound, X } from 'lucide-react';
 import { computeInvoiceTotals, validateSayadId } from '../../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../../engine/authorization.ts';
-import { defaultWarehouse, goodsIndex, priceFor, searchGoods, stockPlaces, usualBasket, type PriceSource, type StockPlaces } from '../../engine/invoiceDraft.ts';
+import { defaultWarehouse, goodsIndex, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, type PriceSource, type RowProfit, type StockPlaces } from '../../engine/invoiceDraft.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../../engine/money.ts';
 import { formatBpsFa, normalizePersianText, toPersianDigits } from '../../engine/persian.ts';
@@ -41,6 +41,11 @@ const LEVEL_COLOR: Record<StockPlaces['level'], string> = { ok: 'var(--status-su
 const num = (n: number) => toPersianDigits(n.toLocaleString('en-US'));
 const money = (rial: number) => formatToman(rial, { withUnit: false });
 const BARE = 'w-full bg-transparent border-0 outline-none text-[var(--text-primary)] tabular-nums placeholder:text-[var(--text-tertiary)]';
+
+const HIDE_COST_KEY = 'beris.invoice_hide_cost';
+/** «خرید ۷۰٬۰۰۰ · سود ۲۶٪», or the warning that replaces it on a row priced under its cost. */
+const costWords = (earned: RowProfit) =>
+  earned.belowCost ? `زیر قیمت خرید (${money(earned.costRial)})` : [`خرید ${money(earned.costRial)}`, earned.marginPct === null ? '' : `سود ${num(earned.marginPct)}٪`].filter(Boolean).join(' · ');
 
 let lineCount = 0;
 
@@ -112,6 +117,27 @@ export function InvoiceEditor({
   const fromWarehouseId = warehouses.length > 1 ? warehouseId || defaultWarehouse(warehouses)!.id : '';
   const placesOf = (product: Product) => stockPlaces(product, fromWarehouseId, warehouses, warehouseStock, stockClaims);
   const canPost = !authContext || invoiceConfirmPermissions(type).some((p) => authContext.permissions.includes(p));
+  // What the goods cost is shown only to somebody the business lets see it, and never when the app cannot tell.
+  const mayCost = authContext?.scopes.costPriceAllowed === true;
+  const [costHidden, setCostHidden] = useState(() => {
+    try {
+      return localStorage.getItem(HIDE_COST_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const showCost = mayCost && !costHidden;
+  const toggleCost = () => {
+    setCostHidden((was) => {
+      try {
+        if (was) localStorage.removeItem(HIDE_COST_KEY);
+        else localStorage.setItem(HIDE_COST_KEY, '1');
+      } catch {
+        // a browser that keeps nothing: the choice lasts for this form only
+      }
+      return !was;
+    });
+  };
 
   const dueDays = typedDueDays === undefined ? party?.paymentTermsDays ?? 30 : typedDueDays;
   const subtotalRial = lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPriceRial ?? 0), 0);
@@ -235,7 +261,7 @@ export function InvoiceEditor({
       inputRef={searchRef}
       products={products}
       big={design === 'desk'}
-      describe={(p) => ({ places: placesOf(p), price: priceFor(p, party, type).rial })}
+      describe={(p) => ({ places: placesOf(p), price: priceFor(p, party, type).rial, costRial: showCost ? rowProfit(p, null, null)?.costRial ?? null : null })}
       onPick={(product, scanned) => add(product, 1, !scanned)}
     />
   );
@@ -283,6 +309,7 @@ export function InvoiceEditor({
       index={i + 1}
       plain={design === 'paper'}
       places={placesOf(line.product)}
+      earned={showCost ? rowProfit(line.product, line.qty, line.unitPriceRial) : null}
       usualSource={usualSource}
       animate={!reducedMotion}
       onQty={(qty) => change(line.key, { qty })}
@@ -342,6 +369,7 @@ export function InvoiceEditor({
       )}
     </div>
   );
+  const earned = showCost ? invoiceProfit(lines, discountRial ?? 0) : null;
   const sums = (
     <dl className="space-y-1.5 text-[13px] tabular-nums">
       <div className="flex items-center justify-between">
@@ -354,6 +382,27 @@ export function InvoiceEditor({
           <MoneyInput ariaLabel="تخفیف کل فاکتور" valueRial={discountRial} onChange={setDiscountRial} placeholder="۰" className={`${BARE} text-end text-[13px]`} />
         </dd>
       </div>
+      {mayCost && lines.length > 0 && (
+        <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)]">
+          <dt className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleCost}
+              aria-label={costHidden ? 'نشان دادن قیمت خرید و سود' : 'پنهان کردن قیمت خرید و سود'}
+              className="grid place-items-center size-7 -ms-1.5 rounded-full hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+            >
+              {costHidden ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />}
+            </button>
+            <span>{costHidden ? 'قیمت خرید پنهان است' : 'سود این فاکتور'}</span>
+          </dt>
+          {!costHidden && (
+            <dd style={earned && earned.profitRial < 0 ? { color: LEVEL_COLOR.out } : undefined}>
+              {earned ? [money(earned.profitRial), earned.marginPct === null ? '' : `${num(earned.marginPct)}٪`].filter(Boolean).join(' · ') : 'نامشخص'}
+            </dd>
+          )}
+        </div>
+      )}
+      {earned && earned.belowCost > 0 && <div className="text-[12px]" style={{ color: LEVEL_COLOR.out }}>{`${num(earned.belowCost)} ردیف زیر قیمت خرید است`}</div>}
     </dl>
   );
   const errorBox = error && (
@@ -504,19 +553,21 @@ export function InvoiceEditor({
               )}
             </div>
             {wide && (
-            <aside className="flex w-[372px] shrink-0 flex-col gap-3 overflow-y-auto border-s border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
+            <aside className="flex w-[372px] shrink-0 flex-col gap-3 overflow-y-auto border-s border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 [&>*]:shrink-0">
               <div className="space-y-2.5">
                 {partyField}
                 {partyFacts}
                 {creditBar}
               </div>
-              <button type="button" onClick={() => setSheetOpen(true)} aria-label="بزرگ دیدن پیش‌نمایش برگه" className="block w-full text-start rounded-2xl bg-[var(--bg-canvas)] p-3 cursor-zoom-in">
-                <div className="mb-2 flex items-center justify-between text-[12px] text-[var(--text-tertiary)]">
+              {/* The preview gives way first: it takes what is left of the column and never pushes the sums out of sight. */}
+              <button type="button" onClick={() => setSheetOpen(true)} aria-label="بزرگ دیدن پیش‌نمایش برگه" className="flex min-h-[150px] max-h-[360px] w-full flex-1 !shrink flex-col text-start rounded-2xl bg-[var(--bg-canvas)] p-3 cursor-zoom-in">
+                <div className="mb-2 flex shrink-0 items-center justify-between text-[12px] text-[var(--text-tertiary)]">
                   <span>پیش‌نمایش برگه</span>
                   <Eye aria-hidden className="size-3.5" />
                 </div>
-                <div className="relative max-h-[300px] overflow-hidden rounded-xl">
+                <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl">
                   <div aria-hidden style={{ zoom: 0.6 }}>{sheet}</div>
+                  <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--bg-canvas)] to-transparent" />
                 </div>
               </button>
               {payment}
@@ -589,9 +640,11 @@ function stockWords(places: StockPlaces, unit: string, wanted = 0): string {
 }
 
 function LineRow({
-  line, index, places, usualSource, plain, animate, onQty, onPrice, onRemove, onDone,
+  line, index, places, earned, usualSource, plain, animate, onQty, onPrice, onRemove, onDone,
 }: {
   line: Line;
+  /** What the goods cost and what the row earns; `null` for somebody who is not shown it. */
+  earned: RowProfit | null;
   /** The price most rows carry for this customer; only a row that differs says where its price came from. */
   usualSource: Line['source'];
   index: number;
@@ -628,10 +681,20 @@ function LineRow({
       </span>
       <div className="min-w-0 flex-1 basis-[60%] sm:basis-0">
         <div className="truncate text-[14px] font-semibold leading-5">{product.name}</div>
-        {places && (
-          <div className="flex items-center gap-1.5 text-[12px] leading-4" style={{ color: short || places.level === 'out' ? LEVEL_COLOR.out : 'var(--text-secondary)' }}>
-            <span aria-hidden className="size-1.5 rounded-full shrink-0" style={{ backgroundColor: LEVEL_COLOR[short ? 'out' : places.level] }} />
-            <span className="truncate">{stockWords(places, product.unit, qty ?? 0)}</span>
+        {(places || earned) && (
+          <div className="flex items-center gap-1.5 text-[12px] leading-4 text-[var(--text-secondary)]">
+            {places && (
+              <span className="flex min-w-0 items-center gap-1.5" style={short || places.level === 'out' ? { color: LEVEL_COLOR.out } : undefined}>
+                <span aria-hidden className="size-1.5 rounded-full shrink-0" style={{ backgroundColor: LEVEL_COLOR[short ? 'out' : places.level] }} />
+                <span className="truncate">{stockWords(places, product.unit, qty ?? 0)}</span>
+              </span>
+            )}
+            {places && earned && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
+            {earned && (
+              <span className="shrink-0 tabular-nums" style={{ color: earned.belowCost ? LEVEL_COLOR.out : 'var(--text-tertiary)' }}>
+                {costWords(earned)}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -668,7 +731,7 @@ function GoodsSearch({
   products: Product[];
   big: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
-  describe: (product: Product) => { places: StockPlaces | null; price: number | null };
+  describe: (product: Product) => { places: StockPlaces | null; price: number | null; costRial: number | null };
   /** `scanned`: the whole code was typed, as a barcode reader does; the next one may follow at once. */
   onPick: (product: Product, scanned: boolean) => void;
 }) {
@@ -729,7 +792,7 @@ function GoodsSearch({
         <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-[min(440px,55vh)] overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] p-1.5" style={{ boxShadow: 'var(--shadow-floating)' }}>
           <div id={listId} role="listbox" aria-label="کالاهای پیداشده">
             {found.map((product, i) => {
-              const { places, price } = describe(product);
+              const { places, price, costRial } = describe(product);
               return (
                 <div
                   key={product.id}
@@ -753,7 +816,10 @@ function GoodsSearch({
                       {stockWords(places, product.unit)}
                     </span>
                   )}
-                  <span className="w-24 shrink-0 text-end text-[13px] font-bold tabular-nums">{price === null ? '—' : money(price)}</span>
+                  <span className="min-w-24 shrink-0 whitespace-nowrap text-end tabular-nums">
+                    <span className="block text-[13px] font-bold">{price === null ? '—' : money(price)}</span>
+                    {costRial !== null && <span className="block text-[12px] leading-4 text-[var(--text-tertiary)]">{`خرید ${money(costRial)}`}</span>}
+                  </span>
                 </div>
               );
             })}

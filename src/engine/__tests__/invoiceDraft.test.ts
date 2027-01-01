@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultWarehouse, priceFor, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
+import { defaultWarehouse, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
 import type { InvoiceRecord as Invoice, Party, Product } from '../types.ts';
 
 const product = (over: Partial<Product>): Product =>
@@ -99,5 +99,46 @@ describe('the warehouse a document takes from when nobody chose one', () => {
   });
   it('is nothing for a business without a warehouse', () => {
     expect(defaultWarehouse([])).toBeUndefined();
+  });
+});
+
+describe('what a row earns over what its goods cost', () => {
+  const rice = product({ costPriceRial: 700_000 });
+  it('is the price less the cost, for the whole row, and its share of the price', () => {
+    expect(rowProfit(rice, 3, 1_000_000)).toEqual({ costRial: 700_000, profitRial: 900_000, marginPct: 30, belowCost: false });
+  });
+  it('says so when the price is under the cost', () => {
+    expect(rowProfit(rice, 3, 600_000)).toEqual({ costRial: 700_000, profitRial: -300_000, marginPct: -17, belowCost: true });
+  });
+  it('still names the cost before a price or a quantity is typed', () => {
+    expect(rowProfit(rice, null, null)).toEqual({ costRial: 700_000, profitRial: null, marginPct: null, belowCost: false });
+    expect(rowProfit(rice, 2, 0)).toEqual({ costRial: 700_000, profitRial: -1_400_000, marginPct: null, belowCost: true });
+  });
+  it('is not known when nobody recorded a cost (or this person is not shown it), and a service has none', () => {
+    expect(rowProfit(product({ costPriceRial: 0 }), 3, 1_000_000)).toBeNull();
+    expect(rowProfit(product({ kind: 'service', costPriceRial: 0 }), 3, 1_000_000)).toBeNull();
+  });
+});
+
+describe('what the whole invoice earns', () => {
+  const rice = product({ id: 'a', costPriceRial: 700_000 });
+  const oil = product({ id: 'b', costPriceRial: 400_000 });
+  const delivery = product({ id: 's', kind: 'service', costPriceRial: 0 });
+  it('is the rows together less the discount on the invoice; a service is all earned', () => {
+    const rows = [
+      { product: rice, qty: 3, unitPriceRial: 1_000_000 },
+      { product: oil, qty: 2, unitPriceRial: 500_000 },
+      { product: delivery, qty: 1, unitPriceRial: 100_000 },
+    ];
+    expect(invoiceProfit(rows, 0)).toEqual({ profitRial: 1_200_000, marginPct: 29, belowCost: 0 });
+    expect(invoiceProfit(rows, 200_000)).toEqual({ profitRial: 1_000_000, marginPct: 26, belowCost: 0 });
+  });
+  it('counts the rows sold under their cost', () => {
+    expect(invoiceProfit([{ product: rice, qty: 1, unitPriceRial: 650_000 }, { product: oil, qty: 1, unitPriceRial: 500_000 }], 0)).toEqual({ profitRial: 50_000, marginPct: 4, belowCost: 1 });
+  });
+  it('is not known while one of the goods has no known cost, or a row is not finished', () => {
+    expect(invoiceProfit([{ product: rice, qty: 1, unitPriceRial: 900_000 }, { product: product({ costPriceRial: 0 }), qty: 1, unitPriceRial: 900_000 }], 0)).toBeNull();
+    expect(invoiceProfit([{ product: rice, qty: null, unitPriceRial: 900_000 }], 0)).toBeNull();
+    expect(invoiceProfit([], 0)).toBeNull();
   });
 });

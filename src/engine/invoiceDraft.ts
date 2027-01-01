@@ -124,3 +124,51 @@ export function usualBasket(invoices: readonly InvoiceRecord[], partyId: string,
 export function defaultWarehouse<T extends { isDefault: boolean; createdAt: string }>(warehouses: readonly T[]): T | undefined {
   return [...warehouses].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))[0];
 }
+
+export interface RowProfit {
+  /** What one of the goods cost: the average of what is in stock, as the books will charge it. */
+  costRial: number;
+  /** `null` until the row has both a quantity and a price. */
+  profitRial: number | null;
+  /** Share of the price that is earned, in whole percent. `null` when there is no price to take a share of. */
+  marginPct: number | null;
+  belowCost: boolean;
+}
+
+/**
+ * What a row earns over what its goods cost. `null` when the cost is not known: nobody recorded one, this person is
+ * not sent it (the server sends zero), or it is a service. The caller decides who is shown any of it.
+ */
+export function rowProfit(product: Pick<Product, 'kind' | 'costPriceRial'>, qty: number | null, unitPriceRial: number | null): RowProfit | null {
+  if (product.kind === 'service' || !(product.costPriceRial > 0)) return null;
+  const costRial = product.costPriceRial;
+  if (qty === null || unitPriceRial === null) return { costRial, profitRial: null, marginPct: null, belowCost: false };
+  const each = unitPriceRial - costRial;
+  return { costRial, profitRial: each * qty, marginPct: unitPriceRial > 0 ? Math.round((each * 100) / unitPriceRial) : null, belowCost: each < 0 };
+}
+
+/** What the whole invoice earns after its discount. `null` while a row is unfinished or the cost of one of the goods is not known. */
+export function invoiceProfit(
+  rows: Array<{ product: Pick<Product, 'kind' | 'costPriceRial'>; qty: number | null; unitPriceRial: number | null }>,
+  discountRial: number
+): { profitRial: number; marginPct: number | null; belowCost: number } | null {
+  if (rows.length === 0) return null;
+  let soldRial = 0;
+  let profitRial = 0;
+  let belowCost = 0;
+  for (const row of rows) {
+    if (row.qty === null || row.unitPriceRial === null) return null;
+    soldRial += row.qty * row.unitPriceRial;
+    if (row.product.kind === 'service') {
+      profitRial += row.qty * row.unitPriceRial;
+      continue;
+    }
+    const earned = rowProfit(row.product, row.qty, row.unitPriceRial);
+    if (!earned || earned.profitRial === null) return null;
+    profitRial += earned.profitRial;
+    if (earned.belowCost) belowCost += 1;
+  }
+  const discount = Math.min(soldRial, Math.max(0, discountRial));
+  const netRial = soldRial - discount;
+  return { profitRial: profitRial - discount, marginPct: netRial > 0 ? Math.round(((profitRial - discount) * 100) / netRial) : null, belowCost };
+}

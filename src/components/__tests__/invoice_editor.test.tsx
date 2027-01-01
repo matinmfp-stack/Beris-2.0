@@ -4,7 +4,17 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { Party, Product } from '../../engine/types.ts';
 import { InvoiceEditor, type InvoiceDesign } from '../invoice/InvoiceEditor.tsx';
 
-afterEach(cleanup);
+const context = vi.hoisted(() => ({ warehouses: [] as Array<{ id: string; name: string }>, authContext: undefined as unknown }));
+vi.mock('../../contexts/WorkspaceContext.tsx', () => ({ useWorkspaceContext: () => context }));
+/** Somebody who may see what the goods cost (the owner, the accountant), or may not (a seller). */
+const as = (costPriceAllowed: boolean) => {
+  context.authContext = { permissions: ['sales.invoice.confirm', 'invoices.confirm', 'sales.invoice.create'], scopes: { costPriceAllowed } };
+};
+afterEach(() => {
+  cleanup();
+  context.authContext = undefined;
+  localStorage.clear();
+});
 
 const party = (id: string, name: string, over: Partial<Party> = {}): Party =>
   ({ id, businessId: 'b', name, type: 'customer', phone: '', creditLimitRial: 0, createdAt: '2026-01-01', ...over }) as Party;
@@ -122,5 +132,61 @@ describe('prices, stock and refusals on the invoice screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'رایگان است؛ ثبت شود' }));
     await waitFor(() => expect(onSubmitInvoice).toHaveBeenCalled());
     expect(sent(onSubmitInvoice)).toMatchObject({ zeroPriceConfirmed: true });
+  });
+});
+
+describe('what the goods cost and what the sale earns', () => {
+  // rice: sold at 1,500,000 toman (1,400,000 wholesale), costs 700,000 rial = 70,000 toman on the card of the test product
+  const row = () => screen.getByRole('group', { name: 'ردیف ۱: روغن مایع' });
+  it('stands on each row and in the answers of the search, for somebody who may see the cost', () => {
+    as(true);
+    open();
+    fireEvent.change(find(), { target: { value: 'روغن' } });
+    expect(screen.getByRole('option', { name: /روغن مایع/ }).textContent).toContain('خرید ۷۰٬۰۰۰');
+    fireEvent.keyDown(find(), { key: 'Enter' });
+    expect(within(row()).getByText('خرید ۷۰٬۰۰۰ · سود ۲۶٪')).toBeTruthy();
+    expect(screen.getByText('سود این فاکتور').closest('dt')?.nextElementSibling?.textContent).toBe('۲۵٬۰۰۰ · ۲۶٪');
+  });
+
+  it('turns into a warning on a row priced under its cost', () => {
+    as(true);
+    open();
+    addByTyping('روغن');
+    fireEvent.change(screen.getByLabelText('فی روغن مایع (تومان)'), { target: { value: '60000' } });
+    expect(within(row()).getByText('زیر قیمت خرید (۷۰٬۰۰۰)')).toBeTruthy();
+    expect(screen.getByText('۱ ردیف زیر قیمت خرید است')).toBeTruthy();
+  });
+
+  it('is shown to nobody else: not to a seller, and not when the app does not know who is asking', () => {
+    for (const who of [() => as(false), () => void (context.authContext = undefined)]) {
+      who();
+      open();
+      fireEvent.change(find(), { target: { value: 'روغن' } });
+      fireEvent.keyDown(find(), { key: 'Enter' });
+      expect(document.body.textContent).not.toMatch(/خرید ۷۰|سود/);
+      cleanup();
+    }
+  });
+
+  it('never reaches the sheet the customer is shown', () => {
+    as(true);
+    open();
+    addByTyping('روغن');
+    fireEvent.click(screen.getByRole('button', { name: 'بزرگ دیدن پیش‌نمایش برگه' }));
+    expect(screen.getByRole('region', { name: 'پیش‌نمایش برگه' }).textContent).not.toMatch(/خرید ۷۰|سود/);
+  });
+
+  it('can be put out of sight with one press, and stays so the next time', () => {
+    as(true);
+    open();
+    addByTyping('روغن');
+    fireEvent.click(screen.getByRole('button', { name: 'پنهان کردن قیمت خرید و سود' }));
+    expect(document.body.textContent).not.toMatch(/خرید ۷۰/);
+    cleanup();
+    open();
+    addByTyping('روغن');
+    expect(document.body.textContent).not.toMatch(/خرید ۷۰/);
+    fireEvent.click(screen.getByRole('button', { name: 'نشان دادن قیمت خرید و سود' }));
+    expect(within(row()).getByText('خرید ۷۰٬۰۰۰ · سود ۲۶٪')).toBeTruthy();
   });
 });
