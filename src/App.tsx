@@ -99,6 +99,7 @@ import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
 import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
 import { InvoiceEditor } from './components/invoice/InvoiceEditor.tsx';
+import { keyOfRequest } from './lib/invoiceCopies.ts';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
@@ -2104,14 +2105,18 @@ export default function App() {
   );
 
 
-  const submitQuickInvoice = (payload: Record<string, unknown>, info?: { grandTotalRial: number }) =>
+  const submitQuickInvoice = (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) =>
   // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
   // answer: `false` means the person went back to look again and nothing was saved.
   new Promise<void | false>((resolve, reject) => {
     const save = async () => {
       try {
         const res = await postWithCreditQuestion(
-          (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
+          (extra) => {
+            const body = { ...payload, ...extra };
+            // An invoice kept on this device is the same request whenever it is sent again with the same contents.
+            return apiMutate('/api/invoices', 'POST', body, 'ثبت فاکتور', undefined, info?.requestSeed ? keyOfRequest(info.requestSeed, body) : undefined);
+          },
           askOverCredit
         );
         if (res === false) {
@@ -3407,9 +3412,11 @@ export default function App() {
               partyBalances={workspace.partyBalances}
               businessName={workspace.business.name}
               initialPartyId={initialModalPartyId}
-              onClose={() => {
+              onClose={(kept) => {
                 setQuickModal(null);
                 setInitialModalPartyId(undefined);
+                // Short enough for the bar of the island: it is said and goes, and asks for no answer.
+                if (kept) showToast(i18n.t('فاکتور نیمه‌کاره نگه داشته شد ✓', 'Unfinished invoice kept ✓'));
               }}
               onSubmitInvoice={submitQuickInvoice}
             />

@@ -26,6 +26,7 @@ export function useFormDialog({
   onClose,
   busy = false,
   reading = false,
+  kept = false,
 }: {
   open: boolean;
   panelRef: RefObject<HTMLElement | null>;
@@ -33,6 +34,8 @@ export function useFormDialog({
   busy?: boolean;
   /** For reading, not for writing: it closes without a question and no field is entered at once. */
   reading?: boolean;
+  /** What was written is kept somewhere it can be taken up again, so closing loses nothing and asks nothing. */
+  kept?: boolean;
 }): FormDialog {
   const [asking, setAsking] = useState(false);
   const written = useRef(false);
@@ -62,9 +65,9 @@ export function useFormDialog({
 
   const requestClose = useCallback(() => {
     if (busy) return;
-    if (written.current && !reading) setAsking(true);
+    if (written.current && !reading && !kept) setAsking(true);
     else onClose();
-  }, [busy, reading, onClose]);
+  }, [busy, reading, kept, onClose]);
 
   useEffect(() => {
     if (!open) return;

@@ -7,11 +7,12 @@ import { InvoiceEditor } from '../invoice/InvoiceEditor.tsx';
 const context = vi.hoisted(() => ({ warehouses: [] as Array<{ id: string; name: string }>, authContext: undefined as unknown }));
 vi.mock('../../contexts/WorkspaceContext.tsx', () => ({ useWorkspaceContext: () => context }));
 /** Somebody who may see what the goods cost (the owner, the accountant), or may not (a seller). */
-const as = (costPriceAllowed: boolean) => {
-  context.authContext = { permissions: ['sales.invoice.confirm', 'invoices.confirm', 'sales.invoice.create'], scopes: { costPriceAllowed } };
+const as = (costPriceAllowed: boolean, userId = 'usr_1') => {
+  context.authContext = { userId, businessId: 'b', permissions: ['sales.invoice.confirm', 'invoices.confirm', 'sales.invoice.create'], scopes: { costPriceAllowed } };
 };
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   context.authContext = undefined;
   localStorage.clear();
 });
@@ -70,7 +71,7 @@ describe('the invoice screen', () => {
     const payload = sent(onSubmitInvoice);
     expect(payload).toMatchObject({ type: 'sale', partyId: 'c2', confirmNow: true, paidCashRial: 0 });
     expect(payload.lines).toEqual([{ productId: 'rice', description: 'برنج طارم', qty: 4, unit: 'عدد', unitPriceRial: 14_000_000 }]);
-    expect(onSubmitInvoice.mock.calls[0][1]).toEqual({ grandTotalRial: 56_000_000 });
+    expect(onSubmitInvoice.mock.calls[0][1]).toMatchObject({ grandTotalRial: 56_000_000 });
   });
 });
 
@@ -188,5 +189,190 @@ describe('what the goods cost and what the sale earns', () => {
     expect(document.body.textContent).not.toMatch(/خرید ۷۰/);
     fireEvent.click(screen.getByRole('button', { name: 'نشان دادن قیمت خرید و سود' }));
     expect(within(row()).getByText('خرید ۷۰٬۰۰۰ · سود ۲۶٪')).toBeTruthy();
+  });
+});
+
+describe('a half-written invoice', () => {
+  const list = () => screen.queryByRole('region', { name: 'فاکتورهای نیمه‌کارهٔ من' });
+  const keptOnes = () => within(list()!).getAllByRole('button', { name: /^ادامهٔ فاکتور نیمه‌کارهٔ/ });
+  const rowsNow = () => screen.queryAllByRole('group', { name: /^ردیف/ });
+  const close = () => fireEvent.click(screen.getByRole('button', { name: 'بستن' }));
+  /** A wholesale customer, four of one thing, and one of another at a price typed by hand. */
+  const writeOne = () => {
+    choose('پخش عمده');
+    addByTyping('برنج');
+    fireEvent.change(screen.getByLabelText('تعداد برنج طارم (عدد)'), { target: { value: '4' } });
+    addByTyping('روغن');
+    fireEvent.change(screen.getByLabelText('فی روغن مایع (تومان)'), { target: { value: '90000' } });
+  };
+
+  it('is kept when the screen is closed, without a question, and comes back whole the next time', async () => {
+    as(false);
+    const first = open();
+    expect(list()).toBeNull();
+    writeOne();
+    close();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(first.onClose).toHaveBeenCalledWith(true);
+    cleanup();
+
+    // as after a closed browser: nothing but what this device kept
+    const again = open();
+    const kept = within(list()!).getByRole('button', { name: /^ادامهٔ فاکتور نیمه‌کارهٔ پخش عمده/ });
+    expect(kept.textContent).toContain('۲ قلم');
+    fireEvent.click(kept);
+    expect(rowsNow()).toHaveLength(2);
+    expect(within(screen.getByRole('group', { name: 'ردیف ۲: روغن مایع' })).getByText('دستی')).toBeTruthy();
+    post();
+    await waitFor(() => expect(again.onClose).toHaveBeenCalledWith(false));
+    expect(sent(again.onSubmitInvoice)).toMatchObject({ partyId: 'c2' });
+    expect(sent(again.onSubmitInvoice).lines.map((l) => [l.productId, l.qty, l.unitPriceRial])).toEqual([
+      ['rice', 4, 14_000_000],
+      ['oil', 1, 900_000],
+    ]);
+    cleanup();
+
+    // once posted it is an invoice, no longer something half-written
+    open();
+    expect(list()).toBeNull();
+  });
+
+  it('belongs to the person who wrote it', () => {
+    as(false);
+    open();
+    writeOne();
+    cleanup();
+    as(false, 'usr_2');
+    open();
+    expect(list()).toBeNull();
+  });
+
+  it('leaves nothing behind when no row was written, and closes without a question', () => {
+    as(false);
+    const { onClose } = open();
+    choose('پخش عمده');
+    close();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onClose).toHaveBeenCalledWith(false);
+    cleanup();
+    open();
+    expect(list()).toBeNull();
+  });
+
+  it('asks before closing when this browser kept nothing, or the app does not know who is writing', () => {
+    as(false);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const full = open();
+    writeOne();
+    close();
+    expect(screen.getByRole('alertdialog').textContent).toContain('پاک می‌شود');
+    expect(full.onClose).not.toHaveBeenCalled();
+    cleanup();
+    vi.restoreAllMocks();
+
+    context.authContext = undefined;
+    const nobody = open();
+    writeOne();
+    close();
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    expect(nobody.onClose).not.toHaveBeenCalled();
+  });
+
+  it('is thrown away only after a yes', () => {
+    as(false);
+    open();
+    writeOne();
+    fireEvent.click(screen.getByRole('button', { name: 'دور ریختن این فاکتور' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'ادامهٔ نوشتن' }));
+    expect(rowsNow()).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'دور ریختن این فاکتور' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'دور ریختن' }));
+    expect(rowsNow()).toHaveLength(0);
+    cleanup();
+    open();
+    expect(list()).toBeNull();
+  });
+
+  it('stays while another one is written, and can be thrown away from the list', () => {
+    as(false);
+    open();
+    writeOne();
+    cleanup();
+
+    open();
+    choose('فروشگاه خرده');
+    addByTyping('روغن');
+    // while rows are on the screen the kept ones are behind a button
+    expect(list()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^نیمه‌کاره‌ها/ }));
+    expect(keptOnes()).toHaveLength(1);
+    cleanup();
+
+    open();
+    expect(keptOnes()).toHaveLength(2);
+    fireEvent.click(within(list()!).getByRole('button', { name: 'دور ریختن فاکتور نیمه‌کارهٔ فروشگاه خرده' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'دور ریختن' }));
+    expect(keptOnes()).toHaveLength(1);
+    expect(keptOnes()[0].textContent).toContain('پخش عمده');
+  });
+
+  it('moves to a kept one without losing the one on the screen', () => {
+    as(false);
+    open();
+    writeOne();
+    cleanup();
+
+    open();
+    choose('فروشگاه خرده');
+    addByTyping('روغن');
+    fireEvent.click(screen.getByRole('button', { name: /^نیمه‌کاره‌ها/ }));
+    fireEvent.click(keptOnes()[0]);
+    expect(rowsNow()).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: /^نیمه‌کاره‌ها/ }));
+    expect(keptOnes().map((b) => b.getAttribute('aria-label'))).toEqual(['ادامهٔ فاکتور نیمه‌کارهٔ فروشگاه خرده']);
+  });
+
+  it('says so when an earlier posting got no answer, and sends the same invoice under the same name again', async () => {
+    as(false);
+    const first = open();
+    first.onSubmitInvoice.mockRejectedValueOnce(new Error('پاسخی از سرور نرسید'));
+    writeOne();
+    post();
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('پاسخی از سرور نرسید'));
+    close();
+    cleanup();
+
+    const again = open();
+    fireEvent.click(keptOnes()[0]);
+    expect(screen.getByRole('note', { name: 'ثبت بی‌پاسخ' }).textContent).toContain('شاید ثبت شده باشد');
+    post();
+    await waitFor(() => expect(again.onSubmitInvoice).toHaveBeenCalled());
+    const seed = (mock: ReturnType<typeof vi.fn>) => (mock.mock.calls[0][1] as { requestSeed: string }).requestSeed;
+    expect(seed(again.onSubmitInvoice)).toMatch(/^wc_/);
+    expect(seed(again.onSubmitInvoice)).toBe(seed(first.onSubmitInvoice));
+  });
+
+  it('does not call a refusal an unanswered posting', async () => {
+    as(false);
+    const { onSubmitInvoice } = open();
+    onSubmitInvoice.mockRejectedValueOnce(Object.assign(new Error('موجودی کافی نیست'), { status: 400 }));
+    writeOne();
+    post();
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('موجودی کافی نیست'));
+    expect(screen.queryByRole('note', { name: 'ثبت بی‌پاسخ' })).toBeNull();
+  });
+
+  it('says which goods are no longer there when it is opened again', () => {
+    as(false);
+    open();
+    writeOne();
+    cleanup();
+    const onSubmitInvoice = vi.fn();
+    render(<InvoiceEditor parties={[retail, wholesale]} products={[rice]} invoices={[]} businessName="پخش نمونه" onClose={vi.fn()} onSubmitInvoice={onSubmitInvoice} />);
+    fireEvent.click(keptOnes()[0]);
+    expect(rowsNow()).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('۱ کالا');
   });
 });

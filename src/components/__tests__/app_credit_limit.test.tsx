@@ -55,7 +55,7 @@ const MESSAGE = 'با این فاکتور بدهی «امید» از سقف نس
 
 /** A customer who owes 4 million with a limit of 5 million. The server asks exactly as the real one does. */
 function start(owedRial = 4_000_000, limitRial = 5_000_000) {
-  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const posts: Array<{ url: string; body: Record<string, unknown>; key?: string }> = [];
   const workspace = appSnapshot({
     parties: [{ id: 'p_1', businessId: 'biz_1', name: 'امید', type: 'customer', creditLimitRial: limitRial }],
     products: [{ id: 'prd_1', businessId: 'biz_1', sku: 'S1', name: 'چای', unit: 'بسته', unitPriceRial: 9_000_000, costPriceRial: 1000, stockQty: 100, minStockThreshold: 0 }],
@@ -73,7 +73,7 @@ function start(owedRial = 4_000_000, limitRial = 5_000_000) {
   stubAppServer(workspace, (url, init) => {
     if (init?.method === 'POST' && (url === '/api/invoices' || url.endsWith('/confirm') || url.endsWith('/approvals/decision'))) {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      posts.push({ url, body });
+      posts.push({ url, body, key: (init.headers as Record<string, string>)['Idempotency-Key'] });
       if (body.acceptOverCredit !== true) return jsonResponse({ error: MESSAGE, overCredit: { overByRial: 8_000_000 } }, 409);
       return { ok: true, statusMessage: 'ثبت شد', invoice: { id: 'inv_9', number: 'F-1', status: 'confirmed', type: 'sale', grandTotalRial: 9_000_000 } };
     }
@@ -116,6 +116,10 @@ describe('WRK-06: the person who posts a sale on credit sees what the customer o
     await answer(YES);
     await waitFor(() => expect(posts).toHaveLength(3));
     expect(posts.map((p) => p.body.acceptOverCredit)).toEqual([undefined, undefined, true]);
+    // the same invoice sent again is the same request to the server; the one with the yes is another
+    expect(posts[0].key).toMatch(/^idem_wc_/);
+    expect(posts[1].key).toBe(posts[0].key);
+    expect(posts[2].key).not.toBe(posts[0].key);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'ثبت فاکتور' })).toBeNull());
   }, 30000);
 

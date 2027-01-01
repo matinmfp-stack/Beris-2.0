@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { AlertCircle, Eye, EyeOff, Minus, Plus, Search, ShoppingBasket, UserRound, X } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, History, Minus, Plus, Search, ShoppingBasket, Trash2, UserRound, X } from 'lucide-react';
 import { computeInvoiceTotals, validateSayadId } from '../../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../../engine/authorization.ts';
 import { defaultWarehouse, goodsIndex, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, type PriceSource, type RowProfit, type StockPlaces } from '../../engine/invoiceDraft.ts';
@@ -10,8 +10,11 @@ import { formatBpsFa, normalizePersianText, toPersianDigits } from '../../engine
 import { creditStanding } from '../../engine/saleCredit.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary, Product, StockClaimRow, WarehouseStockRow } from '../../engine/types.ts';
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
+import { ageWords, copyStore, reviveCopy, type WorkingCopy } from '../../lib/invoiceCopies.ts';
+import { isAnswerLost } from '../../lib/retryKeys.ts';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
+import { QuestionDialog } from '../os/QuestionDialog.tsx';
 import { SaleCreditContext } from '../os/SaleCreditLine.tsx';
 import { useFormDialog } from '../os/useFormDialog.tsx';
 
@@ -47,6 +50,9 @@ const costWords = (earned: RowProfit) =>
   earned.belowCost ? `زیر قیمت خرید (${money(earned.costRial)})` : [`خرید ${money(earned.costRial)}`, earned.marginPct === null ? '' : `سود ${num(earned.marginPct)}٪`].filter(Boolean).join(' · ');
 
 let lineCount = 0;
+const NO_CHEQUE = { sayadId: '', serialNumber: '', bankName: '' };
+/** The name a half-written invoice is kept under on this device, and the name its posting carries to the server. */
+const newCopy = () => ({ id: `wc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, createdAt: new Date().toISOString() });
 
 /** True on a screen wide enough for the sheet to stand beside the rows. Each part of the form is on the page once. */
 function useWide(): boolean {
@@ -86,9 +92,10 @@ export function InvoiceEditor({
   partyBalances?: PartyBalanceSummary[];
   businessName: string;
   initialPartyId?: string;
-  onClose: () => void;
-  /** Answers `false` when nothing was saved and the form should stay open. */
-  onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number }) => Promise<void | false>;
+  /** `kept`: rows were left unposted and are kept on this device, so the person can be told where to find them. */
+  onClose: (kept?: boolean) => void;
+  /** Answers `false` when nothing was saved and the form should stay open. `requestSeed` names this invoice to the server. */
+  onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) => Promise<void | false>;
 }) {
   const type = 'sale' as const;
   const today = todayIsoDate();
@@ -106,13 +113,53 @@ export function InvoiceEditor({
   const [typedDueDays, setDueDays] = useState<number | null>();
   const [typedDiscountRial, setDiscountRial] = useState<number | null>();
   const [warehouseId, setWarehouseId] = useState('');
-  const [cheque, setCheque] = useState({ sayadId: '', serialNumber: '', bankName: '' });
+  const [cheque, setCheque] = useState(NO_CHEQUE);
   const [error, setError] = useState<string | null>(null);
   const [freeAsked, setFreeAsked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open: true, panelRef, onClose, busy });
+
+  // ── what is written is kept on this device from its first row until it is posted or thrown away ──
+  const businessId = authContext?.businessId;
+  const userId = authContext?.userId;
+  const store = useMemo(() => copyStore({ businessId, userId }), [businessId, userId]);
+  const [copy, setCopy] = useState(newCopy);
+  const [copies, setCopies] = useState<WorkingCopy[]>(() => store?.list() ?? []);
+  const [stored, setStored] = useState(true);
+  const [unansweredAt, setUnansweredAt] = useState<string>();
+  const [copiesOpen, setCopiesOpen] = useState(false);
+  const [discarding, setDiscarding] = useState<'this' | WorkingCopy | null>(null);
+  const postedRef = useRef(false);
+  useEffect(() => {
+    if (!store || postedRef.current) return;
+    if (!lines.length) {
+      store.drop(copy.id);
+      setStored(true);
+      return;
+    }
+    setStored(
+      store.put({
+        ...copy,
+        type,
+        partyId,
+        warehouseId,
+        lines: lines.map((l) => ({ productId: l.product.id, qty: l.qty, unitPriceRial: l.unitPriceRial, typed: l.source === 'typed' })),
+        paymentMode,
+        ...(typedDueDays !== undefined ? { dueDays: typedDueDays } : {}),
+        ...(typedDiscountRial !== undefined ? { discountRial: typedDiscountRial } : {}),
+        ...(cheque.sayadId || cheque.serialNumber || cheque.bankName ? { cheque } : {}),
+        updatedAt: new Date().toISOString(),
+        ...(unansweredAt ? { unansweredAt } : {}),
+      })
+    );
+  }, [store, copy, type, partyId, warehouseId, lines, paymentMode, typedDueDays, typedDiscountRial, cheque, unansweredAt]);
+  /** Nothing would be lost by closing: there are no rows, or this device holds them. */
+  const safe = lines.length === 0 || (store !== null && stored);
+  const others = copies.filter((c) => c.id !== copy.id);
+  const nameOf = (c: WorkingCopy) => parties.find((p) => p.id === c.partyId)?.name ?? 'بدون مشتری';
+
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open: true, panelRef, onClose: () => onClose(lines.length > 0 && safe), busy, kept: safe });
 
   const party = parties.find((p) => p.id === partyId);
   const fromWarehouseId = warehouses.length > 1 ? warehouseId || defaultWarehouse(warehouses)!.id : '';
@@ -208,6 +255,41 @@ export function InvoiceEditor({
     setLines((was) => was.map((l) => (l.source === 'typed' ? l : { ...l, ...(({ rial, source }) => ({ unitPriceRial: rial, source }))(priceFor(l.product, next, type)) })));
   };
 
+  /** Puts a kept invoice on the screen. The one that was there stays kept under its own name. */
+  const resume = (kept: WorkingCopy) => {
+    const revived = reviveCopy(kept, products, parties);
+    setCopy({ id: kept.id, createdAt: kept.createdAt });
+    setPartyId(revived.party?.id ?? '');
+    setLines(revived.lines.map((l) => ({ key: `l${++lineCount}`, ...l })));
+    setPaymentMode(kept.paymentMode);
+    setDueDays(kept.dueDays);
+    setDiscountRial(kept.discountRial);
+    setWarehouseId(warehouses.some((w) => w.id === kept.warehouseId) ? kept.warehouseId : '');
+    setCheque(kept.cheque ?? NO_CHEQUE);
+    setUnansweredAt(kept.unansweredAt);
+    setFreeAsked(false);
+    setError(revived.goneGoods > 0 ? `${num(revived.goneGoods)} کالای این فاکتور دیگر در فهرست کالاها نیست و برداشته شد.` : null);
+    setCopiesOpen(false);
+    setCopies(store?.list() ?? []);
+  };
+  const discard = (what: 'this' | WorkingCopy) => {
+    store?.drop(what === 'this' ? copy.id : what.id);
+    if (what === 'this') {
+      setCopy(newCopy());
+      setPartyId('');
+      setLines([]);
+      setPaymentMode('credit');
+      setDueDays(undefined);
+      setDiscountRial(undefined);
+      setCheque(NO_CHEQUE);
+      setUnansweredAt(undefined);
+      setFreeAsked(false);
+      setError(null);
+    }
+    setDiscarding(null);
+    setCopies(store?.list() ?? []);
+  };
+
   const submit = async (answer: { zeroPriceConfirmed?: true } = {}) => {
     setError(null);
     setFreeAsked(false);
@@ -247,10 +329,17 @@ export function InvoiceEditor({
           confirmNow: canPost,
           ...(free ? { zeroPriceConfirmed: true } : {}),
         },
-        { grandTotalRial: total }
+        { grandTotalRial: total, requestSeed: copy.id }
       );
-      if (saved !== false) onClose();
+      if (saved !== false) {
+        // It is an invoice now (or waits in the offline queue): nothing half-written is left behind.
+        postedRef.current = true;
+        store?.drop(copy.id);
+        onClose(false);
+      }
     } catch (err) {
+      // No answer is not a no: the server may hold this invoice, and the person is told so until it is settled.
+      if (isAnswerLost(err)) setUnansweredAt(new Date().toISOString());
       setError(err instanceof Error ? err.message : 'ثبت نشد؛ دوباره تلاش کنید.');
     } finally {
       setBusy(false);
@@ -439,6 +528,7 @@ export function InvoiceEditor({
       با Enter به فاکتور می‌آید و تعدادش را می‌نویسید.
     </p>
   );
+  const keptList = others.length > 0 && <KeptCopies copies={others} nameOf={nameOf} onResume={resume} onDiscard={setDiscarding} />;
   const captions = (
     <div aria-hidden className="hidden sm:flex items-center gap-3 px-3 pb-1 text-[12px] text-[var(--text-tertiary)]">
       <span className="w-6" />
@@ -462,23 +552,36 @@ export function InvoiceEditor({
         style={{ boxShadow: 'var(--shadow-floating)' }}
         className="relative z-10 flex flex-col w-full h-dvh sm:h-[min(92vh,940px)] sm:max-w-[1180px] sm:rounded-[28px] overflow-hidden bg-[var(--bg-canvas)] sm:border border-[var(--border-hairline)] text-[var(--text-primary)]"
       >
-        <header className="flex items-center gap-3 px-4 sm:px-5 h-14 shrink-0 frosted-surface border-b border-[var(--border-hairline)]">
+        <header className="flex items-center gap-2 sm:gap-3 px-3 sm:px-5 h-14 shrink-0 frosted-surface border-b border-[var(--border-hairline)]">
           <button type="button" onClick={requestClose} aria-label="بستن" className="grid place-items-center size-9 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] cursor-pointer">
             <X aria-hidden className="size-4" />
           </button>
-          <h2 id={titleId} className="text-[17px] font-bold">
+          <h2 id={titleId} className="text-[17px] font-bold whitespace-nowrap">
             فاکتور فروش
           </h2>
           <span className="text-[12px] text-[var(--text-secondary)] hidden sm:inline">{jalaliDateLabel(today)}</span>
           <span className="flex-1" />
+          {lines.length > 0 && others.length > 0 && (
+            <button type="button" onClick={() => setCopiesOpen(true)} className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-full bg-[var(--bg-surface-muted)] text-[13px] tabular-nums cursor-pointer">
+              <History aria-hidden className="size-4 text-[var(--text-secondary)]" />
+              <span className="hidden sm:inline">نیمه‌کاره‌ها</span>
+              <span className="sm:hidden sr-only">نیمه‌کاره‌ها</span>
+              {num(others.length)}
+            </button>
+          )}
+          {lines.length > 0 && (
+            <button type="button" onClick={() => setDiscarding('this')} aria-label="دور ریختن این فاکتور" title="دور ریختن این فاکتور" className="grid place-items-center size-9 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:text-[var(--status-danger)] cursor-pointer">
+              <Trash2 aria-hidden className="size-4" />
+            </button>
+          )}
           {warehouses.length > 1 && (
-            <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-              از انبار
+            <label className="flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+              <span className="hidden sm:inline whitespace-nowrap">از انبار</span>
               <select
                 aria-label="انبار"
                 value={fromWarehouseId}
                 onChange={(e) => setWarehouseId(e.target.value)}
-                className="min-h-9 rounded-full bg-[var(--bg-surface-muted)] px-3 text-[13px] text-[var(--text-primary)] outline-none cursor-pointer"
+                className="min-h-9 min-w-0 max-w-[9.5rem] sm:max-w-none truncate rounded-full bg-[var(--bg-surface-muted)] px-3 text-[13px] text-[var(--text-primary)] outline-none cursor-pointer"
               >
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -505,7 +608,10 @@ export function InvoiceEditor({
                 {rows}
               </div>
             ) : (
-              empty
+              <>
+                {keptList}
+                {empty}
+              </>
             )}
             {!wide && (
               <div className="rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-3">
@@ -539,6 +645,12 @@ export function InvoiceEditor({
 
         <footer className="shrink-0 frosted-surface border-t border-[var(--border-hairline)] px-4 sm:px-5 py-3 space-y-2.5">
           {errorBox}
+          {unansweredAt && (
+            <div role="note" aria-label="ثبت بی‌پاسخ" className="flex items-start gap-2 p-3 rounded-xl text-[13px] leading-relaxed" style={{ backgroundColor: 'color-mix(in srgb, var(--status-warning) 14%, transparent)' }}>
+              <AlertCircle aria-hidden className="size-4 mt-0.5 shrink-0 text-[var(--status-warning)]" />
+              <span>پاسخ ثبت قبلی این فاکتور نرسید؛ شاید ثبت شده باشد. پیش از ثبت دوباره، فهرست فاکتورهای فروش را نگاه کنید.</span>
+            </div>
+          )}
           <div className="flex items-center gap-3">
             <div className="min-w-0">
               <div className="text-[12px] text-[var(--text-secondary)]">{lines.length ? `قابل پرداخت · ${num(lines.length)} قلم` : 'قابل پرداخت'}</div>
@@ -573,9 +685,82 @@ export function InvoiceEditor({
             </div>
           </div>
         )}
+        {copiesOpen && others.length > 0 && (
+          <div className="absolute inset-0 z-30 flex flex-col justify-end sm:justify-center sm:items-center bg-black/40" onClick={() => setCopiesOpen(false)}>
+            <div onClick={(e) => e.stopPropagation()} className="max-h-[82%] sm:w-[520px] overflow-y-auto rounded-t-[28px] sm:rounded-[24px] bg-[var(--bg-canvas)] p-4 pb-6 sm:pb-4">
+              <div aria-hidden className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-control)] sm:hidden" />
+              {keptList}
+              <p className="mt-3 px-1 text-[12px] leading-6 text-[var(--text-secondary)]">فاکتوری که الان روی صفحه است هم نگه داشته می‌شود.</p>
+            </div>
+          </div>
+        )}
+        {discarding && (
+          <QuestionDialog
+            title={discarding === 'this' ? 'این فاکتور دور ریخته شود؟' : 'این فاکتور نیمه‌کاره دور ریخته شود؟'}
+            backLabel={discarding === 'this' ? 'ادامهٔ نوشتن' : 'نگه دار'}
+            proceedLabel="دور ریختن"
+            onBack={() => setDiscarding(null)}
+            onProceed={() => discard(discarding)}
+          >
+            {discarding === 'this'
+              ? `${num(lines.length)} ردیفی که نوشته‌اید پاک می‌شود و برنمی‌گردد.`
+              : `فاکتور نیمه‌کارهٔ «${nameOf(discarding)}» با ${num(discarding.lines.length)} قلم پاک می‌شود و برنمی‌گردد.`}
+          </QuestionDialog>
+        )}
         {leaveQuestion}
       </motion.div>
     </div>
+  );
+}
+
+/** The invoices this person left half-written on this device: one tap takes any of them up again. */
+function KeptCopies({
+  copies, nameOf, onResume, onDiscard,
+}: {
+  copies: WorkingCopy[];
+  nameOf: (copy: WorkingCopy) => string;
+  onResume: (copy: WorkingCopy) => void;
+  onDiscard: (copy: WorkingCopy) => void;
+}) {
+  return (
+    <section aria-label="فاکتورهای نیمه‌کارهٔ من" className="space-y-1.5">
+      <h3 className="px-1 text-[12px] font-semibold text-[var(--text-secondary)]">نیمه‌کاره‌های شما</h3>
+      <ul className="rounded-2xl bg-[var(--bg-surface-solid)] py-1">
+        {copies.map((copy) => {
+          const name = nameOf(copy);
+          const sumRial = copy.lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPriceRial ?? 0), 0);
+          return (
+            <li key={copy.id} className="flex items-center gap-1 pe-2">
+              <button
+                type="button"
+                aria-label={`ادامهٔ فاکتور نیمه‌کارهٔ ${name}`}
+                onClick={() => onResume(copy)}
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-2.5 text-start cursor-pointer hover:bg-[var(--bg-surface-muted)]"
+              >
+                <span aria-hidden className="grid place-items-center size-9 shrink-0 rounded-full bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] font-bold">
+                  {copy.partyId ? name.trim().slice(0, 1) : <UserRound className="size-4" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold">{name}</span>
+                  <span className="block truncate text-[12px] text-[var(--text-secondary)] tabular-nums">
+                    {`${num(copy.lines.length)} قلم · ${Number.isSafeInteger(sumRial) ? money(sumRial) : '—'} تومان · ${ageWords(copy.updatedAt)}`}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[13px] font-semibold text-[var(--brand-primary)]">ادامه</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`دور ریختن فاکتور نیمه‌کارهٔ ${name}`}
+                onClick={() => onDiscard(copy)}
+                className="grid place-items-center size-11 sm:size-9 shrink-0 rounded-full text-[var(--text-tertiary)] hover:text-[var(--status-danger)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+              >
+                <Trash2 aria-hidden className="size-4" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
