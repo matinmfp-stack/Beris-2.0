@@ -98,6 +98,7 @@ import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
 import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
 import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
+import { InvoiceEditor, type InvoiceDesign } from './components/invoice/InvoiceEditor.tsx';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
@@ -2093,6 +2094,39 @@ export default function App() {
     />
   );
 
+
+  // The new invoice screen is being chosen between two designs; until then it opens only where somebody asked for it.
+  const newInvoiceDesign = ((): InvoiceDesign | null => {
+    const asked = typeof localStorage === 'undefined' ? null : localStorage.getItem('beris.invoice_design');
+    return asked === 'paper' || asked === 'desk' ? asked : null;
+  })();
+  const submitQuickInvoice = (payload: Record<string, unknown>, info?: { grandTotalRial: number }) =>
+  // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
+  // answer: `false` means the person went back to look again and nothing was saved.
+  new Promise<void | false>((resolve, reject) => {
+    const save = async () => {
+      try {
+        const res = await postWithCreditQuestion(
+          (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
+          askOverCredit
+        );
+        if (res === false) {
+          resolve(false);
+          return;
+        }
+        // Queued offline: the queue has already said so. Otherwise say what really happened.
+        if (res) {
+          showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    };
+    const posts = payload.confirmNow === true && isHighValueDocument(info?.grandTotalRial ?? 0);
+    void runWithFatigueGuard(posts, save, () => resolve(false));
+  });
+
   return (
     <I18nContext.Provider value={i18n}>
       <SaleCreditContext.Provider value={saleCreditSource}>
@@ -3358,8 +3392,26 @@ export default function App() {
           </Suspense>
 
           {/* Quick Action Modals */}
+          {newInvoiceDesign && quickModal === 'sale' && (
+            <InvoiceEditor
+              design={newInvoiceDesign}
+              parties={workspace.parties}
+              products={workspace.products}
+              warehouseStock={workspace.warehouseStock}
+              stockClaims={workspace.stockClaims}
+              invoices={workspace.invoices}
+              partyBalances={workspace.partyBalances}
+              businessName={workspace.business.name}
+              initialPartyId={initialModalPartyId}
+              onClose={() => {
+                setQuickModal(null);
+                setInitialModalPartyId(undefined);
+              }}
+              onSubmitInvoice={submitQuickInvoice}
+            />
+          )}
           <QuickActionModal
-            modalType={quickModal}
+            modalType={newInvoiceDesign && quickModal === 'sale' ? null : quickModal}
             parties={workspace.parties}
             products={workspace.products}
             warehouseStock={workspace.warehouseStock}
@@ -3377,33 +3429,7 @@ export default function App() {
               navigateTo('home');
               setImportWizardOpen(true);
             }}
-            onSubmitInvoice={(payload, info) =>
-              // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
-              // answer: `false` means the person went back to look again and nothing was saved.
-              new Promise<void | false>((resolve, reject) => {
-                const save = async () => {
-                  try {
-                    const res = await postWithCreditQuestion(
-                      (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
-                      askOverCredit
-                    );
-                    if (res === false) {
-                      resolve(false);
-                      return;
-                    }
-                    // Queued offline: the queue has already said so. Otherwise say what really happened.
-                    if (res) {
-                      showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
-                    }
-                    resolve();
-                  } catch (err) {
-                    reject(err);
-                  }
-                };
-                const posts = payload.confirmNow === true && isHighValueDocument(info?.grandTotalRial ?? 0);
-                void runWithFatigueGuard(posts, save, () => resolve(false));
-              })
-            }
+            onSubmitInvoice={submitQuickInvoice}
             onSubmitCheck={async (payload) => {
               await apiMutate('/api/checks', 'POST', payload, 'ثبت چک');
               showToast('چک صیادی ثبت شد ✓');
