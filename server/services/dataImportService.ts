@@ -617,10 +617,26 @@ export function getOnboardingImportBatchTx(
     updated_at_iso: string;
   }>;
 
+  // What saving this list would post, from what was staged: a list opened again from the history says it as the first time.
+  const openingStock = { rows: 0, valueRial: 0, withoutCost: 0 };
+  if (batch.entity_kind === 'products') {
+    for (const row of rows) {
+      if (row.status !== 'ready' || !row.normalized_json) continue;
+      const product = JSON.parse(row.normalized_json) as Partial<NormalizedProductRow>;
+      if (product.postOpeningStock) {
+        openingStock.rows += 1;
+        openingStock.valueRial += (product.openingStockQty ?? 0) * (product.costPriceRial ?? 0);
+      } else if (product.openingStockHeld === 'no_cost') {
+        openingStock.withoutCost += 1;
+      }
+    }
+  }
+
   return {
     batchId: batch.id,
     kind: batch.entity_kind,
     status: batch.status,
+    ...(batch.entity_kind === 'products' ? { openingStock } : {}),
     sourceName: batch.source_name,
     sourceFormat: batch.source_format,
     sourceHash: batch.source_hash,

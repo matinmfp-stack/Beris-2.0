@@ -48,6 +48,8 @@ interface ProductCatalogViewProps {
   onClearInitialProduct?: () => void;
   onOrderRestock: () => void;
   onAddProduct: () => void;
+  /** Given to those who may bring in a whole list of goods at once. */
+  onImportProducts?: () => void;
   onEditProduct: (product: Product) => void;
   onAdjustStock: (productId: string, mode: 'in' | 'out', qty: number, reason: string) => Promise<void>;
   onGenerateLowStockDraft: () => Promise<void>;
@@ -63,6 +65,7 @@ export function ProductCatalogView({
   onClearInitialProduct,
   onOrderRestock,
   onAddProduct,
+  onImportProducts,
   onEditProduct,
   onAdjustStock,
   onGenerateLowStockDraft,
@@ -853,6 +856,15 @@ export function ProductCatalogView({
             <Plus className="w-4 h-4" />
             <span>تعریف کالای جدید</span>
           </button>
+          {onImportProducts && (
+            <button
+              type="button"
+              onClick={onImportProducts}
+              className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+            >
+              ورود گروهی از فهرست
+            </button>
+          )}
 
           <button
             type="button"

@@ -60,6 +60,7 @@ interface WarehouseAndMedicalViewProps {
   onOrderRestock: () => void;
   onAdjustStock: (productId: string, direction: 'in' | 'out', qty: number, reason: string) => Promise<void>;
   onAddProduct: () => void;
+  onImportProducts?: () => void;
   onEditProduct: (product: Product) => void;
   onGenerateLowStockDraft: () => Promise<void>;
   onSaveSupplierLink: (productId: string, payload: Record<string, unknown>) => Promise<void>;
@@ -80,6 +81,7 @@ export function WarehouseAndMedicalView({
   onOrderRestock,
   onAdjustStock,
   onAddProduct,
+  onImportProducts,
   onEditProduct,
   onGenerateLowStockDraft,
   onSaveSupplierLink,
@@ -435,6 +437,7 @@ export function WarehouseAndMedicalView({
           onOrderRestock={onOrderRestock}
           onAdjustStock={onAdjustStock}
           onAddProduct={onAddProduct}
+          onImportProducts={onImportProducts}
           onEditProduct={onEditProduct}
           onGenerateLowStockDraft={onGenerateLowStockDraft}
           onSaveSupplierLink={onSaveSupplierLink}

@@ -440,6 +440,7 @@ export default function App() {
   const [checkPrefill, setCheckPrefill] = useState<CheckPrefill | null>(null);
   const [expensePrefill, setExpensePrefill] = useState<ExpensePrefill | null>(null);
   const [importWizardOpen, setImportWizardOpen] = useState(false);
+  const [importWizardKind, setImportWizardKind] = useState<'parties' | 'products'>('parties');
   const [historicalDocumentOpen, setHistoricalDocumentOpen] = useState(false);
   const [workbookIntelligenceOpen, setWorkbookIntelligenceOpen] = useState(false);
   const [productModalState, setProductModalState] = useState<{ open: boolean; product: Product | null }>({
@@ -1675,6 +1676,13 @@ export default function App() {
   // GlassSheet exit animation, so they stay mounted once opened.
   const inlineAiMounted = useMountAfterFirstOpen(inlineAiOpen);
   const importWizardMounted = useMountAfterFirstOpen(importWizardOpen);
+  // The server takes a list only from the owner, the system manager and the accountant; nobody else is shown the way in.
+  const canImportLists = currentUser?.role === 'owner' || currentUser?.role === 'accountant';
+  const openGoodsImport = () => {
+    setProductModalState({ open: false, product: null });
+    setImportWizardKind('products');
+    setImportWizardOpen(true);
+  };
   const historicalDocumentMounted = useMountAfterFirstOpen(historicalDocumentOpen);
   const workbookIntelligenceMounted = useMountAfterFirstOpen(workbookIntelligenceOpen);
   const dailyClosingMounted = useMountAfterFirstOpen(dailyClosingOpen);
@@ -2411,7 +2419,7 @@ export default function App() {
                     }}
                     onOpenOnboardingImport={(mode) => {
                       if (mode === 'photos') fileInputRef.current?.click();
-                      else if (mode === 'excel') setImportWizardOpen(true);
+                      else if (mode === 'excel') openGoodsImport();
                       else setQuickModal('sale');
                     }}
                     onQuickAction={(kind) => {
@@ -2789,6 +2797,7 @@ export default function App() {
                         onClearInitialProduct={() => setSelectedProductIdForCatalog(null)}
                         onOrderRestock={() => setQuickModal('purchase')}
                         onAddProduct={() => setProductModalState({ open: true, product: null })}
+                        onImportProducts={canImportLists ? openGoodsImport : undefined}
                         onEditProduct={(product) => setProductModalState({ open: true, product })}
                         onSaveSupplierLink={async (productId, payload) => {
                           await apiMutate(`/api/products/${productId}/suppliers`, 'POST', payload, 'ثبت تأمین‌کننده کالا');
@@ -3180,7 +3189,7 @@ export default function App() {
                             `${count.toLocaleString('fa-IR')} ردیف ثبت شد؛ ${Number(committed.duplicatesSkipped ?? 0).toLocaleString('fa-IR')} تکراری رد شد${review > 0 ? `؛ ${review.toLocaleString('fa-IR')} کالا نیازمند بررسی موجودی/بهای اولیه است` : ''} ✓`
                           );
                         }}
-                        onOpenImportWizard={() => setImportWizardOpen(true)}
+                        onOpenImportWizard={openGoodsImport}
                         onSaveUserPolicy={async (userId, patch) => {
                           await apiMutate(`/api/os/policies/${userId}`, 'PUT', patch, 'ذخیره سیاست دسترسی');
                           showToast(i18n.t('سیاست دسترسی و شیفت کاربر ذخیره شد ✓', 'User policy saved ✓'));
@@ -3438,7 +3447,7 @@ export default function App() {
             }}
             onRestartOnboarding={() => {
               navigateTo('home');
-              setImportWizardOpen(true);
+              openGoodsImport();
             }}
             onSubmitCheck={async (payload) => {
               await apiMutate('/api/checks', 'POST', payload, 'ثبت چک');
@@ -3503,6 +3512,7 @@ export default function App() {
               product={productModalState.product}
               allProducts={workspace.products}
               settings={workspace.business.settings}
+              onOpenBulkImport={canImportLists ? openGoodsImport : undefined}
               onClose={() => setProductModalState({ open: false, product: null })}
               onSave={async (payload, existing) => {
                 if (existing) {
@@ -3555,6 +3565,7 @@ export default function App() {
             {importWizardMounted && (
             <ImportWizardModal
               open={importWizardOpen}
+              defaultKind={importWizardKind}
               existingParties={workspace.parties}
               existingProducts={workspace.products}
               onClose={() => setImportWizardOpen(false)}
@@ -3574,9 +3585,9 @@ export default function App() {
                     }
                   : undefined
               }
-              onImportRows={async (kind, rows, sourceName) => {
+              onImportRows={async (kind, rows, sourceName, options) => {
                 if (isOffline) {
-                  throw new Error('برای اعتبارسنجی نهایی و ثبت قطعی ورود فایل باید آنلاین باشید.');
+                  throw new Error('برای بررسی و ثبت فهرست باید آنلاین باشید.');
                 }
                 const staged = await apiMutate(
                   '/api/onboarding/import/prepare',
@@ -3586,6 +3597,8 @@ export default function App() {
                     rows,
                     sourceName,
                     sourceFormat: sourceName.split('.').pop()?.toLowerCase() || 'csv',
+                    // Said by the person on the list itself; the stock is posted only then, and only after they confirm its total.
+                    ...(options?.postOpeningStock ? { openingStock: 'post' } : {}),
                   },
                   'آماده‌سازی بسته ورود فایل'
                 ) as ImportStageResult | null;
@@ -3606,9 +3619,14 @@ export default function App() {
                 ) as ImportCommitResult | null;
                 if (!committed) throw new Error('پاسخی برای ثبت قطعی بسته دریافت نشد.');
                 const review = committed.reviewRequiredCount ?? 0;
-                showToast(
-                  `${i18n.formatNum(committed.importedCount)} ردیف ثبت شد؛ ${i18n.formatNum(committed.duplicatesSkipped)} تکراری و ${i18n.formatNum(committed.invalidSkipped)} نامعتبر رد شد${review ? `؛ ${i18n.formatNum(review)} کالا نیازمند بررسی موجودی/بهای اولیه است` : ''} ✓`
-                );
+                const left = committed.duplicatesSkipped + committed.invalidSkipped;
+                const stocked = committed.openingStock?.products ?? 0;
+                showToast([
+                  `${i18n.formatNum(committed.importedCount)} ردیف ثبت شد`,
+                  stocked ? `موجودی اولیهٔ ${i18n.formatNum(stocked)} کالا وارد انبار شد` : '',
+                  left ? `${i18n.formatNum(left)} ردیف تکراری یا نامعتبر کنار ماند` : '',
+                  review ? `${i18n.formatNum(review)} کالا را بعداً کامل کنید` : '',
+                ].filter(Boolean).join('؛ ') + ' ✓');
                 return committed;
               }}
               onListBatches={async () => {

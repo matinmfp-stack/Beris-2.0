@@ -22,6 +22,8 @@ interface ProductFormModalProps {
   settings?: TradeSettingsSlice;
   onClose: () => void;
   onSave: (payload: Record<string, unknown>, existingProduct?: Product | null) => Promise<void>;
+  /** Given to those who may bring in a whole list of goods at once. */
+  onOpenBulkImport?: () => void;
 }
 
 const MEDICAL_CATEGORIES = [
@@ -114,6 +116,7 @@ export function ProductFormModal({
   settings = {},
   onClose,
   onSave,
+  onOpenBulkImport,
 }: ProductFormModalProps) {
   const isEdit = Boolean(product);
   const trade = tradeById(settings.trade?.id);
@@ -404,6 +407,12 @@ export function ProductFormModal({
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               {isEdit ? 'هر چه عوض کنید ذخیره می‌شود.' : 'نام کافی است؛ بقیه را هر وقت خواستید کامل کنید.'}
             </p>
+            {/* Offered before anything is typed, so going there loses nothing. */}
+            {!isEdit && onOpenBulkImport && savedName === null && name.trim() === '' && (
+              <button type="button" onClick={onOpenBulkImport} className="mt-1 min-h-[32px] text-xs font-medium text-[var(--brand-primary)] cursor-pointer">
+                فهرست قیمت دارید؟ همه را یک‌جا از فهرست وارد کنید
+              </button>
+            )}
           </div>
           <button
             type="button"
