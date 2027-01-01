@@ -348,6 +348,14 @@ export interface AuthenticatedRequest extends Request {
   session?: SessionPayload;
 }
 
+/** The live session a request carries, for the few routes that also answer people who have not signed in. */
+export function readSession(req: Request): SessionPayload | null {
+  const authHeader = req.headers.authorization;
+  if (!sessionDb || !authHeader?.startsWith('Bearer ')) return null;
+  const payload = verifySessionToken(authHeader.slice('Bearer '.length).trim());
+  return payload && validateSessionIdentityInDb(sessionDb, payload).ok ? payload : null;
+}
+
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {

@@ -68,7 +68,7 @@ import type {
   UserRole,
 } from './engine/types.ts';
 import { shellFeaturesFor } from './engine/trades.ts';
-import { AuthGate, type GateBusiness } from './components/AuthGate.tsx';
+import { AuthGate, type GateState } from './components/AuthGate.tsx';
 import { ServicesView } from './components/catalogue/ServicesView.tsx';
 import type { WorkNotification } from './types/workCenter.ts';
 import { buildI18nValue, I18nContext } from './i18n/index.tsx';
@@ -289,7 +289,7 @@ export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   // The sign-in or registration screen: before the first session, and when switching to another business.
-  const [authGate, setAuthGate] = useState<{ businesses: GateBusiness[]; selectedId?: string } | null>(null);
+  const [authGate, setAuthGate] = useState<(GateState & { selectedId?: string }) | null>(null);
   // Set right after a business is registered: its first-run setup shows before the app does.
   const [setupBusinessId, setSetupBusinessId] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -681,8 +681,8 @@ export default function App() {
       setLoginError(null);
       try {
         const res = await fetch('/api/auth/businesses');
-        const data = await safeReadJson<{ businesses: GateBusiness[] }>(res, 'خطا در اتصال به سرور');
-        setAuthGate({ businesses: data.businesses, selectedId });
+        const data = await safeReadJson<GateState>(res, 'خطا در اتصال به سرور');
+        setAuthGate({ ...data, selectedId });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'خطا در اتصال';
         // With a business already open, a failed switch leaves it as it is.
@@ -1491,6 +1491,8 @@ export default function App() {
         <AuthGate
           key={authGate.selectedId ?? ''}
           businesses={authGate.businesses}
+          hasBusinesses={authGate.hasBusinesses}
+          registrationOpen={authGate.registrationOpen}
           selectedId={authGate.selectedId}
           onBack={
             workspace && token
@@ -2829,7 +2831,7 @@ export default function App() {
                           try {
                             const res = await fetch('/api/auth/register-business', {
                               method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
+                              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                               body: JSON.stringify(payload),
                             });
                             const d = await safeReadJson<{ token: string; user: UserAccount }>(res, 'خطا در ایجاد کسب‌وکار');

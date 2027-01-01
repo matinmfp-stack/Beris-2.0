@@ -902,7 +902,7 @@ export function registerExtensionRoutes(app: Express): void {
       }
 
       const rule: AutomationRule = {
-        id: `auto_${Date.now()}`,
+        id: `auto_${crypto.randomUUID()}`,
         businessId: s.businessId,
         title: String(title || txt.slice(0, 46)).trim(),
         promptText: txt,
@@ -1029,7 +1029,7 @@ export function registerExtensionRoutes(app: Express): void {
         return;
       }
       const wh: Warehouse = {
-        id: `wh_${Date.now()}`,
+        id: `wh_${crypto.randomUUID()}`,
         businessId: s.businessId,
         name: String(name).trim(),
         code: String(code || `WH-${Math.floor(10 + Math.random() * 89)}`).trim(),
@@ -1283,7 +1283,7 @@ export function registerExtensionRoutes(app: Express): void {
       }
 
       const contract: InstitutionalContract = {
-        id: `ctr_${Date.now()}`,
+        id: `ctr_${crypto.randomUUID()}`,
         businessId: s.businessId,
         partyId: party.id,
         partyName: party.name,

@@ -41,6 +41,7 @@ import {
   createPersistedSessionToken,
   hashPassword,
   listActiveUserSessions,
+  readSession,
   requireAuth,
   revokeAllUserSessions,
   revokeSessionByJti,
@@ -57,7 +58,7 @@ import {
 import { assertActorAmountLimit, assertActorHolds, resolveActorAuth } from './server/services/actorAuthorization.ts';
 import { requirePermission, requireRole } from './server/services/authorizationService.ts';
 import { sodAudit } from './server/services/actorAuthorization.ts';
-import { registerBusinessTx } from './server/services/businessRegistrationService.ts';
+import { isRegistrationOpen, registerBusinessTx } from './server/services/businessRegistrationService.ts';
 import { changeCheckStatusTx, createCheckTx } from './server/services/checkService.ts';
 import { createExpenseTx } from './server/services/expenseService.ts';
 import { assertCanEditParty } from './server/services/partyAccess.ts';
@@ -70,6 +71,7 @@ import {
   dispatchBusinessMessage,
   isSupportedMessagingChannel,
 } from './server/messaging/providers.ts';
+import { forwardAsyncErrors } from './server/middleware/asyncRoutes.ts';
 import { apiErrorHandler, apiNotFoundHandler } from './server/middleware/errorHandler.ts';
 import {
   createRateLimiter,
@@ -149,6 +151,7 @@ const aiRateLimiter = createRateLimiter({
 });
 
 const app = express();
+forwardAsyncErrors(app);
 app.use(compression());
 // Most JSON bodies are small. Only routes that accept base64 files/images/audio or bulk rows
 // (XLSX base64 needs the original file plus base64 expansion) get the 16 MB limit.
@@ -187,7 +190,8 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, unit: 'RIAL' });
 });
 
-// Public list of businesses for the sign-in screen (no sensitive data)
+// What the sign-in screen needs before anyone has signed in. The only business of an installation is
+// named; when there are several, their names are not for strangers and sign-in finds the right one.
 app.get('/api/auth/businesses', (_req, res) => {
   const list = listAllBusinesses().map((b) => ({
     id: b.id,
@@ -195,7 +199,11 @@ app.get('/api/auth/businesses', (_req, res) => {
     tradeSegment: b.tradeSegment,
     demoUnlocked: b.demoUnlocked,
   }));
-  res.json({ businesses: list });
+  res.json({
+    businesses: list.length === 1 ? list : [],
+    hasBusinesses: list.length > 0,
+    registrationOpen: isRegistrationOpen(db),
+  });
 });
 
 // Demo-mode instant entry for the test fixtures (blocked in production and only works if business.demo_unlocked === 1)
@@ -265,48 +273,62 @@ app.post('/api/auth/demo-enter', authLimiter, (req, res) => {
 // Real password sign-in
 app.post('/api/auth/login', authLimiter, (req, res) => {
   const { businessId, phoneOrEmail, password, newPassword } = req.body ?? {};
-  if (!businessId || !phoneOrEmail || !password) {
+  if (!phoneOrEmail || !password) {
     res.status(400).json({ error: 'شماره تماس/ایمیل و رمز عبور الزامی است.' });
     return;
   }
-  const user = db
+  const typedName = String(phoneOrEmail).trim();
+  const accounts = db
     .prepare(
       `SELECT u.id, u.business_id, u.name, u.phone_or_email, u.password_hash, u.role,
-              u.must_change_password, COALESCE(p.active, 1) AS active, b.demo_unlocked
+              u.must_change_password, COALESCE(p.active, 1) AS active, b.demo_unlocked, b.name AS business_name
        FROM users AS u
        INNER JOIN businesses AS b ON b.id = u.business_id
        LEFT JOIN user_policies AS p ON p.user_id = u.id AND p.business_id = u.business_id
-       WHERE u.business_id = ? AND u.phone_or_email IN (?, ?)
-       ORDER BY u.phone_or_email = ? DESC`
+       WHERE (? IS NULL OR u.business_id = ?) AND u.phone_or_email IN (?, ?)
+       ORDER BY b.created_at, u.phone_or_email = ? DESC`
     )
-    .get(
-      String(businessId),
-      String(phoneOrEmail).trim(),
+    .all(
+      businessId ? String(businessId) : null,
+      businessId ? String(businessId) : null,
+      typedName,
       normalizeLoginName(phoneOrEmail),
-      String(phoneOrEmail).trim()
-    ) as
-    | {
-        id: string;
-        business_id: string;
-        name: string;
-        phone_or_email: string;
-        password_hash: string;
-        role: UserRole;
-        must_change_password: number;
-        active: number;
-        demo_unlocked: number;
-      }
-    | undefined;
+      typedName
+    ) as Array<{
+    id: string;
+    business_id: string;
+    name: string;
+    phone_or_email: string;
+    password_hash: string;
+    role: UserRole;
+    must_change_password: number;
+    active: number;
+    demo_unlocked: number;
+    business_name: string;
+  }>;
+  // One account per business: the name as typed wins over its normalised form.
+  const matching = accounts
+    .filter((account, index) => accounts.findIndex((other) => other.business_id === account.business_id) === index)
+    .filter(
+      (account) =>
+        isPasswordLoginAllowedForBusiness({
+          isProduction: isProductionRuntime(),
+          demoUnlocked: account.demo_unlocked,
+        }) && verifyPassword(String(password), account.password_hash)
+    );
 
-  if (
-    !user ||
-    !isPasswordLoginAllowedForBusiness({
-      isProduction: isProductionRuntime(),
-      demoUnlocked: user.demo_unlocked,
-    }) ||
-    !verifyPassword(String(password), user.password_hash)
-  ) {
+  const user = matching[0];
+  if (!user) {
     res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
+    return;
+  }
+  if (matching.length > 1) {
+    // The password is right in several businesses, so their names are no secret to this person.
+    res.status(409).json({
+      code: 'choose_business',
+      error: 'با این شماره و رمز در چند کسب‌وکار حساب دارید. یکی را انتخاب کنید.',
+      businesses: matching.map((account) => ({ id: account.business_id, name: account.business_name })),
+    });
     return;
   }
   if (user.active === 0) {
@@ -366,6 +388,10 @@ app.post('/api/auth/register-business', authLimiter, (req, res) => {
   const { businessName, tradeSegment, ownerName, phoneOrEmail, password } = req.body ?? {};
   if (!businessName || !ownerName || !phoneOrEmail || !password || String(password).length < 6) {
     res.status(400).json({ error: 'نام کسب‌وکار، نام مالک، موبایل/ایمیل و رمز حداقل ۶ کاراکتری لازم است.' });
+    return;
+  }
+  if (!isRegistrationOpen(db) && readSession(req)?.role !== 'owner') {
+    res.status(403).json({ error: 'کسب‌وکار تازه را فقط مالکی که وارد برنامه شده است می‌تواند بسازد.' });
     return;
   }
 
@@ -956,7 +982,7 @@ app.post(
       body: String(body).trim(),
     });
 
-    const id = `msg_${Date.now()}`;
+    const id = `msg_${randomUUID()}`;
     const createdAt = todayIsoDate();
     db.prepare(
       `INSERT INTO messages (id, business_id, party_id, channel, tone, body, created_at)
@@ -1701,7 +1727,7 @@ app.post('/api/ai/ocr-invoice', requireAuth, aiRateLimiter, async (req: Authenti
         : undefined;
 
     const reviewItem: OcrReviewItem = {
-      id: `rev_${Date.now()}`,
+      id: `rev_${randomUUID()}`,
       businessId: s.businessId,
       kind: 'invoice_photo',
       title: String(title),

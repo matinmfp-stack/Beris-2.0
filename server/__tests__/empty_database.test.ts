@@ -21,7 +21,7 @@ describe('a fresh database', () => {
     for (const table of ['businesses', 'users', 'parties', 'products', 'invoices', 'work_pods', 'pod_handoff_items']) {
       expect({ table, rows: count(server, table) }).toEqual({ table, rows: 0 });
     }
-    expect((await server.call(null, 'GET', '/api/auth/businesses')).body).toEqual({ businesses: [] });
+    expect((await server.call(null, 'GET', '/api/auth/businesses')).body).toEqual({ businesses: [], hasBusinesses: false, registrationOpen: true });
   });
 
   it('gives a registered business its owner and policy, and no invented pods or handoffs', async () => {

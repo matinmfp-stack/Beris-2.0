@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { InventoryValuationMethod } from '../../src/engine/types.ts';
 import { hashPassword } from '../auth.ts';
@@ -21,13 +22,22 @@ export interface RegisteredOwner {
   role: 'owner';
 }
 
+/**
+ * Whether someone who has not signed in may register a business: only the first one of an installation.
+ * A hosted service that takes sign-ups from the public sets BERIS_OPEN_REGISTRATION=1.
+ */
+export function isRegistrationOpen(db: DatabaseSync): boolean {
+  if (process.env.BERIS_OPEN_REGISTRATION === '1') return true;
+  return db.prepare('SELECT 1 FROM businesses LIMIT 1').get() === undefined;
+}
+
 /** A new empty business with its owner account and the owner's default policy. The caller validates the input. */
 export function registerBusinessTx(db: DatabaseSync, input: RegisterBusinessInput): RegisteredOwner {
   const nowIso = new Date().toISOString();
   const name = String(input.businessName).trim();
   const owner: RegisteredOwner = {
-    userId: `usr_${Date.now()}`,
-    businessId: `biz_${Date.now()}`,
+    userId: `usr_${randomUUID()}`,
+    businessId: `biz_${randomUUID()}`,
     name: String(input.ownerName).trim(),
     phoneOrEmail: normalizeLoginName(input.phoneOrEmail),
     role: 'owner',

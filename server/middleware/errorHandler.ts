@@ -21,8 +21,12 @@ export function apiErrorHandler(
   err: unknown,
   _req: Request,
   res: Response,
-  _next: NextFunction
+  next: NextFunction
 ): void {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
   const requestId = getRequestContext()?.requestId;
   const errObj = (err && typeof err === 'object' ? err : {}) as {
     type?: string;

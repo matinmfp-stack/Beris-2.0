@@ -8,8 +8,20 @@ export interface GateBusiness {
   name: string;
 }
 
-interface AuthGateProps {
+/** The answer of /api/auth/businesses. */
+export interface GateState {
   businesses: GateBusiness[];
+  hasBusinesses?: boolean;
+  registrationOpen?: boolean;
+}
+
+interface AuthGateProps {
+  /** The businesses the server names before sign-in: the only one there is, or none. */
+  businesses: GateBusiness[];
+  /** False while the installation is empty, when the gate opens at registration. */
+  hasBusinesses?: boolean;
+  /** Whether someone who has not signed in may register a business. */
+  registrationOpen?: boolean;
   /** The business to open first; the person can pick another when there are several. */
   selectedId?: string;
   /** Set when a business is already open behind the gate, so switching can be called off. */
@@ -26,11 +38,21 @@ const QUIET =
   'min-h-[44px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer';
 
 /** Sign-in to an existing business, or registration of a new one when there is none yet. */
-export function AuthGate({ businesses, selectedId, onBack, onSignedIn }: AuthGateProps) {
+export function AuthGate({
+  businesses: listed,
+  hasBusinesses = listed.length > 0,
+  registrationOpen = true,
+  selectedId,
+  onBack,
+  onSignedIn,
+}: AuthGateProps) {
   const { t } = useI18n();
-  const [registering, setRegistering] = useState(businesses.length === 0);
+  const [registering, setRegistering] = useState(!hasBusinesses);
+  // Set once the server says this phone and password open several businesses (409).
+  const [choices, setChoices] = useState<GateBusiness[] | null>(null);
+  const businesses = choices ?? listed;
   const [businessId, setBusinessId] = useState(
-    businesses.find((b) => b.id === selectedId)?.id ?? businesses[0]?.id ?? ''
+    listed.find((b) => b.id === selectedId)?.id ?? listed[0]?.id ?? selectedId ?? ''
   );
   const [businessName, setBusinessName] = useState('');
   const [tradeSegment, setTradeSegment] = useState('');
@@ -44,6 +66,15 @@ export function AuthGate({ businesses, selectedId, onBack, onSignedIn }: AuthGat
 
   const businessLabel = businesses.find((b) => b.id === businessId)?.name ?? '';
 
+  // The offered businesses belong to one person; another phone starts over.
+  const changePhone = (value: string) => {
+    setPhone(value);
+    if (choices) {
+      setChoices(null);
+      setBusinessId('');
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -56,9 +87,15 @@ export function AuthGate({ businesses, selectedId, onBack, onSignedIn }: AuthGat
         body: JSON.stringify(
           registering
             ? { businessName, tradeSegment, ownerName, phoneOrEmail: phone, password }
-            : { businessId, phoneOrEmail: phone, password, newPassword: newPassword || undefined }
+            : { businessId: businessId || undefined, phoneOrEmail: phone, password, newPassword: newPassword || undefined }
         ),
       });
+      if (res.status === 409 && !registering) {
+        const answer = (await res.json()) as { error: string; businesses: GateBusiness[] };
+        setChoices(answer.businesses);
+        setBusinessId(answer.businesses[0].id);
+        throw new Error(answer.error);
+      }
       if (res.status === 428) setNewPassword((v) => v ?? '');
       const data = await safeReadJson<{ token: string; user: UserAccount }>(res, 'ورود ناموفق');
       await onSignedIn(data.token, data.user, { registered: registering });
@@ -114,7 +151,7 @@ export function AuthGate({ businesses, selectedId, onBack, onSignedIn }: AuthGat
           )
         )}
 
-        {field(t('شماره موبایل یا ایمیل', 'Phone or email'), phone, setPhone, { autoComplete: 'username' })}
+        {field(t('شماره موبایل یا ایمیل', 'Phone or email'), phone, changePhone, { autoComplete: 'username' })}
         {field(t('رمز عبور', 'Password'), password, setPassword, {
           type: 'password',
           autoComplete: registering ? 'new-password' : 'current-password',
@@ -138,7 +175,7 @@ export function AuthGate({ businesses, selectedId, onBack, onSignedIn }: AuthGat
           )}
         </div>
 
-        {businesses.length > 0 && (
+        {hasBusinesses && registrationOpen && (
           <button
             type="button"
             onClick={() => {
