@@ -95,13 +95,18 @@ describe('WRK-06: the person who posts a sale on credit sees what the customer o
   it('shows it in the sale form while it is written, and asks before it is posted above the limit', async () => {
     const posts = start();
     fireEvent.click(await screen.findByRole('button', { name: 'new sale' }));
-    fireEvent.change((await screen.findByRole('option', { name: 'چای' })).closest('select')!, { target: { value: 'prd_1' } });
-    fireEvent.change(screen.getByLabelText('طرف‌حساب'), { target: { value: 'p_1' } });
+    fireEvent.change(await screen.findByRole('combobox', { name: 'مشتری' }), { target: { value: 'امید' } });
+    fireEvent.mouseDown(screen.getByRole('option', { name: /امید/ }));
+    // what they owe is said before a single row is written
+    expect((await screen.findByRole('note', { name: 'اعتبار مشتری' })).textContent).toContain('بدهی ۴۰۰٬۰۰۰ تومان');
+    const find = screen.getByRole('combobox', { name: 'جست‌وجوی کالا' });
+    fireEvent.change(find, { target: { value: 'چای' } });
+    fireEvent.keyDown(find, { key: 'Enter' });
     const line = await screen.findByRole('note', { name: 'اعتبار مشتری' });
     expect(line.textContent).toContain('۴۰۰٬۰۰۰');
     expect(line.textContent).toContain('۵۰۰٬۰۰۰');
     expect(line.textContent).toContain('۸۰۰٬۰۰۰ تومان بالاتر از سقف');
-    const post = () => screen.getByRole('button', { name: 'تأیید و ثبت قطعی' }) as HTMLButtonElement;
+    const post = () => screen.getByRole('button', { name: 'ثبت فاکتور' }) as HTMLButtonElement;
     fireEvent.click(post());
     expect((await question()).textContent).toContain(MESSAGE);
     await answer(NO);
@@ -111,7 +116,7 @@ describe('WRK-06: the person who posts a sale on credit sees what the customer o
     await answer(YES);
     await waitFor(() => expect(posts).toHaveLength(3));
     expect(posts.map((p) => p.body.acceptOverCredit)).toEqual([undefined, undefined, true]);
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'تأیید و ثبت قطعی' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'ثبت فاکتور' })).toBeNull());
   }, 30000);
 
   it('says it in the work centre beside the button, and sends the approval again only after a yes', async () => {

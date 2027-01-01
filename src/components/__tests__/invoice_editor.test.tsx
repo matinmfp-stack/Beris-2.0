@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Party, Product } from '../../engine/types.ts';
-import { InvoiceEditor, type InvoiceDesign } from '../invoice/InvoiceEditor.tsx';
+import { InvoiceEditor } from '../invoice/InvoiceEditor.tsx';
 
 const context = vi.hoisted(() => ({ warehouses: [] as Array<{ id: string; name: string }>, authContext: undefined as unknown }));
 vi.mock('../../contexts/WorkspaceContext.tsx', () => ({ useWorkspaceContext: () => context }));
@@ -26,11 +26,11 @@ const wholesale = party('c2', 'پخش عمده', { pricingTier: 'wholesale', pay
 const rice = product('rice', 'برنج طارم', { unitPriceRial: 15_000_000, wholesalePriceRial: 14_000_000, barcode: '6260000000011' });
 const oil = product('oil', 'روغن مایع', { unitPriceRial: 950_000, stockQty: 5 });
 
-function open(design: InvoiceDesign = 'desk') {
+function open() {
   const onSubmitInvoice = vi.fn().mockResolvedValue(undefined);
   const onClose = vi.fn();
   render(
-    <InvoiceEditor design={design} parties={[retail, wholesale]} products={[rice, oil]} invoices={[]} businessName="پخش نمونه" onClose={onClose} onSubmitInvoice={onSubmitInvoice} />
+    <InvoiceEditor parties={[retail, wholesale]} products={[rice, oil]} invoices={[]} businessName="پخش نمونه" onClose={onClose} onSubmitInvoice={onSubmitInvoice} />
   );
   return { onSubmitInvoice, onClose };
 }
@@ -48,9 +48,9 @@ const addByTyping = (letters: string) => {
 const sent = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls[0][0] as { lines: Array<Record<string, unknown>> } & Record<string, unknown>;
 const post = () => fireEvent.click(screen.getByRole('button', { name: 'ثبت فاکتور' }));
 
-describe.each(['desk', 'paper'] as const)('the invoice screen, design «%s»', (design) => {
+describe('the invoice screen', () => {
   it('finds goods by two letters, adds them with Enter, and leaves the quantity ready to be typed over', async () => {
-    open(design);
+    open();
     fireEvent.change(find(), { target: { value: 'بر' } });
     const option = screen.getByRole('option', { name: /برنج طارم/ });
     expect(option.textContent).toContain('۵۰ عدد');
@@ -61,7 +61,7 @@ describe.each(['desk', 'paper'] as const)('the invoice screen, design «%s»', (
   });
 
   it('posts what is on the screen: the goods, the quantity typed and the price of this customer', async () => {
-    const { onSubmitInvoice, onClose } = open(design);
+    const { onSubmitInvoice, onClose } = open();
     choose('پخش عمده');
     addByTyping('برنج');
     fireEvent.change(screen.getByLabelText('تعداد برنج طارم (عدد)'), { target: { value: '4' } });

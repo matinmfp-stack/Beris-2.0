@@ -98,7 +98,7 @@ import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
 import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
 import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
-import { InvoiceEditor, type InvoiceDesign } from './components/invoice/InvoiceEditor.tsx';
+import { InvoiceEditor } from './components/invoice/InvoiceEditor.tsx';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
@@ -1545,6 +1545,14 @@ export default function App() {
     [wsJournalEntries]
   );
 
+  const owedByParty = useCallback(
+    (party: Party): number | null => {
+      if (!workspace) return null;
+      const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find((b) => b.partyId === party.id);
+      return balance ? balance.netReceivableRial : null;
+    },
+    [workspace, ledgerAggregate]
+  );
   const saleCreditSource = useMemo<SaleCreditSource | null>(
     () =>
       workspace && {
@@ -1553,13 +1561,14 @@ export default function App() {
           const invoice = 'invoiceId' in sale ? workspace.invoices.find((i) => i.id === sale.invoiceId) : sale;
           const party = invoice && workspace.parties.find((p) => p.id === invoice.partyId);
           if (!invoice || !party) return null;
-          const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
-            (b) => b.partyId === party.id
-          );
-          return saleCredit(invoice, party, balance ? balance.netReceivableRial : null);
+          return saleCredit(invoice, party, owedByParty(party));
+        },
+        owedBy: (partyId) => {
+          const party = workspace.parties.find((p) => p.id === partyId);
+          return party ? owedByParty(party) : null;
         },
       },
-    [workspace, ledgerAggregate, askOverCredit]
+    [workspace, owedByParty, askOverCredit]
   );
 
   const currentLiquidRial = useMemo(
@@ -2095,11 +2104,6 @@ export default function App() {
   );
 
 
-  // The new invoice screen is being chosen between two designs; until then it opens only where somebody asked for it.
-  const newInvoiceDesign = ((): InvoiceDesign | null => {
-    const asked = typeof localStorage === 'undefined' ? null : localStorage.getItem('beris.invoice_design');
-    return asked === 'paper' || asked === 'desk' ? asked : null;
-  })();
   const submitQuickInvoice = (payload: Record<string, unknown>, info?: { grandTotalRial: number }) =>
   // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
   // answer: `false` means the person went back to look again and nothing was saved.
@@ -3392,9 +3396,9 @@ export default function App() {
           </Suspense>
 
           {/* Quick Action Modals */}
-          {newInvoiceDesign && quickModal === 'sale' && (
+          {/* A sale is written on its own screen; the other quick forms are still the old window. */}
+          {quickModal === 'sale' && (
             <InvoiceEditor
-              design={newInvoiceDesign}
               parties={workspace.parties}
               products={workspace.products}
               warehouseStock={workspace.warehouseStock}
@@ -3411,7 +3415,7 @@ export default function App() {
             />
           )}
           <QuickActionModal
-            modalType={newInvoiceDesign && quickModal === 'sale' ? null : quickModal}
+            modalType={quickModal === 'sale' ? null : quickModal}
             parties={workspace.parties}
             products={workspace.products}
             warehouseStock={workspace.warehouseStock}

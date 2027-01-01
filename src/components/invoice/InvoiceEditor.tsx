@@ -7,6 +7,7 @@ import { defaultWarehouse, goodsIndex, invoiceProfit, priceFor, rowProfit, searc
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../../engine/money.ts';
 import { formatBpsFa, normalizePersianText, toPersianDigits } from '../../engine/persian.ts';
+import { creditStanding } from '../../engine/saleCredit.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary, Product, StockClaimRow, WarehouseStockRow } from '../../engine/types.ts';
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
@@ -14,8 +15,6 @@ import { QuantityInput } from '../forms/QuantityInput.tsx';
 import { SaleCreditContext } from '../os/SaleCreditLine.tsx';
 import { useFormDialog } from '../os/useFormDialog.tsx';
 
-/** `paper`: the sheet itself is what is typed in. `desk`: rows to work in, with the sheet shown beside them. */
-export type InvoiceDesign = 'paper' | 'desk';
 type PaymentMode = 'credit' | 'cash' | 'bank' | 'check';
 
 interface Line {
@@ -63,8 +62,11 @@ function useWide(): boolean {
   return wide;
 }
 
+/**
+ * The screen an invoice is written on: rows to work in on one side; the customer, the sheet as it will be printed and
+ * the payment on the other. On a narrow screen the same parts follow each other and the sheet opens from the footer.
+ */
 export function InvoiceEditor({
-  design,
   parties,
   products,
   warehouseStock,
@@ -76,7 +78,6 @@ export function InvoiceEditor({
   onClose,
   onSubmitInvoice,
 }: {
-  design: InvoiceDesign;
   parties: Party[];
   products: Product[];
   warehouseStock?: WarehouseStockRow[];
@@ -167,7 +168,8 @@ export function InvoiceEditor({
   }, [complete, lines, subtotalRial, discountRial, partyId, today, dueDays, paymentMode]);
   const payableRial = totals?.grandTotalRial ?? Math.max(0, subtotalRial - (discountRial ?? 0));
   const usualSource: Line['source'] = party?.pricingTier && party.pricingTier !== 'standard' ? party.pricingTier : 'card';
-  const owes = partyId && totals && credit ? credit.creditOf({ type, partyId, remainingCreditRial: totals.remainingCreditRial }) : null;
+  // What the customer owes is said as soon as they are chosen; what this invoice adds joins it once there are rows.
+  const owes = party && credit?.owedBy ? creditStanding(party, credit.owedBy(party.id), totals?.remainingCreditRial ?? 0) : null;
   const overdueDays = partyBalances?.find((b) => b.partyId === partyId)?.maxOverdueDays ?? 0;
   const basket = useMemo(() => (partyId ? usualBasket(invoices, partyId, type) : []), [invoices, partyId]);
   const basketLeft = basket.filter((item) => products.some((p) => p.id === item.productId) && !lines.some((l) => l.product.id === item.productId));
@@ -255,12 +257,11 @@ export function InvoiceEditor({
     }
   };
 
-  // ── pieces both designs are made of ──────────────────────────────────────────────────────────────────────────────
+  // ── the pieces of the screen ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   const goods = (
     <GoodsSearch
       inputRef={searchRef}
       products={products}
-      big={design === 'desk'}
       describe={(p) => ({ places: placesOf(p), price: priceFor(p, party, type).rial, costRial: showCost ? rowProfit(p, null, null)?.costRial ?? null : null })}
       onPick={(product, scanned) => add(product, 1, !scanned)}
     />
@@ -283,13 +284,28 @@ export function InvoiceEditor({
   ) : (
     <PartySearch parties={parties} balances={partyBalances} onPick={chooseParty} />
   );
+  const used = owes && owes.limitRial > 0 && owes.owedNowRial !== null ? Math.max(0, owes.owedNowRial + owes.addsRial) / owes.limitRial : null;
   const partyFacts = party && (owes || overdueDays > 0 || basketLeft.length > 1) && (
-    <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-      {owes && owes.owedNowRial !== null && (
-        <Chip>{owes.owedNowRial < 0 ? `بستانکار ${money(-owes.owedNowRial)}` : owes.owedNowRial > 0 ? `بدهی ${money(owes.owedNowRial)} تومان` : 'بدهی ندارد'}</Chip>
+    <div className="space-y-2.5 text-[12px]">
+      {(owes || overdueDays > 0) && (
+        <div role="note" aria-label="اعتبار مشتری" className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {owes && owes.owedNowRial !== null && (
+              <Chip>{owes.owedNowRial < 0 ? `بستانکار ${money(-owes.owedNowRial)} تومان` : owes.owedNowRial > 0 ? `بدهی ${money(owes.owedNowRial)} تومان` : 'بدهی ندارد'}</Chip>
+            )}
+            {owes && owes.overByRial > 0 && <Chip tone="danger">{`${money(owes.overByRial)} تومان بالاتر از سقف نسیه`}</Chip>}
+            {overdueDays > 0 && <Chip tone="warning">{`${num(overdueDays)} روز معوق`}</Chip>}
+          </div>
+          {owes && used !== null && (
+            <div className="space-y-1">
+              <div className="h-1.5 rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                <div className="h-full rounded-full transition-[width]" style={{ width: `${Math.min(100, Math.round(used * 100))}%`, backgroundColor: used > 1 ? LEVEL_COLOR.out : used > 0.8 ? LEVEL_COLOR.low : 'var(--brand-primary)' }} />
+              </div>
+              <div className="text-[var(--text-secondary)] tabular-nums">{`سقف نسیه ${money(owes.limitRial)} تومان؛ ${lines.length ? 'با این فاکتور ' : ''}${num(Math.round(used * 100))}٪ آن پر ${lines.length ? 'می‌شود' : 'است'}`}</div>
+            </div>
+          )}
+        </div>
       )}
-      {owes && owes.limitRial > 0 && <Chip tone={owes.overByRial > 0 ? 'danger' : undefined}>{owes.overByRial > 0 ? `${money(owes.overByRial)} بالاتر از سقف نسیه` : `سقف نسیه ${money(owes.limitRial)}`}</Chip>}
-      {overdueDays > 0 && <Chip tone="warning">{`${num(overdueDays)} روز معوق`}</Chip>}
       {basketLeft.length > 1 && (
         <button
           type="button"
@@ -307,7 +323,6 @@ export function InvoiceEditor({
       key={line.key}
       line={line}
       index={i + 1}
-      plain={design === 'paper'}
       places={placesOf(line.product)}
       earned={showCost ? rowProfit(line.product, line.qty, line.unitPriceRial) : null}
       usualSource={usualSource}
@@ -416,15 +431,6 @@ export function InvoiceEditor({
       )}
     </div>
   );
-  const used = owes && owes.limitRial > 0 && owes.owedNowRial !== null ? Math.max(0, owes.owedNowRial + owes.addsRial) / owes.limitRial : null;
-  const creditBar = used !== null && (
-    <div className="space-y-1">
-      <div className="h-1.5 rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
-        <div className="h-full rounded-full transition-[width]" style={{ width: `${Math.min(100, Math.round(used * 100))}%`, backgroundColor: used > 1 ? LEVEL_COLOR.out : used > 0.8 ? LEVEL_COLOR.low : 'var(--brand-primary)' }} />
-      </div>
-      <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">{`با این فاکتور ${num(Math.round(used * 100))}٪ از سقف نسیه پر می‌شود`}</div>
-    </div>
-  );
   const sheet = <Sheet businessName={businessName} party={party} lines={lines} subtotalRial={subtotalRial} discountRial={discountRial ?? 0} payableRial={payableRial} dateLabel={jalaliDateLabel(today)} />;
   const empty = (
     <p className="py-10 text-center text-[13px] leading-7 text-[var(--text-secondary)]">
@@ -454,9 +460,7 @@ export function InvoiceEditor({
         initial={reducedMotion ? false : { opacity: 0, y: 18, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 380, damping: 34 } }}
         style={{ boxShadow: 'var(--shadow-floating)' }}
-        className={`relative z-10 flex flex-col w-full h-dvh sm:h-[min(92vh,940px)] ${
-          design === 'desk' ? 'sm:max-w-[1180px]' : 'sm:max-w-[920px]'
-        } sm:rounded-[28px] overflow-hidden bg-[var(--bg-canvas)] sm:border border-[var(--border-hairline)] text-[var(--text-primary)]`}
+        className="relative z-10 flex flex-col w-full h-dvh sm:h-[min(92vh,940px)] sm:max-w-[1180px] sm:rounded-[28px] overflow-hidden bg-[var(--bg-canvas)] sm:border border-[var(--border-hairline)] text-[var(--text-primary)]"
       >
         <header className="flex items-center gap-3 px-4 sm:px-5 h-14 shrink-0 frosted-surface border-b border-[var(--border-hairline)]">
           <button type="button" onClick={requestClose} aria-label="بستن" className="grid place-items-center size-9 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] cursor-pointer">
@@ -486,96 +490,52 @@ export function InvoiceEditor({
           )}
         </header>
 
-        {design === 'paper' ? (
-          <div className="flex-1 overflow-y-auto px-3 sm:px-8 py-4 sm:py-7">
-            <div className="mx-auto max-w-[780px] rounded-[20px] bg-[var(--bg-surface-solid)] px-4 sm:px-9 py-6 sm:py-8 shadow-[var(--shadow-resting)]">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="text-[20px] font-extrabold">{businessName}</div>
-                  <div className="mt-1 text-[12px] text-[var(--text-secondary)]">{`فاکتور فروش · ${jalaliDateLabel(today)}`}</div>
-                </div>
-                <div className="text-[12px] text-[var(--text-tertiary)] text-end leading-5">
-                  شماره
-                  <br />
-                  پس از ثبت
-                </div>
-              </div>
-              <div className="mt-6 space-y-2.5">
-                <div className="text-[12px] text-[var(--text-tertiary)]">خریدار</div>
+        <div className="flex-1 min-h-0 flex">
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 pb-4 space-y-3">
+            {!wide && (
+              <div className="mt-4 rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-2.5">
                 {partyField}
                 {partyFacts}
-                {creditBar}
               </div>
-              <div className="mt-7">
-                {lines.length > 0 && captions}
-                <div>{rows}</div>
-                <div className="mt-2">{goods}</div>
-                {lines.length === 0 && empty}
+            )}
+            <div className={`sticky top-0 z-20 -mx-1 px-1 ${wide ? 'pt-4' : 'pt-3'} pb-1 bg-[var(--bg-canvas)]`}>{goods}</div>
+            {lines.length > 0 ? (
+              <div className="rounded-2xl bg-[var(--bg-surface-solid)] py-2">
+                {captions}
+                {rows}
               </div>
-              {lines.length > 0 && (
-                <div className="mt-8 grid sm:grid-cols-2 gap-6 items-end">
-                  {payment}
-                  <div className="space-y-2">
-                    {sums}
-                    <div className="flex items-baseline justify-between pt-2 border-t border-[var(--border-hairline)]">
-                      <span className="text-[13px] font-bold">قابل پرداخت</span>
-                      <span className="text-[22px] font-extrabold tabular-nums">{money(payableRial)}<span className="ms-1 text-[12px] font-normal text-[var(--text-secondary)]">تومان</span></span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="flex-1 min-h-0 flex">
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 pb-4 space-y-3">
-              {!wide && (
-                <div className="mt-4 rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-2.5">
-                  {partyField}
-                  {partyFacts}
-                  {creditBar}
-                </div>
-              )}
-              <div className={`sticky top-0 z-20 -mx-1 px-1 ${wide ? 'pt-4' : 'pt-3'} pb-1 bg-[var(--bg-canvas)]`}>{goods}</div>
-              {lines.length > 0 ? (
-                <div className="rounded-2xl bg-[var(--bg-surface-solid)] py-2">
-                  {captions}
-                  {rows}
-                </div>
-              ) : (
-                empty
-              )}
-              {!wide && (
-                <div className="rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-3">
-                  {payment}
-                  {sums}
-                </div>
-              )}
-            </div>
-            {wide && (
-            <aside className="flex w-[372px] shrink-0 flex-col gap-3 overflow-y-auto border-s border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 [&>*]:shrink-0">
-              <div className="space-y-2.5">
-                {partyField}
-                {partyFacts}
-                {creditBar}
+            ) : (
+              empty
+            )}
+            {!wide && (
+              <div className="rounded-2xl bg-[var(--bg-surface-solid)] p-3.5 space-y-3">
+                {payment}
+                {sums}
               </div>
-              {/* The preview gives way first: it takes what is left of the column and never pushes the sums out of sight. */}
-              <button type="button" onClick={() => setSheetOpen(true)} aria-label="بزرگ دیدن پیش‌نمایش برگه" className="flex min-h-[150px] max-h-[360px] w-full flex-1 !shrink flex-col text-start rounded-2xl bg-[var(--bg-canvas)] p-3 cursor-zoom-in">
-                <div className="mb-2 flex shrink-0 items-center justify-between text-[12px] text-[var(--text-tertiary)]">
-                  <span>پیش‌نمایش برگه</span>
-                  <Eye aria-hidden className="size-3.5" />
-                </div>
-                <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl">
-                  <div aria-hidden style={{ zoom: 0.6 }}>{sheet}</div>
-                  <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--bg-canvas)] to-transparent" />
-                </div>
-              </button>
-              {payment}
-              {sums}
-            </aside>
             )}
           </div>
-        )}
+          {wide && (
+          <aside className="flex w-[372px] shrink-0 flex-col gap-3 overflow-y-auto border-s border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 [&>*]:shrink-0">
+            <div className="space-y-2.5">
+              {partyField}
+              {partyFacts}
+            </div>
+            {/* The preview gives way first: it takes what is left of the column and never pushes the sums out of sight. */}
+            <button type="button" onClick={() => setSheetOpen(true)} aria-label="بزرگ دیدن پیش‌نمایش برگه" className="flex min-h-[150px] max-h-[360px] w-full flex-1 !shrink flex-col text-start rounded-2xl bg-[var(--bg-canvas)] p-3 cursor-zoom-in">
+              <div className="mb-2 flex shrink-0 items-center justify-between text-[12px] text-[var(--text-tertiary)]">
+                <span>پیش‌نمایش برگه</span>
+                <Eye aria-hidden className="size-3.5" />
+              </div>
+              <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl">
+                <div aria-hidden style={{ zoom: 0.6 }}>{sheet}</div>
+                <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--bg-canvas)] to-transparent" />
+              </div>
+            </button>
+            {payment}
+            {sums}
+          </aside>
+          )}
+        </div>
 
         <footer className="shrink-0 frosted-surface border-t border-[var(--border-hairline)] px-4 sm:px-5 py-3 space-y-2.5">
           {errorBox}
@@ -588,7 +548,7 @@ export function InvoiceEditor({
               </div>
             </div>
             <span className="flex-1" />
-            {design === 'desk' && !wide && (
+            {!wide && (
               <button type="button" onClick={() => setSheetOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full bg-[var(--bg-surface-muted)] text-[13px] cursor-pointer">
                 <Eye aria-hidden className="size-4" />
                 برگه
@@ -640,7 +600,7 @@ function stockWords(places: StockPlaces, unit: string, wanted = 0): string {
 }
 
 function LineRow({
-  line, index, places, earned, usualSource, plain, animate, onQty, onPrice, onRemove, onDone,
+  line, index, places, earned, usualSource, animate, onQty, onPrice, onRemove, onDone,
 }: {
   line: Line;
   /** What the goods cost and what the row earns; `null` for somebody who is not shown it. */
@@ -649,8 +609,6 @@ function LineRow({
   usualSource: Line['source'];
   index: number;
   places: StockPlaces | null;
-  /** On the sheet the rows carry no tile of their own. */
-  plain: boolean;
   animate: boolean;
   onQty: (qty: number | null) => void;
   onPrice: (rial: number | null) => void;
@@ -674,7 +632,7 @@ function LineRow({
       onKeyDown={onKey}
       initial={animate ? { opacity: 0, y: 6 } : false}
       animate={{ opacity: 1, y: 0 }}
-      className={`group flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl ${plain ? '-mx-3' : ''} hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
+      className={`group flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
     >
       <span aria-hidden className="w-6 shrink-0 text-center text-[12px] text-[var(--text-tertiary)] tabular-nums">
         {toPersianDigits(index)}
@@ -726,10 +684,9 @@ function LineRow({
 
 /** Two letters, a code or a barcode; the answers say what there is and what it costs this customer. */
 function GoodsSearch({
-  products, big, inputRef, describe, onPick,
+  products, inputRef, describe, onPick,
 }: {
   products: Product[];
-  big: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   describe: (product: Product) => { places: StockPlaces | null; price: number | null; costRial: number | null };
   /** `scanned`: the whole code was typed, as a barcode reader does; the next one may follow at once. */
@@ -762,9 +719,7 @@ function GoodsSearch({
   return (
     <div className="relative">
       <div
-        className={`flex items-center gap-2.5 ${
-          big ? 'h-12 px-4 rounded-2xl bg-[var(--bg-surface-solid)] shadow-[var(--shadow-resting)]' : 'h-11 px-3 rounded-xl bg-[var(--bg-surface-muted)]'
-        } focus-within:ring-2 focus-within:ring-[var(--brand-primary)]`}
+        className="flex items-center gap-2.5 h-12 px-4 rounded-2xl bg-[var(--bg-surface-solid)] shadow-[var(--shadow-resting)] focus-within:ring-2 focus-within:ring-[var(--brand-primary)]"
       >
         <Search aria-hidden className="size-[18px] shrink-0 text-[var(--text-secondary)]" />
         <input
