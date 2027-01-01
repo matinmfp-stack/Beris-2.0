@@ -383,6 +383,8 @@ describe('Phase 2B: Intelligent Home & Role-Aware Personal Workspace', () => {
       expect(Array.from(mine.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['فاکتور فروش جدید', 'فاکتور خرید جدید', 'دریافت و پرداخت', 'ثبت هزینه']);
       const home = screen.getByTestId('beris-field-mode-home');
       expect(home.textContent).not.toContain('بدون منوها و گزارش‌های اضافی');
+      // A phone has no window to widen.
+      expect(home.textContent).not.toContain('پهن‌تر');
       expect(home.querySelector('header, section')!.textContent).not.toMatch(/[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/);
       expect(screen.queryByLabelText('نبض کسب‌وکار')).toBeNull();
       expect(screen.queryByText('نمای حرفه‌ای')).toBeNull();
