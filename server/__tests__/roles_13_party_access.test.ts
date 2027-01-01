@@ -57,3 +57,9 @@ it('finding 13: a new customer starts with standard terms and belongs to the sal
   expect((await srv.call(sales, 'POST', '/api/parties', { name: 'تأمین تازه', type: 'supplier' })).status).toBe(403);
   expect((await srv.call(buyer, 'POST', '/api/parties', { name: 'تأمین تازه', type: 'supplier' })).status).toBe(200);
 });
+
+it('SAL-07: a customer who pays at once is stored with zero days, not thirty', async () => {
+  const acc = await srv.login('u_acc');
+  const created = await srv.call(acc, 'POST', '/api/parties', { name: 'مشتری نقدی', paymentTermsDays: 0 });
+  expect(row(created.body.id)).toMatchObject({ payment_terms_days: 0 });
+});

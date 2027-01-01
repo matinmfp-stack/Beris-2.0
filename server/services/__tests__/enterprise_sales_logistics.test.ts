@@ -9,6 +9,7 @@ import {
   reserveSalesOrderInventoryTx,
   updateDeliveryStatusTx,
 } from '../salesLogisticsService.ts';
+import { addDaysIso } from '../../../src/engine/jalali.ts';
 import { computeInventoryLedgerPosition } from '../inventoryAdjustmentService.ts';
 import { createQuarantineReturnTx } from '../supportDocsService.ts';
 import { confirmDraftInvoiceTx, createInvoiceTx, createSalesOrderInvoiceDraftTx, discardDraftInvoiceTx, HttpServiceError } from '../invoiceLifecycleService.ts';
@@ -182,6 +183,17 @@ describe('partial and repeated deliveries', () => {
     expect(statusOf(db, so.id)).toBe('delivered');
     const draft = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
     expect(confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id }).invoice.cogsTotalRial).toBe(5000);
+  });
+
+  it('SAL-30: the invoice of an order is due after the days in the file of the customer', () => {
+    const db = makeDb();
+    for (const [days, due] of [[45, 45], [0, 0], [null, 30]] as const) {
+      db.prepare("UPDATE parties SET payment_terms_days = ? WHERE id = 'pty_mine'").run(days);
+      const so = order(db);
+      updateDeliveryStatusTx(db, owner, { deliveryId: ship(db, so.id, 10), status: 'delivered' });
+      const draft = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+      expect([days, draft.dueDateIso]).toEqual([days, addDaysIso(draft.issueDateIso, due)]);
+    }
   });
 
   it('repairs the status of orders an older version locked', () => {

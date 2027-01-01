@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { addDaysIso } from '../../engine/jalali.ts';
 import type { Party, Product } from '../../engine/types.ts';
+import { PartyFormModal } from '../PartyFormModal.tsx';
 import { ProductFormModal } from '../ProductFormModal.tsx';
 import { QuickActionModal } from '../ModalsAndPanels.tsx';
 
@@ -106,5 +108,95 @@ describe('numbers of the product form', () => {
     fireEvent.submit(minimum.form!);
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(onSave.mock.calls[0][0]).toMatchObject({ minStockThreshold: 3, unitPriceRial: 120_000 });
+  });
+});
+
+describe('SAL-07: the terms in the file of the customer reach the document', () => {
+  const file = (id: string, name: string, over: Partial<Party>) => ({ id, name, type: 'customer', ...over }) as Party;
+  const show = (modalType: 'sale' | 'purchase' | 'check') => {
+    const onSubmitInvoice = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QuickActionModal
+        modalType={modalType}
+        parties={[
+          file('p1', 'کلینیک', { paymentTermsDays: 7, contractDiscountBps: 1000 }),
+          file('p2', 'نقدی', { paymentTermsDays: 0 }),
+          file('p3', 'قدیمی', {}),
+        ]}
+        products={[product('a', 'شکر', 500_000, 400_000)]}
+        onClose={vi.fn()} onSubmitInvoice={onSubmitInvoice} onSubmitCheck={vi.fn()} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()}
+      />
+    );
+    return onSubmitInvoice;
+  };
+  const days = () => screen.getByLabelText(/مهلت تسویه/) as HTMLInputElement;
+  const discount = () => screen.getByLabelText('تخفیف کل فاکتور (تومان)') as HTMLInputElement;
+  const party = (id: string) => fireEvent.change(screen.getByLabelText('طرف‌حساب'), { target: { value: id } });
+  const goods = (qty: string) => {
+    fireEvent.change(screen.getByDisplayValue(/انتخاب کالا/), { target: { value: 'a' } });
+    type(quantity(), qty);
+  };
+  const sent = async (submit: ReturnType<typeof show>) => {
+    save();
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    return submit.mock.calls[0][0];
+  };
+
+  it('fills the days and the contract discount, says where they come from, and sends them', async () => {
+    const submit = show('sale');
+    goods('3');
+    expect([days().value, discount().value]).toEqual(['۷', '۱۵٬۰۰۰']);
+    expect(screen.getByText(/از پروندهٔ «کلینیک»: مهلت ۷ روز، تخفیف قراردادی ۱۰٪/)).toBeTruthy();
+    const body = await sent(submit);
+    expect(body).toMatchObject({ invoiceDiscountRial: 150_000, dueDateIso: addDaysIso(body.issueDateIso as string, 7) });
+  });
+
+  it('follows the chosen customer until the person types something else', async () => {
+    const submit = show('sale');
+    goods('3');
+    party('p3');
+    expect([days().value, discount().value]).toEqual(['۳۰', '']);
+    party('p2');
+    expect(days().value).toBe('۰');
+    party('p1');
+    type(discount(), '');
+    type(days(), '۲۰');
+    expect([days().value, discount().value]).toEqual(['۲۰', '']);
+    const body = await sent(submit);
+    expect(body).toMatchObject({ invoiceDiscountRial: 0, dueDateIso: addDaysIso(body.issueDateIso as string, 20) });
+  });
+
+  it('a purchase takes the days of the supplier and never the discount of a customer', async () => {
+    const submit = show('purchase');
+    goods('3');
+    expect([days().value, discount().value]).toEqual(['۷', '']);
+    expect(await sent(submit)).toMatchObject({ invoiceDiscountRial: 0 });
+  });
+
+  it('a received cheque starts without a due date, which is written on the cheque', () => {
+    show('check');
+    expect((screen.getByLabelText('تعداد روز تا سررسید') as HTMLInputElement).value).toBe('');
+  });
+});
+
+describe('the numbers in the file of a customer', () => {
+  it('are typed in toman and Persian digits, and an emptied or too large one is not replaced', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<PartyFormModal open party={{ id: 'p', name: 'کلینیک', type: 'customer', creditLimitRial: 1_000_005, paymentTermsDays: 0, contractDiscountBps: 250 } as Party} users={[]} onClose={vi.fn()} onSave={onSave} />);
+    fireEvent.click(screen.getByRole('button', { name: /اعتبار، تعرفه/ }));
+    const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement;
+    const keep = () => fireEvent.click(screen.getByRole('button', { name: /ذخیره|ثبت/ }));
+    expect(field(/مهلت|تسویه/).value).toBe('۰');
+    expect(field(/تخفیف قراردادی/).value).toBe('۲٫۵');
+    type(field(/مهلت|تسویه/), '');
+    keep();
+    type(field(/مهلت|تسویه/), '۱۵');
+    type(field(/تخفیف قراردادی/), '۷۰');
+    keep();
+    expect(onSave).not.toHaveBeenCalled();
+    type(field(/تخفیف قراردادی/), '۱۲');
+    keep();
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ paymentTermsDays: 15, contractDiscountBps: 1200, creditLimitRial: 1_000_005 });
   });
 });

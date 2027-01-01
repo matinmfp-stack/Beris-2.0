@@ -547,7 +547,7 @@ export function PartiesView({
                     </div>
                     {(activeParty.contractDiscountBps ?? 0) > 0 && (
                       <div className="text-[12px] text-[var(--brand-primary)]">
-                        تخفیف قراردادی: {toPersianDigits(Math.round((activeParty.contractDiscountBps ?? 0) / 100))}٪
+                        تخفیف قراردادی: {toPersianDigits((activeParty.contractDiscountBps ?? 0) / 100)}٪
                       </div>
                     )}
                   </div>

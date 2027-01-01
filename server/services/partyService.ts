@@ -45,6 +45,9 @@ function createParty(db: DatabaseSync, s: LifecycleActor, body: Record<string, u
   const auth = assertCanEditParty(db, s, { type: partyType, assignedSalespersonId: s.userId });
   const mayDecideTerms = canSetPartyTerms(auth);
   const ownCustomer = partyType !== 'supplier' && auth.permissions.includes('sales.customer.manage');
+  // Zero days is a real answer: this customer pays at once.
+  const days = Math.trunc(Number(paymentTermsDays ?? 30));
+  const termsDays = Number.isSafeInteger(days) && days >= 0 ? days : 30;
   const id = `pty_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const createdAt = todayIsoDate();
   const nowIso = new Date().toISOString();
@@ -90,7 +93,7 @@ function createParty(db: DatabaseSync, s: LifecycleActor, body: Record<string, u
     mayDecideTerms && Number.isSafeInteger(Number(creditLimitRial)) && Number(creditLimitRial) >= 0
       ? Number(creditLimitRial)
       : 0,
-    mayDecideTerms ? Math.max(0, Math.trunc(Number(paymentTermsDays) || 30)) : 30,
+    mayDecideTerms ? termsDays : 30,
     String(organizationType || 'retail'),
     String(customerGroup || '').trim() || null,
     mayDecideTerms ? String(pricingTier || 'standard') : 'standard',

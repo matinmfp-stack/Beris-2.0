@@ -9,7 +9,7 @@ import { AlertCircle, CheckCircle2, CreditCard, Info, Plus, Trash2, X } from 'lu
 import { computeInvoiceTotals, computePartyBalance, invoiceOpenBalanceRial, simulateInvoiceImpact, validateSayadId } from '../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../engine/authorization.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman } from '../engine/money.ts';
+import { applyBasisPoints, formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
@@ -687,9 +687,10 @@ export function QuickActionModal({
 }) {
   const today = todayIsoDate();
   const [partyId, setPartyId] = useState(initialPartyId || '');
-  const [dueDays, setDueDays] = useState<number | null>(30);
+  /** Undefined: nobody typed it, so the file of the customer decides. The same for the discount below. */
+  const [typedDueDays, setDueDays] = useState<number | null>();
   const [paymentMode, setPaymentMode] = useState<'credit' | 'cash' | 'bank' | 'check'>('credit');
-  const [discountRial, setDiscountRial] = useState<number | null>(null);
+  const [typedDiscountRial, setDiscountRial] = useState<number | null>();
   const [lines, setLines] = useState<QuickInvoiceLine[]>([emptyQuickInvoiceLine()]);
   const { warehouses } = useWorkspaceContext();
   const [warehouseId, setWarehouseId] = useState('');
@@ -700,7 +701,7 @@ export function QuickActionModal({
   const [serialNumber, setSerialNumber] = useState('');
   const [bankName, setBankName] = useState('');
   const [checkAmountRial, setCheckAmountRial] = useState<number | null>(null);
-  const [checkDueDays, setCheckDueDays] = useState<number | null>(30);
+  const [checkDueDays, setCheckDueDays] = useState<number | null>(null);
   // A cheque read from a photo keeps the date written on it; the person says it matches before it is posted.
   const [checkDueDateIso, setCheckDueDateIso] = useState('');
   const [checkComparedWithPhoto, setCheckComparedWithPhoto] = useState(false);
@@ -765,16 +766,16 @@ export function QuickActionModal({
     setReturnCandidates(null);
     setReturnOrigin(null);
     setBusy(false);
-    setDueDays(30);
+    setDueDays(undefined);
     setPaymentMode('credit');
-    setDiscountRial(null);
+    setDiscountRial(undefined);
     setLines([emptyQuickInvoiceLine()]);
     setWarehouseId('');
     setSayadId('');
     setSerialNumber('');
     setBankName('');
     setCheckAmountRial(null);
-    setCheckDueDays(30);
+    setCheckDueDays(null);
     setCheckDueDateIso('');
     setCheckComparedWithPhoto(false);
     setExpTitle('');
@@ -849,6 +850,14 @@ export function QuickActionModal({
   const canPostInvoice =
     !authContext ||
     invoiceConfirmPermissions(isInvoiceModal ? modalType : 'sale').some((p) => authContext.permissions.includes(p));
+
+  const chosenParty = parties.find((p) => p.id === partyId);
+  const termsFromFile = modalType === 'sale' || modalType === 'purchase' ? chosenParty?.paymentTermsDays : undefined;
+  const contractBps = modalType === 'sale' ? chosenParty?.contractDiscountBps ?? 0 : 0;
+  const dueDays = typedDueDays === undefined ? termsFromFile ?? 30 : typedDueDays;
+  const subtotalRial = lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPriceRial ?? 0), 0);
+  const contractDiscountRial = Number.isSafeInteger(subtotalRial) ? applyBasisPoints(subtotalRial, contractBps) : 0;
+  const discountRial = typedDiscountRial === undefined ? contractDiscountRial || null : typedDiscountRial;
 
   const { invPreview, impactSim } = useMemo(() => {
     let preview: ComputedInvoice | null = null;
@@ -1091,8 +1100,8 @@ export function QuickActionModal({
             ) : (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
+                  <label className="block text-xs text-[var(--text-secondary)]">
+                    طرف‌حساب
                     <select
                       aria-label="طرف‌حساب"
                       value={partyId}
@@ -1100,7 +1109,7 @@ export function QuickActionModal({
                         setPartyId(e.target.value);
                         setReturnOrigin(null);
                       }}
-                      className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
+                      className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
                     >
                       {!partyId && <option value="">انتخاب کنید…</option>}
                       {parties.map((p) => (
@@ -1109,7 +1118,7 @@ export function QuickActionModal({
                         </option>
                       ))}
                     </select>
-                  </div>
+                  </label>
                   <div>
                     <label className="text-xs text-[var(--text-secondary)]">نحوه تسویه</label>
                     <select
@@ -1129,7 +1138,7 @@ export function QuickActionModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(paymentMode === 'credit' || paymentMode === 'check') && (
-                    <QuantityInput label="مهلت تسویه / سررسید چک" unit="روز" min={1} value={dueDays} onChange={setDueDays} />
+                    <QuantityInput label="مهلت تسویه / سررسید چک" unit="روز" value={dueDays} onChange={setDueDays} />
                   )}
                   {warehouses.length > 1 && (
                     <label className="block text-xs text-[var(--text-secondary)]">
@@ -1149,6 +1158,12 @@ export function QuickActionModal({
                   )}
                   <MoneyInput label="تخفیف کل فاکتور" placeholder="اگر تخفیف ندارد، خالی بگذارید" valueRial={discountRial} onChange={setDiscountRial} />
                 </div>
+                {termsFromFile !== undefined && (
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    از پروندهٔ «{chosenParty?.name}»: مهلت {toPersianDigits(termsFromFile)} روز
+                    {contractBps > 0 && `، تخفیف قراردادی ${toPersianDigits(contractBps / 100)}٪`}. اگر این بار فرق دارد، عدد را تغییر دهید.
+                  </p>
+                )}
 
                 {paymentMode === 'check' && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

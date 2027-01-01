@@ -14,7 +14,7 @@ import {
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
 import { freeOfChargeLines } from '../../src/engine/approvals.ts';
-import { todayIsoDate } from '../../src/engine/jalali.ts';
+import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
 import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import type {
@@ -1576,8 +1576,8 @@ export function createSalesOrderInvoiceDraftTx(
 ): { invoice: InvoiceRecord } {
   const source = loadSalesOrderInvoiceSource(db, actor.businessId, salesOrderId);
   const party = db.prepare(
-    'SELECT assigned_salesperson_id FROM parties WHERE id = ? AND business_id = ?'
-  ).get(source.order.party_id, actor.businessId) as { assigned_salesperson_id: string | null } | undefined;
+    'SELECT assigned_salesperson_id, payment_terms_days FROM parties WHERE id = ? AND business_id = ?'
+  ).get(source.order.party_id, actor.businessId) as { assigned_salesperson_id: string | null; payment_terms_days: number | null } | undefined;
   if (!party) throw new HttpServiceError(404, 'مشتری سفارش یافت نشد.');
   const auth = assertActorPermission(db, actor, ['sales.order.manage', 'finance.journal.create']);
   if (!seesWholeBusiness(auth) && party.assigned_salesperson_id !== actor.userId) {
@@ -1605,7 +1605,7 @@ export function createSalesOrderInvoiceDraftTx(
     partyId: source.order.party_id,
     warehouseId: source.order.warehouse_id,
     issueDateIso: todayIsoDate(),
-    dueDateIso: todayIsoDate(),
+    dueDateIso: addDaysIso(todayIsoDate(), party.payment_terms_days ?? 30),
     lines,
     notes: `پیش‌نویس فاکتور از سفارش فروش ${source.order.number}`,
     salesOrderId,
