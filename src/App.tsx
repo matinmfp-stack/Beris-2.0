@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
@@ -333,7 +333,8 @@ export default function App() {
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [pendingInlineQuestion, setPendingInlineQuestion] = useState<{ id: string; text: string } | null>(null);
   const inlineAssistantScopeRef = useRef(`${workspace?.business.id ?? ''}:${currentUser?.id ?? ''}`);
-  useEffect(() => {
+  // A layout effect: it must be over before the new screen can be used, or it closes what was just opened there.
+  useLayoutEffect(() => {
     if (!workspace || !currentUser) return;
     const nextScope = `${workspace.business.id}:${currentUser.id}`;
     if (inlineAssistantScopeRef.current !== nextScope) {
