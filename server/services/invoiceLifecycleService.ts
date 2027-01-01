@@ -47,6 +47,7 @@ import { addToBatchTx, requireLot, takeFromBatchesTx, warehouseStockQty } from '
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
+import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
 import { assertMatchesOwnReceipt, assertNoReceiptConflict } from './receiptLinkService.ts';
 import {
   assertNoReturnConflict,
@@ -1706,8 +1707,10 @@ export function confirmDraftInvoiceTx(
     };
 
     // OCR supplier bills are financially posted after confirmation, but physical stock
-    // and valuation layers are managed only by the GRN workflow.
-    if (!(updated.type === 'purchase' && updated.inventoryReceiptManaged)) {
+    // and valuation layers are managed only by the GRN workflow. Only their cost follows the bill.
+    if (updated.type === 'purchase' && updated.inventoryReceiptManaged) {
+      updated = { ...updated, receiptCostDifference: applyReceiptCostDifferenceTx(db, actor, updated) };
+    } else {
       updated = applyConfirmedInventoryEffects(db, actor, biz, updated, nowIso, params);
     }
     postInvoiceJournalTx(db, updated, nowIso);
@@ -1734,6 +1737,7 @@ export function confirmDraftInvoiceTx(
         number: updated.number,
         status: updated.status,
         cogsTotalRial: updated.cogsTotalRial ?? 0,
+        receiptCostDifference: updated.receiptCostDifference,
         version: nextVersion,
         ...sodAudit(sodException),
       }),
@@ -2169,7 +2173,8 @@ export function reverseConfirmedInvoiceTx(
         }
       });
     } else if (inv.type === 'purchase' && inv.inventoryReceiptManaged) {
-      // GRNs own the physical stock; reversing this bill reverses only its journal.
+      // GRNs own the physical stock; reversing this bill reverses its journal and the cost it gave the goods.
+      undoReceiptCostDifferenceTx(db, actor, inv);
     } else if (inv.type === 'sale_return' && inv.inventoryReturnManaged) {
       // The warehouse return owns the goods; reversing its credit reverses only the journal.
     } else if (inv.type === 'purchase' || inv.type === 'sale_return') {

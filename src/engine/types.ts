@@ -366,6 +366,13 @@ export interface BatchAllocationRecord {
   qty: number;
 }
 
+export interface ReceiptCostDifference {
+  receiptId: string;
+  byProduct: Array<{ productId: string; qty: number; differenceRial: number }>;
+  /** The part that belongs to units which had already left stock; the entry puts it in 5200. */
+  soldRial: number;
+}
+
 export interface InvoiceRecord extends ComputedInvoice {
   id: string;
   businessId: string;
@@ -391,6 +398,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   stockCostRial?: number;
   /** The goods receipt this purchase invoice was made from. */
   goodsReceiptId?: string;
+  /** What this purchase invoice charges beyond (or below) the price its goods were received at. */
+  receiptCostDifference?: ReceiptCostDifference;
   /** The warehouse return this return invoice credits. */
   customerReturnId?: string;
   /** Credit of a warehouse return: quality control already put the goods back, the invoice moves none. */

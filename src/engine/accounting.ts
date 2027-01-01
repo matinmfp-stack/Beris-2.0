@@ -222,6 +222,7 @@ export function generateJournalForInvoice(
     | 'createdBy'
     | 'cogsTotalRial'
     | 'stockCostRial'
+    | 'receiptCostDifference'
   >,
   nowIso: string,
   options: { trackInventoryInLedger?: boolean; nonStockRial?: number; serviceSaleRial?: number } = {}
@@ -359,12 +360,23 @@ export function generateJournalForInvoice(
       });
     }
   } else if (invoice.type === 'purchase') {
-    if (goodsRial > 0 || nonStockRial === 0) {
+    // Goods that came with a receipt may have been sold before their invoice: its price difference follows them.
+    const soldDifferenceRial = trackInventory ? (invoice.receiptCostDifference?.soldRial ?? 0) : 0;
+    const stockRial = goodsRial - soldDifferenceRial;
+    if (stockRial > 0 || (nonStockRial === 0 && soldDifferenceRial === 0)) {
       lines.push({
         accountCode: purchaseAssetAccount,
         accountName: ACCOUNT_NAMES[purchaseAssetAccount],
-        debitRial: goodsRial,
+        debitRial: stockRial,
         creditRial: 0,
+      });
+    }
+    if (soldDifferenceRial !== 0) {
+      lines.push({
+        accountCode: '5200',
+        accountName: ACCOUNT_NAMES['5200'],
+        debitRial: Math.max(0, soldDifferenceRial),
+        creditRial: Math.max(0, -soldDifferenceRial),
       });
     }
     if (nonStockRial > 0) {

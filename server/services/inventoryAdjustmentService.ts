@@ -24,8 +24,8 @@ import { loadUninvoicedReceipts } from './receiptLinkService.ts';
 import { resolveActionDateIso } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 
-/** 3100: opening balance or capital. 5300: stock shortage or surplus. */
-export type StockCounterAccount = '3100' | '5300';
+/** 3100: opening balance or capital. 5200: cost of goods already sold. 5300: stock shortage or surplus. */
+export type StockCounterAccount = '3100' | '5200' | '5300';
 
 /**
  * Posts a change in the value of stock that no invoice explains: debit 1200 for an increase, credit
