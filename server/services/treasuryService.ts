@@ -93,6 +93,11 @@ export function createBankAccountTx(
   assertTreasuryAccess(db, actor, 'finance.bank_reconciliation.manage');
   const label = String(params.label ?? '').trim();
   if (label.length < 2) throw new HttpServiceError(400, 'عنوان حساب بانکی/صندوق الزامی است.');
+  // Left out means zero. Anything else that is not a whole amount is a mistake, and a mistake is not zero.
+  const openingBalanceRial: unknown = params.openingBalanceRial ?? 0;
+  if (typeof openingBalanceRial !== 'number' || !Number.isSafeInteger(openingBalanceRial) || openingBalanceRial < 0) {
+    throw new HttpServiceError(400, 'مانده اول‌دوره را با عدد صحیح وارد کنید؛ اعشار و عدد منفی پذیرفته نیست.');
+  }
 
   return runInTransaction(db, () => {
     const id = genId('bnk');
@@ -101,7 +106,6 @@ export function createBankAccountTx(
       params.accountType === 'cash' || params.accountType === 'petty_cash'
         ? params.accountType
         : 'bank';
-    const openingBalanceRial = Math.max(0, Math.trunc(Number(params.openingBalanceRial) || 0));
 
     db.prepare(
       `INSERT INTO bank_accounts (

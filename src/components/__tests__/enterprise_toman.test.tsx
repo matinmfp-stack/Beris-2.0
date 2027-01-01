@@ -118,6 +118,12 @@ describe('STK-28: money in the operations centre is typed in toman and sent in r
     type('مبلغ (تومان)', '1000');
     fireEvent.click(screen.getAllByRole('button').find((b) => /افزودن ردیف/.test(b.textContent ?? ''))!);
     expect((await body(sent)).rows[0].amountRial).toBe(10_000);
+    for (const unreadable of ['-1000', 'هزار']) {
+      type('مانده اول‌دوره (تومان)', unreadable);
+      press('ثبت حساب');
+      expect(document.activeElement).toBe(screen.getByLabelText('مانده اول‌دوره (تومان)'));
+    }
+    expect(sent).toHaveLength(1);
     type('مانده اول‌دوره (تومان)', '1000');
     press('ثبت حساب');
     await waitFor(() => expect(sent).toHaveLength(2));

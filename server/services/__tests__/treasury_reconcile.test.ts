@@ -50,6 +50,20 @@ const row = (o: Partial<{ txDateIso: string; direction: 'in' | 'out'; amountRial
   ...o,
 });
 
+describe('the opening balance of a bank account', () => {
+  it('is refused when it cannot be read or is below zero, instead of becoming zero', () => {
+    const db = makeDb();
+    const accounts = () => (db.prepare('SELECT COUNT(*) AS n FROM bank_accounts').get() as { n: number }).n;
+    for (const bad of ['۱٬۰۰۰', 'صد', '1000', '', -1, 10.5, Number.NaN, Infinity, 2 ** 60, true, {}]) {
+      expect(() => createBankAccountTx(db, actor, { label: 'ملت', openingBalanceRial: bad as number }), String(bad)).toThrow(/مانده اول‌دوره/);
+    }
+    expect(accounts()).toBe(0);
+    expect(createBankAccountTx(db, actor, { label: 'ملت', openingBalanceRial: 5_000_000 }).openingBalanceRial).toBe(5_000_000);
+    // Left out means the account starts from nothing.
+    expect(createBankAccountTx(db, actor, { label: 'ملی' }).openingBalanceRial).toBe(0);
+  });
+});
+
 describe('treasury import dedupe', () => {
   it('keeps two identical reference-less rows, skips only as many as already exist', () => {
     const db = makeDb();
