@@ -4,12 +4,13 @@ import {
   generateJournalForCheckReceipt,
   validateSayadId,
 } from '../../src/engine/accounting.ts';
+import { isIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type { CheckRecord, CheckStatus } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { assertExpectedVersion } from '../middleware/security.ts';
 import { assertActorAmountLimit, resolveActorAuth } from './actorAuthorization.ts';
-import { buildCheckStatusJournal, postMissingRepresentationTx } from './checkLedgerService.ts';
+import { assertSayadIdFree, buildCheckStatusJournal, postMissingRepresentationTx } from './checkLedgerService.ts';
 import { getBusinessRecord, HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { partySplitLines, splitPartyMoney } from './partyAccounts.ts';
 import { resolveActionDateIso } from './periodLock.ts';
@@ -29,13 +30,19 @@ export interface CreateCheckInput {
 
 /** Records a received or issued cheque with its receipt entry. */
 export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: CreateCheckInput): CheckRecord {
-  const { direction, partyId, serialNumber, bankName, issueDateIso, dueDateIso, notes = '' } = input;
+  const { direction, partyId, issueDateIso, dueDateIso, notes = '' } = input;
   const sayadCheck = validateSayadId(String(input.sayadId ?? ''));
   if (!sayadCheck.valid) throw new HttpServiceError(400, sayadCheck.message ?? 'شناسه صیاد معتبر نیست.');
   const amt = input.amountRial;
   if (!Number.isSafeInteger(amt) || amt <= 0) {
     throw new HttpServiceError(400, 'مبلغ چک باید عدد صحیح مثبت (ریال) باشد.');
   }
+  // What is missing is asked for. A made-up serial, bank or date would describe a cheque that does not exist.
+  const serialNumber = String(input.serialNumber ?? '').trim();
+  const bankName = String(input.bankName ?? '').trim();
+  if (!serialNumber) throw new HttpServiceError(400, 'شماره سریال چک را وارد کنید.');
+  if (!bankName) throw new HttpServiceError(400, 'نام بانک چک را وارد کنید.');
+  if (!isIsoDate(issueDateIso) || !isIsoDate(dueDateIso)) throw new HttpServiceError(400, 'تاریخ سررسید چک را وارد کنید.');
   return runInTransaction(db, () => {
   const party = db
     .prepare('SELECT id, name FROM parties WHERE id = ? AND business_id = ?')
@@ -45,6 +52,7 @@ export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: Create
   }
   assertActorAmountLimit(resolveActorAuth(db, s), amt);
   assertPeriodNotLocked(String(issueDateIso), getBusinessRecord(db, s.businessId).settings.lockedUntilIso);
+  assertSayadIdFree(db, s.businessId, sayadCheck.normalized);
   const nowIso = new Date().toISOString();
   const check: CheckRecord = {
     id: `chk_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -53,11 +61,11 @@ export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: Create
     partyId: party.id,
     partyName: party.name,
     sayadId: sayadCheck.normalized,
-    serialNumber: String(serialNumber || '۰۰۰۰۰۱').trim(),
-    bankName: String(bankName || 'بانک ملت').trim(),
+    serialNumber,
+    bankName,
     amountRial: amt,
-    issueDateIso: String(issueDateIso),
-    dueDateIso: String(dueDateIso || issueDateIso),
+    issueDateIso,
+    dueDateIso,
     status: 'in_flow',
     notes: String(notes),
     createdAt: nowIso,

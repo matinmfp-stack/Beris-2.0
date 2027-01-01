@@ -620,11 +620,11 @@ class Importer {
     };
     let id: string;
     try {
-      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, { ...params, allocations })));
+      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, { ...params, allocations }, { repeatedSayad: true })));
       for (const a of allocations) list.find((o) => o.id === a.invoiceId)!.left -= a.amountRial;
     } catch (err) {
       if (!(err instanceof HttpServiceError) || allocations.length === 0) throw err;
-      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, params)));
+      ({ id } = this.#posting(() => createMixedSettlementTx(this.#db, this.#actor, params, { repeatedSayad: true })));
       this.#note(sheet, row, 'unallocated', err.message, rial);
     }
     this.#count(direction === 'receive' ? 'receipts' : 'payments');

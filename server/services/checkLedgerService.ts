@@ -169,6 +169,22 @@ export function requireChequeDetails(input: Partial<ChequeDetails> | null | unde
 }
 
 /**
+ * A Sayad id belongs to one cheque for good, so a second record would count the same money twice.
+ * Only a cancelled record gives its id back.
+ */
+export function assertSayadIdFree(db: DatabaseSync, businessId: string, sayadId: string): void {
+  const taken = db
+    .prepare("SELECT serial_number FROM checks WHERE business_id = ? AND sayad_id = ? AND status != 'cancelled' LIMIT 1")
+    .get(businessId, sayadId) as { serial_number: string } | undefined;
+  if (taken) {
+    throw new HttpServiceError(
+      409,
+      `چکی با این شناسه صیاد پیش‌تر ثبت شده است (سریال ${taken.serial_number}). همان چک را در فهرست چک‌ها پیدا کنید؛ برای دادن آن به دیگری «واگذاری» را بزنید.`
+    );
+  }
+}
+
+/**
  * Records the cheque behind a payment that the invoice or settlement entry has already posted to
  * 1120/2120. Deliberately posts nothing: a receipt entry here would count the cheque twice.
  */
@@ -185,9 +201,12 @@ export function insertPaymentChequeTx(
     invoiceId?: string;
     settlementPaymentId?: string;
     documentLabel: string;
+    /** Only for importing an old file, which keeps its repeated ids and reports them. */
+    repeatedSayad?: boolean;
   }
 ): string {
   const details = requireChequeDetails(p.cheque);
+  if (!p.repeatedSayad) assertSayadIdFree(db, actor.businessId, details.sayadId);
   const id = `chk_${randomUUID()}`;
   const nowIso = new Date().toISOString();
   db.prepare(

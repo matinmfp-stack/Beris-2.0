@@ -336,7 +336,9 @@ export function createMixedSettlementTx(
     referenceNumber?: string;
     bankAccountLabel?: string;
     notes?: string;
-  }
+  },
+  /** Kept apart from `params`, which a route fills from the request. */
+  options: { repeatedSayad?: boolean } = {}
 ) {
   const auth = assertActorPermission(db, actor, 'finance.settlement.create', {}, 'مجوز ثبت دریافت یا پرداخت وجه را ندارید.');
   const dateIso = params.dateIso || todayIsoDate();
@@ -544,6 +546,7 @@ export function createMixedSettlementTx(
         cheque: inst,
         settlementPaymentId: paymentId,
         documentLabel: 'سند تسویه',
+        repeatedSayad: options.repeatedSayad,
       });
     }
 
