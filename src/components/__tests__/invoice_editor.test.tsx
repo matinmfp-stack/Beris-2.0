@@ -376,3 +376,151 @@ describe('a half-written invoice', () => {
     expect(screen.getByRole('alert').textContent).toContain('۱ کالا');
   });
 });
+
+describe('a customer who is not in the list yet', () => {
+  const MAY_ADD = { userId: 'usr_1', businessId: 'b', active: true, effectiveRoleId: 'sales', permissions: ['sales.invoice.create', 'sales.customer.manage'], scopes: { costPriceAllowed: false } };
+  const who = () => screen.getByRole('combobox', { name: 'مشتری' });
+  const openWith = (onCreateParty: (party: { name: string; phone: string; type: 'customer' }) => Promise<string | null | undefined>, parties = [retail, wholesale]) => {
+    const props = { products: [rice, oil], invoices: [], businessName: 'پخش نمونه', onClose: vi.fn(), onSubmitInvoice: vi.fn().mockResolvedValue(undefined), onCreateParty };
+    const view = render(<InvoiceEditor parties={parties} {...props} />);
+    return { ...props, again: (next: Party[]) => view.rerender(<InvoiceEditor parties={next} {...props} />) };
+  };
+  const offer = (typed: string) => screen.queryByRole('option', { name: `ساختن مشتری تازه: ${typed}` });
+
+  it('is added from the invoice with the name already typed, and is the customer of this invoice at once', async () => {
+    context.authContext = MAY_ADD;
+    const onCreateParty = vi.fn().mockResolvedValue('c9');
+    const { again } = openWith(onCreateParty);
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    expect(screen.getByRole('status').textContent).toContain('پیدا نشد');
+    // nothing else is in the list, so Enter goes straight to adding them
+    fireEvent.keyDown(who(), { key: 'Enter' });
+    const form = screen.getByRole('form', { name: 'مشتری تازه' });
+    expect((within(form).getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('کافه نو');
+    await waitFor(() => expect(document.activeElement).toBe(within(form).getByLabelText('موبایل (اختیاری)')));
+    fireEvent.change(within(form).getByLabelText('موبایل (اختیاری)'), { target: { value: '۰۹۱۲۱۱۱۲۲۳۳' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(onCreateParty).toHaveBeenCalledWith({ name: 'کافه نو', phone: '09121112233', type: 'customer' }));
+    again([retail, wholesale, party('c9', 'کافه نو', { phone: '09121112233' })]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'تغییر' })).toBeTruthy());
+    expect(screen.getAllByText('کافه نو').length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.activeElement).toBe(find()));
+  });
+
+  it('is offered below the customers that were found too, and a number typed in the search is taken as their phone', () => {
+    context.authContext = MAY_ADD;
+    openWith(vi.fn());
+    fireEvent.change(who(), { target: { value: 'پخش' } });
+    expect(screen.getByRole('option', { name: /پخش عمده/ })).toBeTruthy();
+    fireEvent.mouseDown(offer('پخش')!);
+    fireEvent.click(screen.getByRole('button', { name: 'انصراف' }));
+    fireEvent.change(who(), { target: { value: '09351234567' } });
+    fireEvent.mouseDown(offer('09351234567')!);
+    const form = screen.getByRole('form', { name: 'مشتری تازه' });
+    expect((within(form).getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('');
+    expect((within(form).getByLabelText('موبایل (اختیاری)') as HTMLInputElement).value).toBe('09351234567');
+  });
+
+  it('is not made twice: a phone that is already somebody’s points at them', () => {
+    context.authContext = MAY_ADD;
+    const onCreateParty = vi.fn();
+    openWith(onCreateParty, [retail, party('c3', 'سوپر امید', { phone: '09121112233' })]);
+    fireEvent.change(who(), { target: { value: 'امید مارکت' } });
+    fireEvent.mouseDown(offer('امید مارکت')!);
+    const form = screen.getByRole('form', { name: 'مشتری تازه' });
+    fireEvent.change(within(form).getByLabelText('موبایل (اختیاری)'), { target: { value: '0912 111 2233' } });
+    fireEvent.submit(form);
+    expect(within(form).getByRole('alert').textContent).toContain('سوپر امید');
+    expect(onCreateParty).not.toHaveBeenCalled();
+    fireEvent.click(within(form).getByRole('button', { name: 'انتخاب «سوپر امید»' }));
+    expect(screen.getByRole('button', { name: 'تغییر' })).toBeTruthy();
+    expect(screen.getAllByText('سوپر امید').length).toBeGreaterThan(0);
+  });
+
+  it('asks for a name, refuses a phone that is not one, and says why the server refused', async () => {
+    context.authContext = MAY_ADD;
+    const onCreateParty = vi.fn().mockRejectedValue(new Error('این طرف‌حساب در محدوده کاری شما نیست.'));
+    openWith(onCreateParty);
+    fireEvent.change(who(), { target: { value: '0935' } });
+    fireEvent.mouseDown(offer('0935')!);
+    const form = screen.getByRole('form', { name: 'مشتری تازه' });
+    fireEvent.submit(form);
+    expect(within(form).getByRole('alert').textContent).toContain('نام مشتری را بنویسید');
+    fireEvent.change(within(form).getByLabelText('نام مشتری'), { target: { value: 'کافه نو' } });
+    fireEvent.submit(form);
+    expect(within(form).getByRole('alert').textContent).toContain('شماره');
+    expect(onCreateParty).not.toHaveBeenCalled();
+    fireEvent.change(within(form).getByLabelText('موبایل (اختیاری)'), { target: { value: '' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(form).getByRole('alert').textContent).toContain('محدوده کاری شما نیست'));
+    expect((within(form).getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('کافه نو');
+  });
+
+  it('is not sent twice while the list has not shown them yet, or while the request waits to be sent', async () => {
+    context.authContext = MAY_ADD;
+    const made = vi.fn().mockResolvedValue('c9');
+    openWith(made);
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    fireEvent.mouseDown(offer('کافه نو')!);
+    let form = screen.getByRole('form', { name: 'مشتری تازه' });
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(form).getByRole('status').textContent).toContain('ساخته شد'));
+    fireEvent.submit(form);
+    fireEvent.click(within(form).getByRole('button', { name: /ساخته شد/ }));
+    expect(made).toHaveBeenCalledTimes(1);
+    cleanup();
+    const queued = vi.fn().mockResolvedValue(null);
+    openWith(queued);
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    fireEvent.mouseDown(offer('کافه نو')!);
+    form = screen.getByRole('form', { name: 'مشتری تازه' });
+    fireEvent.submit(form);
+    await waitFor(() => expect(within(form).getByRole('status').textContent).toContain('صف ارسال'));
+    fireEvent.submit(form);
+    expect(queued).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(form).getByRole('button', { name: 'باشد' }));
+    expect(who()).toBeTruthy();
+  });
+
+  it('is not offered to somebody who may not add customers, or when the app cannot tell', () => {
+    context.authContext = { ...MAY_ADD, effectiveRoleId: 'warehouse', permissions: ['sales.invoice.create'] };
+    openWith(vi.fn());
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    expect(offer('کافه نو')).toBeNull();
+    cleanup();
+    context.authContext = { ...MAY_ADD, active: false };
+    openWith(vi.fn());
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    expect(offer('کافه نو')).toBeNull();
+    cleanup();
+    context.authContext = undefined;
+    openWith(vi.fn());
+    fireEvent.change(who(), { target: { value: 'کافه نو' } });
+    expect(offer('کافه نو')).toBeNull();
+  });
+
+  it('is offered to the owner and to an accountant, who work with every customer', () => {
+    for (const whoever of [{ isOwnerOrAdmin: true }, { activeRoles: ['warehouse', 'accountant'] }]) {
+      context.authContext = { ...MAY_ADD, effectiveRoleId: 'warehouse', permissions: ['sales.invoice.create'], ...whoever };
+      openWith(vi.fn());
+      fireEvent.change(who(), { target: { value: 'کافه نو' } });
+      expect(offer('کافه نو')).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it('does not speak of the Enter key to somebody on a phone', () => {
+    const real = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => (query === '(pointer: fine)' ? ({ ...real(query), matches: false } as MediaQueryList) : real(query)));
+    open();
+    const hint = screen.getByText(/به فاکتور می‌آید/);
+    expect(hint.textContent).not.toContain('Enter');
+    expect(hint.textContent).toContain('لمس');
+  });
+
+  it('leaves the goods search ready once a customer is chosen', async () => {
+    open();
+    choose('فروشگاه خرده');
+    await waitFor(() => expect(document.activeElement).toBe(find()));
+  });
+});

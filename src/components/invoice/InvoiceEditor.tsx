@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { AlertCircle, Eye, EyeOff, History, Minus, Plus, Search, ShoppingBasket, Trash2, UserRound, X } from 'lucide-react';
 import { computeInvoiceTotals, validateSayadId } from '../../engine/accounting.ts';
@@ -6,7 +6,7 @@ import { invoiceConfirmPermissions } from '../../engine/authorization.ts';
 import { defaultWarehouse, goodsIndex, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, type PriceSource, type RowProfit, type StockPlaces } from '../../engine/invoiceDraft.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../../engine/money.ts';
-import { formatBpsFa, normalizePersianText, toPersianDigits } from '../../engine/persian.ts';
+import { formatBpsFa, normalizePersianText, toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import { creditStanding } from '../../engine/saleCredit.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary, Product, StockClaimRow, WarehouseStockRow } from '../../engine/types.ts';
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
@@ -16,7 +16,7 @@ import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { QuantityInput } from '../forms/QuantityInput.tsx';
 import { QuestionDialog } from '../os/QuestionDialog.tsx';
 import { SaleCreditContext } from '../os/SaleCreditLine.tsx';
-import { useFormDialog } from '../os/useFormDialog.tsx';
+import { hasKeyboard, useFormDialog } from '../os/useFormDialog.tsx';
 
 type PaymentMode = 'credit' | 'cash' | 'bank' | 'check';
 
@@ -83,6 +83,7 @@ export function InvoiceEditor({
   initialPartyId,
   onClose,
   onSubmitInvoice,
+  onCreateParty,
 }: {
   parties: Party[];
   products: Product[];
@@ -96,6 +97,8 @@ export function InvoiceEditor({
   onClose: (kept?: boolean) => void;
   /** Answers `false` when nothing was saved and the form should stay open. `requestSeed` names this invoice to the server. */
   onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) => Promise<void | false>;
+  /** Adds a customer and answers with their id; nothing when they could not be added now (waiting to be sent). */
+  onCreateParty?: (party: { name: string; phone: string; type: 'customer' }) => Promise<string | null | undefined>;
 }) {
   const type = 'sale' as const;
   const today = todayIsoDate();
@@ -175,6 +178,13 @@ export function InvoiceEditor({
     }
   });
   const showCost = mayCost && !costHidden;
+  // The server decides who may add a customer; the offer is made only to somebody it will not refuse.
+  const mayAddCustomer =
+    !!authContext &&
+    authContext.active === true &&
+    (authContext.isOwnerOrAdmin === true ||
+      [authContext.effectiveRoleId, ...(authContext.activeRoles ?? [])].some((role) => role === 'admin' || role === 'accountant') ||
+      authContext.permissions.includes('sales.customer.manage'));
   const toggleCost = () => {
     setCostHidden((was) => {
       try {
@@ -253,6 +263,14 @@ export function InvoiceEditor({
     const next = parties.find((p) => p.id === id);
     // Prices nobody typed follow the customer: a wholesale customer gets the wholesale price.
     setLines((was) => was.map((l) => (l.source === 'typed' ? l : { ...l, ...(({ rial, source }) => ({ unitPriceRial: rial, source }))(priceFor(l.product, next, type)) })));
+    // The goods are what comes next. On a phone the keyboard stays down until the person asks for it.
+    if (hasKeyboard()) searchRef.current?.focus();
+  };
+  /** Answers whether the customer exists now; `false` when the request is waiting to be sent. */
+  const addCustomer = async (wanted: { name: string; phone: string }) => {
+    const id = await onCreateParty!({ ...wanted, type: 'customer' });
+    if (id) chooseParty(id);
+    return !!id;
   };
 
   /** Puts a kept invoice on the screen. The one that was there stays kept under its own name. */
@@ -371,7 +389,7 @@ export function InvoiceEditor({
       </button>
     </div>
   ) : (
-    <PartySearch parties={parties} balances={partyBalances} onPick={chooseParty} />
+    <PartySearch parties={parties} balances={partyBalances} onPick={chooseParty} onCreate={onCreateParty && mayAddCustomer ? addCustomer : undefined} />
   );
   const used = owes && owes.limitRial > 0 && owes.owedNowRial !== null ? Math.max(0, owes.owedNowRial + owes.addsRial) / owes.limitRial : null;
   const partyFacts = party && (owes || overdueDays > 0 || basketLeft.length > 1) && (
@@ -525,7 +543,7 @@ export function InvoiceEditor({
     <p className="py-10 text-center text-[13px] leading-7 text-[var(--text-secondary)]">
       دو حرف از نام کالا را بنویسید، یا بارکد بزنید.
       <br />
-      با Enter به فاکتور می‌آید و تعدادش را می‌نویسید.
+      {hasKeyboard() ? 'با Enter به فاکتور می‌آید و تعدادش را می‌نویسید.' : 'با لمس نامش به فاکتور می‌آید و تعدادش را می‌نویسید.'}
     </p>
   );
   const keptList = others.length > 0 && <KeptCopies copies={others} nameOf={nameOf} onResume={resume} onDiscard={setDiscarding} />;
@@ -971,8 +989,23 @@ function GoodsSearch({
   );
 }
 
-function PartySearch({ parties, balances, onPick }: { parties: Party[]; balances?: PartyBalanceSummary[]; onPick: (id: string) => void }) {
+/** The same phone however it was typed: «۰۹۱۲ ۱۱۱ ۲۲۳۳», «+98912…». Empty for what is too short to be one. */
+const phoneKey = (value?: string) => {
+  const digits = toAsciiDigits(value ?? '').replace(/\D/g, '');
+  return digits.length >= 8 ? digits.slice(-10) : '';
+};
+
+function PartySearch({
+  parties, balances, onPick, onCreate,
+}: {
+  parties: Party[];
+  balances?: PartyBalanceSummary[];
+  onPick: (id: string) => void;
+  /** Given only to somebody who may add a customer. Throws with the reason when refused; `false` when it waits to be sent. */
+  onCreate?: (party: { name: string; phone: string }) => Promise<boolean>;
+}) {
   const [typed, setTyped] = useState('');
+  const [adding, setAdding] = useState<{ name: string; phone: string } | null>(null);
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const listId = useId();
@@ -987,19 +1020,45 @@ function PartySearch({ parties, balances, onPick }: { parties: Party[]; balances
     return index.filter((entry) => words.every((w) => entry.text.includes(w))).slice(0, 7).map((entry) => entry.party);
   }, [index, typed]);
   const owed = (id: string) => balances?.find((b) => b.partyId === id)?.netReceivableRial ?? 0;
+  const wanted = typed.trim();
+  // Somebody new is offered after the customers that were found, and is all there is when nobody was.
+  const offered = !!onCreate && wanted.length >= 2;
+  const startAdding = () => {
+    const digits = toAsciiDigits(wanted).replace(/[\s\-()+]/g, '');
+    const isPhone = /^\d{4,}$/.test(digits);
+    setAdding({ name: isPhone ? '' : wanted, phone: isPhone ? digits : '' });
+    setOpen(false);
+  };
   const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       setOpen(true);
-      setAt((was) => Math.max(0, Math.min(found.length - 1, was + (event.key === 'ArrowDown' ? 1 : -1))));
+      setAt((was) => Math.max(0, Math.min(found.length - (offered ? 0 : 1), was + (event.key === 'ArrowDown' ? 1 : -1))));
     } else if (event.key === 'Enter' && open && found[at]) {
       event.preventDefault();
       onPick(found[at].id);
+    } else if (event.key === 'Enter' && open && offered && at === found.length) {
+      event.preventDefault();
+      startAdding();
     } else if (event.key === 'Escape' && open) {
       event.stopPropagation();
       setOpen(false);
     }
   };
+  if (adding && onCreate) {
+    return (
+      <NewCustomer
+        initial={adding}
+        customers={index.map((entry) => entry.party)}
+        onPick={onPick}
+        onCreate={onCreate}
+        onCancel={() => {
+          setAdding(null);
+          setTyped('');
+        }}
+      />
+    );
+  }
   return (
     <div className="relative">
       <div className="flex items-center gap-2.5 h-11 px-3 rounded-xl bg-[var(--bg-surface-muted)] focus-within:ring-2 focus-within:ring-[var(--brand-primary)]">
@@ -1011,7 +1070,7 @@ function PartySearch({ parties, balances, onPick }: { parties: Party[]; balances
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-autocomplete="list"
-          aria-activedescendant={open && found[at] ? `${listId}-${at}` : undefined}
+          aria-activedescendant={open && (found[at] || (offered && at === found.length)) ? `${listId}-${at}` : undefined}
           placeholder="مشتری: نام یا شماره"
           value={typed}
           onFocus={() => setOpen(true)}
@@ -1046,11 +1105,111 @@ function PartySearch({ parties, balances, onPick }: { parties: Party[]; balances
                 <span className="shrink-0 text-[12px] text-[var(--text-tertiary)] tabular-nums">{party.phone ? toPersianDigits(party.phone) : ''}</span>
               </div>
             ))}
+            {offered && (
+              <div
+                id={`${listId}-${found.length}`}
+                role="option"
+                aria-label={`ساختن مشتری تازه: ${wanted}`}
+                aria-selected={at === found.length}
+                onMouseEnter={() => setAt(found.length)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  startAdding();
+                }}
+                className={`flex items-center gap-2 px-3 min-h-11 rounded-xl cursor-pointer text-[14px] font-semibold text-[var(--brand-primary)] ${at === found.length ? 'bg-[var(--brand-primary-soft)]' : ''}`}
+              >
+                <Plus aria-hidden className="size-4 shrink-0" />
+                <span className="truncate">{`مشتری تازه: «${wanted}»`}</span>
+              </div>
+            )}
           </div>
-          {found.length === 0 && <p role="status" className="px-3 py-3 text-[13px] text-[var(--text-secondary)]">{`مشتری‌ای با «${typed.trim()}» پیدا نشد.`}</p>}
+          {found.length === 0 && <p role="status" className="px-3 py-3 text-[13px] text-[var(--text-secondary)]">{`مشتری‌ای با «${wanted}» پیدا نشد.`}</p>}
         </div>
       )}
     </div>
+  );
+}
+
+/** A customer is added with a name and, if there is one, a phone. Everything else waits for their own page. */
+function NewCustomer({
+  initial, customers, onPick, onCreate, onCancel,
+}: {
+  initial: { name: string; phone: string };
+  customers: Party[];
+  onPick: (id: string) => void;
+  onCreate: (party: { name: string; phone: string }) => Promise<boolean>;
+  onCancel: () => void;
+}) {
+  // Once it has gone to the server it is not sent again from here, or the same customer would be made twice.
+  const [sent, setSent] = useState<'made' | 'waiting' | null>(null);
+  const [name, setName] = useState(initial.name);
+  const [phone, setPhone] = useState(initial.phone);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [same, setSame] = useState<Party | null>(null);
+  const [busy, setBusy] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const phoneRef = useRef<HTMLInputElement>(null);
+  // The name came from what was typed in the search, so the phone is what is left to write.
+  useEffect(() => (initial.name ? phoneRef : nameRef).current?.focus(), [initial.name]);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy || sent) return;
+    const cleanName = name.trim().replace(/\s+/g, ' ');
+    const digits = toAsciiDigits(phone).replace(/[\s\-()+]/g, '');
+    setSame(null);
+    if (cleanName.length < 2) return setProblem('نام مشتری را بنویسید.');
+    if (digits && !/^\d{8,13}$/.test(digits)) return setProblem('این شماره کامل نیست؛ شمارهٔ کامل را بنویسید یا خالی بگذارید.');
+    const owner = digits ? customers.find((p) => phoneKey(p.phone) === phoneKey(digits)) : undefined;
+    if (owner) {
+      setSame(owner);
+      return setProblem(`این شماره برای «${owner.name}» ثبت است.`);
+    }
+    setProblem(null);
+    setBusy(true);
+    try {
+      setSent((await onCreate({ name: cleanName, phone: digits })) ? 'made' : 'waiting');
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'مشتری ساخته نشد؛ دوباره تلاش کنید.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const field = 'h-11 w-full rounded-xl bg-[var(--bg-surface-solid)] px-3 text-[15px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] focus:ring-2 focus:ring-[var(--brand-primary)]';
+  return (
+    <form aria-label="مشتری تازه" onSubmit={(e) => void submit(e)} noValidate className="rounded-2xl bg-[var(--bg-surface-muted)] p-3 space-y-2">
+      <div className="flex items-baseline justify-between gap-2 px-0.5">
+        <span className="text-[14px] font-bold">مشتری تازه</span>
+        <span className="text-[12px] text-[var(--text-secondary)]">بقیه را بعداً در پرونده‌اش کامل کنید</span>
+      </div>
+      <input ref={nameRef} aria-label="نام مشتری" placeholder="نام مشتری یا فروشگاه" readOnly={!!sent} value={name} onChange={(e) => setName(e.target.value)} className={field} />
+      <input ref={phoneRef} aria-label="موبایل (اختیاری)" placeholder="موبایل (اختیاری)" inputMode="tel" dir="ltr" readOnly={!!sent} value={phone} onChange={(e) => setPhone(e.target.value)} className={`${field} text-end tabular-nums`} />
+      {problem && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-0.5 text-[13px] leading-relaxed text-[var(--status-danger)]">
+          <span>{problem}</span>
+          {same && (
+            <button type="button" onClick={() => onPick(same.id)} className="px-3 min-h-9 rounded-full bg-[var(--bg-surface-solid)] font-semibold text-[var(--brand-primary)] cursor-pointer">
+              {`انتخاب «${same.name}»`}
+            </button>
+          )}
+        </div>
+      )}
+      {sent && (
+        <p role="status" className="px-0.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+          {sent === 'made'
+            ? 'مشتری ساخته شد و همین حالا در فهرست می‌آید.'
+            : 'آفلاین هستید: این مشتری در صف ارسال ماند و پس از اتصال ساخته می‌شود. تا آن وقت نمی‌شود برایش فاکتور نوشت.'}
+        </p>
+      )}
+      <div className="flex items-center gap-2 pt-0.5">
+        <button type="submit" disabled={busy || !!sent} className="flex-1 min-h-11 rounded-full bg-[var(--brand-primary)] text-[var(--text-on-brand)] text-[14px] font-bold cursor-pointer disabled:opacity-60">
+          {sent === 'made' ? 'ساخته شد ✓' : sent ? 'در صف ارسال' : busy ? 'در حال ساختن…' : 'ساختن و انتخاب'}
+        </button>
+        <button type="button" onClick={onCancel} disabled={busy} className="px-4 min-h-11 rounded-full bg-[var(--bg-surface-solid)] text-[14px] cursor-pointer">
+          {sent ? 'باشد' : 'انصراف'}
+        </button>
+      </div>
+    </form>
   );
 }
 

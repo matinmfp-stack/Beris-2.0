@@ -3419,6 +3419,11 @@ export default function App() {
                 if (kept) showToast(i18n.t('فاکتور نیمه‌کاره نگه داشته شد ✓', 'Unfinished invoice kept ✓'));
               }}
               onSubmitInvoice={submitQuickInvoice}
+              onCreateParty={async (party) => {
+                // Offline it waits in the queue and has no id yet; the invoice says so.
+                const made = await apiMutate('/api/parties', 'POST', party, 'ثبت مشتری');
+                return typeof made?.id === 'string' ? made.id : null;
+              }}
             />
           )}
           <QuickActionModal

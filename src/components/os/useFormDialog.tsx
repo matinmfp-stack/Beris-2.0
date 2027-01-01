@@ -4,7 +4,7 @@ import { QuestionDialog } from './QuestionDialog.tsx';
 
 const FIRST_FIELD = 'input:not([disabled]):not([type="hidden"]):not([type="file"]), select:not([disabled]), textarea:not([disabled])';
 /** On a phone a focused field opens the keyboard over the form, so there the form itself takes the focus. */
-const hasKeyboard = () => typeof window.matchMedia !== 'function' || window.matchMedia('(pointer: fine)').matches;
+export const hasKeyboard = () => typeof window.matchMedia !== 'function' || window.matchMedia('(pointer: fine)').matches;
 
 interface FormDialog {
   /** For the element that is the dialog, next to its `aria-label`. */
