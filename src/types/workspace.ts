@@ -28,6 +28,7 @@ import type {
   Product,
   ProductBatch,
   ProductSupplierLink,
+  StockClaimRow,
   StockValuationLayer,
   UserAccount,
   Warehouse,
@@ -65,6 +66,8 @@ export interface WorkspaceSnapshot {
   inventoryMovements: InventoryMovement[];
   /** Stock of each warehouse the viewer sees; absent when the business has one warehouse. */
   warehouseStock?: WarehouseStockRow[];
+  /** Reserved, quarantined and ordered goods of the warehouses the viewer sees. */
+  stockClaims?: StockClaimRow[];
   contracts: InstitutionalContract[];
   invoices: InvoiceRecord[];
   checks: CheckRecord[];

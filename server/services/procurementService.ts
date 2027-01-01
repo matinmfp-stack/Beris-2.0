@@ -857,34 +857,52 @@ function goodQtyOfOrder(db: DatabaseSync, businessId: string, poId: string): Map
   return total;
 }
 
-/** Goods ordered and not here yet, per product: open purchase orders less what came in good, and order drafts waiting for a decision. */
-export function goodsOnTheWay(db: DatabaseSync, businessId: string): Map<string, number> {
-  const total = new Map<string, number>();
-  const add = (productId: string, qty: number) => {
-    if (qty > 0) total.set(productId, (total.get(productId) ?? 0) + qty);
-  };
-  const orders = db
-    .prepare("SELECT id, lines_json FROM purchase_orders WHERE business_id = ? AND status NOT IN ('received', 'cancelled')")
-    .all(businessId) as Array<{ id: string; lines_json: string }>;
+/** Goods ordered and not here yet: open purchase orders less what came in good, and order drafts waiting for a decision. */
+export function goodsOnTheWay(db: DatabaseSync, businessId: string): Array<{ productId: string; warehouseId: string | null; qty: number }> {
+  const open = "business_id = ? AND status NOT IN ('received', 'cancelled')";
+  const orders = db.prepare(`SELECT id, warehouse_id, lines_json FROM purchase_orders WHERE ${open}`).all(businessId) as Array<{
+    id: string;
+    warehouse_id: string;
+    lines_json: string;
+  }>;
+  const receipts = db
+    .prepare(`SELECT id, po_id, lines_json FROM goods_receipt_notes WHERE business_id = ? AND po_id IN (SELECT id FROM purchase_orders WHERE ${open})`)
+    .all(businessId, businessId) as Array<{ id: string; po_id: string; lines_json: string }>;
+  const arrived = new Map<string, number>();
+  for (const receipt of afterQualityControl(
+    db,
+    businessId,
+    receipts.map((r) => ({ id: r.id, poId: r.po_id, lines: safeParse<GrnLineItem[]>(r.lines_json, []) }))
+  )) {
+    for (const line of receipt.lines) {
+      const key = `${receipt.poId}:${line.productId}`;
+      arrived.set(key, (arrived.get(key) ?? 0) + goodQty(line));
+    }
+  }
+
+  const coming: Array<{ productId: string; warehouseId: string | null; qty: number }> = [];
   for (const order of orders) {
     const ordered = new Map<string, number>();
     for (const line of safeParse<ProcurementLineItem[]>(order.lines_json, [])) {
       ordered.set(line.productId, (ordered.get(line.productId) ?? 0) + Number(line.qty));
     }
-    const arrived = goodQtyOfOrder(db, businessId, order.id);
-    for (const [productId, qty] of ordered) add(productId, qty - (arrived.get(productId) ?? 0));
+    for (const [productId, qty] of ordered) {
+      const left = qty - (arrived.get(`${order.id}:${productId}`) ?? 0);
+      if (left > 0) coming.push({ productId, warehouseId: order.warehouse_id, qty: left });
+    }
   }
   const drafts = db
     .prepare(
-      `SELECT json_extract(line.value, '$.productId') AS product_id, SUM(json_extract(line.value, '$.qty')) AS qty
+      `SELECT json_extract(line.value, '$.productId') AS product_id, json_extract(i.data_json, '$.warehouseId') AS warehouse_id,
+              SUM(json_extract(line.value, '$.qty')) AS qty
        FROM invoices i, json_each(i.data_json, '$.lines') line
        WHERE i.business_id = ? AND i.type = 'purchase' AND i.doc_kind = 'order' AND i.status = 'draft' AND json_valid(i.data_json)
          AND json_extract(line.value, '$.productId') IS NOT NULL
-       GROUP BY 1`
+       GROUP BY 1, 2`
     )
-    .all(businessId) as Array<{ product_id: string; qty: number }>;
-  for (const draft of drafts) add(draft.product_id, Number(draft.qty));
-  return total;
+    .all(businessId) as Array<{ product_id: string; warehouse_id: string | null; qty: number }>;
+  for (const d of drafts) coming.push({ productId: d.product_id, warehouseId: d.warehouse_id, qty: Number(d.qty) });
+  return coming;
 }
 
 /** What this supplier charged for one unit the last time, on a posted invoice. */

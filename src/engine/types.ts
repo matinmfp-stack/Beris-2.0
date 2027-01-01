@@ -270,6 +270,19 @@ export interface WarehouseStockRow {
   qty: number;
 }
 
+/** What orders, inspections and suppliers have to do with the stock of a product in a warehouse. Worked out by the server. */
+export interface StockClaimRow {
+  productId: string;
+  /** Null when the document names no warehouse. */
+  warehouseId: string | null;
+  /** In stock and held for a sales order. */
+  reservedQty: number;
+  /** Here, and not in stock before somebody has inspected it. */
+  quarantinedQty: number;
+  /** Ordered from a supplier and not here yet. */
+  onTheWayQty: number;
+}
+
 export interface InstitutionalContract {
   id: string;
   businessId: string;

@@ -27,7 +27,8 @@ export interface ReorderDraftsResult {
  */
 export function createReorderDraftsTx(db: DatabaseSync, actor: LifecycleActor): ReorderDraftsResult {
   return runInTransaction(db, () => {
-    const onTheWay = goodsOnTheWay(db, actor.businessId);
+    const onTheWay = new Map<string, number>();
+    for (const { productId, qty } of goodsOnTheWay(db, actor.businessId)) onTheWay.set(productId, (onTheWay.get(productId) ?? 0) + qty);
     const result: ReorderDraftsResult = { drafts: [], withoutSupplier: [], alreadyOrdered: [] };
     const linesBySupplier = new Map<string, Parameters<typeof createInvoiceTx>[1]['lines']>();
 

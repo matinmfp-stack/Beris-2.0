@@ -86,12 +86,12 @@ describe('stock lists leave services out', () => {
     expect(products.map(isLowStock)).toEqual([true, false, false]);
   });
 
-  it('valuation, ABC, reorder and four-bucket lists hold goods only', () => {
+  it('valuation, ABC, reorder and stock lists hold goods only', () => {
     const analytics = computeInventoryAnalytics(products, [sale({})]);
     expect(analytics.rows.map((r) => r.productId)).toEqual(['g', 'o']);
     expect(analytics.totalCostValuationRial).toBe(30);
     expect(computeAbcInventoryAnalysis(products, [sale({})]).map((r) => r.productId).sort()).toEqual(['g', 'o']);
-    const buckets = computeFourBucketStock(products, [sale({ status: 'draft' })], []);
+    const buckets = computeFourBucketStock(products, [], [], '2027-01-01');
     expect(buckets.rows.map((r) => r.productId)).toEqual(['g', 'o']);
     expect([buckets.totalReservedQty, buckets.constrainedCount]).toEqual([0, 1]);
   });

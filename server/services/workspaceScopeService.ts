@@ -21,6 +21,7 @@ import { internalSnapshotOf, loadUserPolicyRow, prepareCached } from '../db.ts';
 import { effectiveRoleOf } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
+import { listStockClaims } from './stockClaimsService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
@@ -253,6 +254,9 @@ export function getUserScopedWorkspaceSnapshot(
   const warehouseStock = hasStockRole
     ? listWarehouseStock(targetDb, actor.businessId)?.filter((row) => !hasWarehouseRestriction || warehouseAllowed(row.warehouseId))
     : undefined;
+  const stockClaims = hasStockRole
+    ? listStockClaims(targetDb, actor.businessId).filter((row) => !hasWarehouseRestriction || warehouseAllowed(row.warehouseId))
+    : [];
 
   const stockValuationLayers =
     isAdmin || isAccountant || isBuyer
@@ -390,6 +394,7 @@ export function getUserScopedWorkspaceSnapshot(
     stockValuationLayers,
     inventoryMovements,
     warehouseStock,
+    stockClaims,
     contracts,
     invoices,
     checks,

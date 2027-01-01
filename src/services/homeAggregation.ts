@@ -10,7 +10,8 @@ import {
 } from '../engine/accounting.ts';
 import { wasSentBack } from '../engine/approvals.ts';
 import { computeAnomalyAndCollusionRadar } from '../engine/governance.ts';
-import { computeFourBucketStock, findExpiringBatches, isLowStock } from '../engine/inventory.ts';
+import { findExpiringBatches, isLowStock } from '../engine/inventory.ts';
+import { stockBuckets } from '../lib/stockBuckets.ts';
 import { diffDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId, UserPolicy } from '../engine/osContracts.ts';
@@ -444,7 +445,7 @@ export function buildHomeDataBundle(
 
   // --- ROLE-SCOPED KPI SELECTION (focused, never dump every KPI on one screen) ---
   if (isInventoryRole) {
-    const fourBucketStock = computeFourBucketStock(workspace.products, scopedInvoices, scopedBatches);
+    const fourBucketStock = stockBuckets(workspace, asOfIso, activeWarehouseId);
     const totalAvailableToSell = hasProducts ? fourBucketStock.totalAvailableToSellQty : null;
     const totalQuarantinedQty = hasProducts ? fourBucketStock.totalQuarantinedQty : null;
     pushKpi({
@@ -463,12 +464,12 @@ export function buildHomeDataBundle(
       tone: totalAvailableToSell !== null && totalAvailableToSell > 0 ? 'positive' : 'neutral',
       periodLabelFa: `لحظه‌ای · ${jalaliDateLabel(asOfIso)}`,
       periodLabelEn: `Live · ${asOfIso}`,
-      formulaFa: 'موجودی فیزیکی − رزروشده − قرنطینه (محاسبه ۴گانه انبار)',
-      formulaEn: 'Physical stock - reserved - quarantined (4-bucket engine)',
+      formulaFa: 'موجودی انبار − رزرو سفارش‌ها − بچ‌های منقضی یا فراخوان‌شده',
+      formulaEn: 'On hand - reserved for orders - expired or recalled lots',
       filtersFa,
       filtersEn,
-      dataSourcesFa: ['کاتالوگ کالا', 'بچ‌های انبار', 'پیش‌نویس/سفارش‌های باز'],
-      dataSourcesEn: ['Products catalog', 'Warehouse batches', 'Open orders'],
+      dataSourcesFa: ['کاتالوگ کالا', 'بچ‌های انبار', 'رزرو سفارش‌های فروش'],
+      dataSourcesEn: ['Products catalog', 'Warehouse batches', 'Order reservations'],
       permission: 'view_inventory',
       lastUpdatedIso,
       relatedRecords: fourBucketStock.rows.slice(0, 5).map((r) => ({
@@ -478,8 +479,8 @@ export function buildHomeDataBundle(
       })),
       fullPageTarget: { pillar: 'workflow', subTarget: 'inventory', labelFa: 'باز کردن کالا و انبار', labelEn: 'Open Inventory' },
       trace: {
-        label: 'موجودی قابل فروش ۴گانه',
-        formula: 'جمع (موجودی فیزیکی − رزروشده − قرنطینه) روی تمام کالاهای مجاز',
+        label: 'موجودی قابل فروش',
+        formula: 'جمع (موجودی انبار − رزرو سفارش‌ها − بچ‌های منقضی یا فراخوان‌شده) روی همهٔ کالاهایی که می‌بینید',
         documentIds: fourBucketStock.rows.slice(0, 5).map((r) => r.productId),
         details: [`تعداد کالاهای بررسی‌شده: ${toPersianDigits(fourBucketStock.rows.length)}`],
         timestampIso: lastUpdatedIso,
