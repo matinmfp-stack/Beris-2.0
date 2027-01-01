@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { generateJournalForCheckStatusChange, validateSayadId } from '../../src/engine/accounting.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import type { CheckRecord, CheckStatus, ChequeDetails, JournalEntry, JournalLine } from '../../src/engine/types.ts';
@@ -330,7 +331,7 @@ export function cancelLinkedChequesTx(
       action: 'ابطال چک',
       targetType: 'check',
       targetId: check.id,
-      summary: `چک ${check.serialNumber} به دلیل برگردان سند مرتبط باطل شد (وضعیت قبلی: ${status})`,
+      summary: `چک ${check.serialNumber} به دلیل برگردان سند مرتبط باطل شد (وضعیت قبلی: ${statusLabelFa(status)})`,
     });
   }
 }

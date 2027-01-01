@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { ACCOUNT_NAMES, assertJournalBalanced, createReversalJournal } from '../../src/engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
@@ -625,7 +626,7 @@ export function transitionHandoffStageTx(
       action: 'تغییر وضعیت ارجاع غرفه',
       targetType: 'pod_handoff',
       targetId: row.id,
-      summary: `تغییر وضعیت «${row.title_fa}» از ${row.stage} به ${derivedStage}`,
+      summary: `تغییر وضعیت «${row.title_fa}» از «${statusLabelFa(row.stage)}» به «${statusLabelFa(derivedStage)}»`,
       beforeJson: JSON.stringify({ stage: row.stage, actionState: row.action_state }),
       afterJson: JSON.stringify({ stage: derivedStage, actionState: nextCanonicalState }),
     });

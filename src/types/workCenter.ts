@@ -182,6 +182,16 @@ export interface WorkApprovalItem {
     acceptable: boolean;
     lines: Array<{ label: string; qty: number; unitPriceRial: number }>;
   };
+  /** The invoice behind the request, so that it can be judged where it is decided. */
+  document?: {
+    lines: Array<{ label: string; qty: number; unit: string; unitPriceRial: number; netRial: number }>;
+    lineDiscountRial: number;
+    discountRial: number;
+    taxRial: number;
+    /** When it is to be paid; not when the decision is due. */
+    paymentDueIso: string;
+    warehouseName?: string;
+  };
   onApproveEffectFa: string;
   onRejectEffectFa: string;
   canApprove: boolean;

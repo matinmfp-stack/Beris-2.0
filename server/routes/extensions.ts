@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Response } from 'express';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import {
   ACCOUNT_NAMES,
   assertJournalBalanced,
@@ -366,7 +367,7 @@ export function recallBatchTx(
       action: 'فراخوان / قرنطینه بچ',
       targetType: 'batch',
       targetId: batch.id,
-      summary: `تغییر وضعیت لات ${batch.lotNumber} به ${nextStatus} (${trace.affectedInvoices.length} فاکتور متأثر)`,
+      summary: `تغییر وضعیت لات ${batch.lotNumber} به «${statusLabelFa(nextStatus)}» (${trace.affectedInvoices.length} فاکتور متأثر)`,
     });
     return { batch, trace };
   });
@@ -1578,7 +1579,7 @@ export function registerExtensionRoutes(app: Express): void {
       action: 'به‌روزرسانی قول پرداخت',
       targetType: 'promise',
       targetId: existing.id,
-      summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به ${nextStatus}`,
+      summary: `تغییر وضعیت قول پرداخت ${existing.party_name} به «${statusLabelFa(nextStatus)}»`,
     });
     return { ok: true, status: nextStatus };
   };

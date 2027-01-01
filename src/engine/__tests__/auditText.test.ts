@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assistantRunSummary, docKindLabelFa, humanizeAuditText, roleLabelFa, shiftText } from '../auditText';
+import { assistantRunSummary, docKindLabelFa, humanizeAuditText, roleLabelFa, shiftText, statusLabelFa } from '../auditText';
 
 describe('audit text speaks the user\'s language', () => {
   it('names every role in Persian', () => {
@@ -42,6 +42,21 @@ describe('audit text speaks the user\'s language', () => {
     expect(humanizeAuditText('ایجاد پیش‌نویس order')).toBe('ایجاد پیش‌نویس سفارش');
     expect(humanizeAuditText('افزودن «سارا» با نقش salesperson')).toBe('افزودن «سارا» با نقش فروشنده');
     expect(humanizeAuditText('تفویض نقش accountant (سقف 10) به «مریم»')).toBe('تفویض نقش حسابدار (سقف 10) به «مریم»');
+  });
+
+  it('WRK-07: says what a document became in words, also in rows stored with its codes', () => {
+    expect(['in_flow', 'deposited', 'cleared', 'bounced', 'endorsed', 'pending_approval', 'handed_off', 'in_transit', 'kept'].map(statusLabelFa)).toEqual(
+      ['در جریان', 'خوابانده به بانک', 'وصول‌شده', 'برگشتی', 'واگذارشده', 'در انتظار تأیید', 'تحویل همکار', 'در حال ارسال', 'عمل‌شده']
+    );
+    expect(statusLabelFa('someday')).toBe('someday');
+    expect(humanizeAuditText('وضعیت چک 778 از in_flow به deposited تغییر یافت')).toBe('وضعیت چک 778 از «در جریان» به «خوابانده به بانک» تغییر یافت');
+    expect(humanizeAuditText('تغییر وضعیت «قیمت روغن» از draft به needs_review')).toBe('تغییر وضعیت «قیمت روغن» از «پیش‌نویس» به «نیازمند بررسی»');
+    expect(humanizeAuditText('PR-1001 -> approved (لازم است)')).toBe('PR-1001: تأییدشده (لازم است)');
+    expect(humanizeAuditText('حواله DLV-1003 -> delivered (2026-12-30)')).toBe('حواله DLV-1003: تحویل‌شده (2026-12-30)');
+    expect(humanizeAuditText('تغییر وضعیت لات LOT-7 به recalled (۲ فاکتور متأثر)')).toBe('تغییر وضعیت لات LOT-7 به «فراخوان‌شده» (۲ فاکتور متأثر)');
+    // A name or a reason in Latin letters is nobody's code.
+    expect(humanizeAuditText('فرستاده شد از open market به closed deal')).toBe('فرستاده شد از open market به closed deal');
+    expect(humanizeAuditText('PO-1 / GRN-1 / P-1 -> مطابق')).toBe('PO-1 / GRN-1 / P-1 -> مطابق');
   });
 
   it('leaves document numbers and other Latin text alone', () => {

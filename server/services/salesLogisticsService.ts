@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { type EffectivePermissionContext, isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
@@ -962,7 +963,7 @@ export function updateDeliveryStatusTx(
       action: 'به‌روزرسانی وضعیت تحویل',
       targetType: 'delivery_order',
       targetId: dlv.id,
-      summary: `حواله ${dlv.number} -> ${params.status} (${todayIsoDate()})`,
+      summary: `حواله ${dlv.number}: ${statusLabelFa(params.status)}`,
     });
 
     return { ok: true, id: dlv.id, status: params.status };

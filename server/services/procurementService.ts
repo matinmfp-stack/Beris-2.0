@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp, shareOfRial } from '../../src/engine/money.ts';
@@ -340,7 +341,7 @@ export function decidePurchaseRequisitionTx(
       action: params.decision === 'approve' ? 'تأیید درخواست خرید' : 'رد درخواست خرید',
       targetType: 'purchase_requisition',
       targetId: row.id,
-      summary: `${row.number} -> ${nextStatus}${reason ? ` (${reason})` : ''}`,
+      summary: `${row.number}: ${statusLabelFa(nextStatus)}${reason ? ` (${reason})` : ''}`,
       afterJson: sodAuditJson(sodException),
     });
 
@@ -1535,7 +1536,7 @@ export function runThreeWayMatchTx(
       action: existing ? 'بازبینی مجدد کنترل سه‌طرفه تدارکات' : 'کنترل سه‌طرفه تدارکات (3-Way Match)',
       targetType: 'three_way_match',
       targetId: id,
-      summary: `${po.number} / ${grn.number} / ${inv.number} -> ${status === 'matched' ? 'مطابق' : `${discrepancies.length} مغایرت`}`,
+      summary: `${po.number} / ${grn.number} / ${inv.number}: ${status === 'matched' ? 'مطابق' : `${discrepancies.length} مغایرت`}`,
     });
 
     return { id, status, toleranceBps: rawTolerance, discrepancies, summary };

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman } from '../../src/engine/money.ts';
 import { isWarehouseAllowedFailClosed } from '../../src/engine/authorization.ts';
@@ -203,7 +204,7 @@ export function resolveSupportTicketTx(
       action: 'به‌روزرسانی تیکت پشتیبانی',
       targetType: 'support_ticket',
       targetId: t.id,
-      summary: `${t.number} -> ${params.status}`,
+      summary: `${t.number}: ${statusLabelFa(params.status)}`,
     });
 
     return { ok: true, id: t.id, status: params.status };

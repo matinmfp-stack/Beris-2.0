@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // WRK-03: a button that does nothing is not offered, and what is said comes from the server's answer.
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invoiceStatusLabelFa, wasSentBack } from '../../engine/approvals.ts';
 import type { WorkApprovalItem, WorkCenterInboxItem } from '../../types/workCenter.ts';
@@ -99,5 +99,42 @@ describe('WRK-03: one name for each state', () => {
     expect(invoiceStatusLabelFa({ status: 'draft', approval: sent('returned') })).toBe('برگشت برای اصلاح');
     expect(invoiceStatusLabelFa({ status: 'rejected', approval: sent('rejected') })).toBe('ردشده');
     expect(wasSentBack({ status: 'draft', approval: sent('requested') })).toBe(false);
+  });
+});
+
+describe('WRK-07: the details are enough to decide, in words', () => {
+  const document = {
+    lines: [
+      { label: 'برنج هاشمی', qty: 12, unit: 'کیسه', unitPriceRial: 1_000_000, netRial: 12_000_000 },
+      { label: 'شکر', qty: 3, unit: 'بسته', unitPriceRial: 500_000, netRial: 1_500_000 },
+    ],
+    lineDiscountRial: 0, discountRial: 500_000, taxRial: 0, paymentDueIso: '2026-12-25', warehouseName: 'انبار الف',
+  };
+
+  it('shows the rows, the discount, the warehouse and the day of payment, and no internal code', () => {
+    panel(approval({ document }));
+    const rows = within(screen.getByRole('list', { name: 'ردیف‌های سند' })).getAllByRole('listitem').map((r) => r.textContent);
+    expect(rows[0]).toContain('برنج هاشمی');
+    expect(rows[0]).toContain('۱۲ کیسه × ۱۰۰٬۰۰۰ تومان');
+    expect(rows[0]).toContain('۱٬۲۰۰٬۰۰۰ تومان');
+    expect(rows).toHaveLength(2);
+    const text = window.document.body.textContent ?? '';
+    for (const part of ['تخفیف', '۵۰٬۰۰۰ تومان', 'انبار الف', 'روز پرداخت', '۱۴۰۵/۱۰/۰۴']) expect(text).toContain(part);
+    expect(text).not.toMatch(/InvoiceLifecycle|draft_invoice/);
+    expect(text).not.toContain('مالیات');
+  });
+
+  it('an entry of the history names the role in words and no record code', () => {
+    const activity = { id: 'a', actorId: 'u', actorName: 'سارا', actorRole: 'salesperson', actorType: 'human', eventType: 'x', entityType: 'invoice', entityId: 'inv_9', description: 'ثبت شد', scope: 'invoice', timestampIso: '2026-12-08T08:00:00Z', sourceRef: 'invoice:inv_9' };
+    render(
+      <WorkCenterDetailPanel
+        item={{ ...inboxItem(approval({})), kind: 'activity', sourceModule: 'AuditLog', approval: undefined, activity } as unknown as WorkCenterInboxItem}
+        users={[]} busy={false} errorMsg={null} onClose={vi.fn()} onTransitionTask={vi.fn()} onDecideApproval={vi.fn()} onHandoffAction={vi.fn()}
+        onRetryMission={vi.fn()} onDecideMission={vi.fn()} onMarkNotificationRead={vi.fn()}
+      />
+    );
+    const text = window.document.body.textContent ?? '';
+    expect(text).toContain('سارا (فروشنده)');
+    expect(text).not.toMatch(/AuditLog|inv_9|salesperson/);
   });
 });

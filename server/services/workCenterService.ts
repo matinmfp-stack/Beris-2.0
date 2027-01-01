@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { humanizeAuditText } from '../../src/engine/auditText.ts';
 import {
   invoiceConfirmPermissions,
   isWarehouseAllowedFailClosed,
@@ -217,6 +218,10 @@ function sanitizeIsoDate(input?: string | null): string | undefined {
   return undefined;
 }
 
+/** «۴۸۰ ساعت» says nothing to a person; from two days on, days do. */
+const spanFa = (hours: number): string =>
+  hours < 48 ? `${toPersianDigits(hours)} ساعت` : `${toPersianDigits(Math.round(hours / 24))} روز`;
+
 export function computeSlaInfo(params: {
   dueDateIso?: string;
   createdAtIso: string;
@@ -246,7 +251,7 @@ export function computeSlaInfo(params: {
   if (!params.dueDateIso) {
     return {
       status: 'none',
-      labelFa: waitingHours > 0 ? `${toPersianDigits(waitingHours)} ساعت در انتظار` : 'بدون موعد',
+      labelFa: waitingHours > 0 ? `${spanFa(waitingHours)} در انتظار` : 'بدون موعد',
       waitingHours,
       isEstimate: false,
       timezone: 'Asia/Tehran',
@@ -273,7 +278,7 @@ export function computeSlaInfo(params: {
     return {
       dueDateIso: due,
       status: 'overdue',
-      labelFa: `${toPersianDigits(overdueHours)} ساعت تأخیر`,
+      labelFa: `${spanFa(overdueHours)} تأخیر`,
       overdueHours,
       waitingHours,
       isEstimate: false,
@@ -296,7 +301,7 @@ export function computeSlaInfo(params: {
   return {
     dueDateIso: due,
     status: 'on_track',
-    labelFa: `${jalaliDateLabel(due)} (${toPersianDigits(Math.max(1, diffHours))} ساعت مانده)`,
+    labelFa: `${jalaliDateLabel(due)} (${spanFa(Math.max(1, diffHours))} مانده)`,
     remainingHours: Math.max(1, diffHours),
     waitingHours,
     isEstimate: false,
@@ -1182,6 +1187,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
     const draftRows = db
       .prepare("SELECT data_json, status FROM invoices WHERE business_id = ? AND status = 'draft' ORDER BY created_at DESC LIMIT 100")
       .all(actor.businessId) as Array<{ data_json: string; status: string }>;
+    const warehouses = getWarehousesMap(db, actor.businessId);
     const mayDecide = new Map<InvoiceRecord['type'], boolean>();
     const differences = loadPurchaseDifferences(db, actor.businessId);
     for (const r of draftRows) {
@@ -1236,6 +1242,14 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         policyNoteFa: blockedReasonFa ?? (withinShift ? 'سازگار با سیاست و شیفت فعال' : 'خارج از ساعت شیفت'),
         hasDiscrepancy: inv.grandTotalRial <= 0 || freeLines.length > 0 || difference !== undefined,
         ...(freeLines.length > 0 ? { zeroPriceLines: freeLines } : {}),
+        document: {
+          lines: inv.lines.map((l) => ({ label: l.description, qty: l.qty, unit: l.unit, unitPriceRial: l.unitPriceRial, netRial: l.netRial })),
+          lineDiscountRial: inv.lineDiscountTotalRial ?? 0,
+          discountRial: inv.invoiceDiscountRial ?? 0,
+          taxRial: inv.taxTotalRial ?? 0,
+          paymentDueIso: inv.dueDateIso,
+          warehouseName: inv.warehouseId ? warehouses.get(inv.warehouseId)?.name : undefined,
+        },
         // The order's prices are for those who decide, not for everybody who may see that the draft exists.
         ...(difference && canDecide
           ? {
@@ -1257,8 +1271,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         requiresSecondApprover: selfBlocked,
         documentStage: 'pending_approval',
         scopeWarehouseId: inv.warehouseId,
+        // No due day: the invoice has a day of payment, the decision has none.
         createdAtIso: inv.createdAt,
-        dueDateIso: inv.dueDateIso,
         priority: inv.grandTotalRial >= 50_000_000 || !canApprove ? 'high' : 'medium',
       });
     }
@@ -1306,7 +1320,6 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         requiresSecondApprover: false,
         documentStage: 'pending',
         createdAtIso: item.createdAt,
-        dueDateIso: item.dueDateIso,
         priority: locked ? 'high' : 'medium',
       });
     }
@@ -2379,7 +2392,7 @@ export function listWorkActivity(
       eventType: r.action,
       entityType: r.target_type,
       entityId: r.target_id,
-      description: r.summary,
+      description: humanizeAuditText(r.summary),
       scope: r.target_type,
       timestampIso: r.timestamp_iso,
       sourceRef: `${r.target_type}:${r.target_id}`,

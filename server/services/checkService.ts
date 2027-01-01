@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { statusLabelFa } from '../../src/engine/auditText.ts';
 import {
   assertPeriodNotLocked,
   createReversalJournal,
@@ -285,7 +286,7 @@ export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: Chan
     action: STEP_ACTION,
     targetType: 'check',
     targetId: check.id,
-    summary: `وضعیت چک ${check.serialNumber} از ${row.status} به ${nextStatus} تغییر یافت${reopens ? ` (${reason}، ${jalaliDateLabel(actionDateIso)})` : ''}`,
+    summary: `وضعیت چک ${check.serialNumber} از «${statusLabelFa(String(row.status))}» به «${statusLabelFa(String(nextStatus))}» تغییر یافت${reopens ? ` (${reason}، ${jalaliDateLabel(actionDateIso)})` : ''}`,
     beforeJson: JSON.stringify({ status: row.status, version: row.version ?? 1 }),
     afterJson: JSON.stringify({ status: nextStatus, endorsedToPartyId: givenOnTo, ...(reopens ? { reason, dateIso: actionDateIso } : {}) }),
   });
@@ -372,7 +373,7 @@ export function stepBackCheckTx(
       action: previous === 'cancelled' ? 'ابطال چک' : 'اصلاح آخرین گام چک',
       targetType: 'check',
       targetId: row.id,
-      summary: `چک ${row.serial_number} (${row.party_name}) به مبلغ ${formatToman(Number(row.amount_rial))} از ${row.status} به ${previous} برگردانده شد (${reason})`,
+      summary: `چک ${row.serial_number} (${row.party_name}) به مبلغ ${formatToman(Number(row.amount_rial))} از «${statusLabelFa(String(row.status))}» به «${statusLabelFa(previous)}» برگردانده شد (${reason})`,
       beforeJson: JSON.stringify({ status: row.status }),
       afterJson: JSON.stringify({ status: previous, reason, reversalEntryId: reversal?.id ?? null }),
     });

@@ -12,6 +12,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
+import { roleLabelFa } from '../../engine/auditText.ts';
 import { jalaliDateLabel } from '../../engine/jalali.ts';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
@@ -24,6 +25,7 @@ import type {
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { SaleCreditLine } from '../os/SaleCreditLine.tsx';
+import { ApprovalDocument } from './ApprovalDocument.tsx';
 import { PurchaseDifference } from './PurchaseDifference.tsx';
 
 export interface WorkCenterDetailPanelProps {
@@ -122,6 +124,22 @@ export function WorkCenterDetailPanel({
     onClose();
   };
 
+  const kindLabel = (shown: WorkCenterInboxItem): string => {
+    if (shown.kind === 'approval') {
+      if (shown.approval?.domainKind === 'ocr_review') return t('عکس سند', 'Scanned document');
+      if (shown.approval?.domainKind === 'payroll_run') return t('لیست حقوق', 'Payroll');
+      if (shown.approval?.domainKind === 'pod_handoff') return t('تحویل کار', 'Handoff');
+      return shown.approval?.subtitle ?? t('فاکتور', 'Invoice');
+    }
+    return {
+      task: t('وظیفه', 'Task'),
+      handoff: t('تحویل کار', 'Handoff'),
+      ai_mission: t('مأموریت دستیار', 'AI mission'),
+      notification: t('اعلان', 'Notification'),
+      activity: t('رویداد', 'Event'),
+    }[shown.kind];
+  };
+
   const requireReason = (minLen = 2) => {
     const clean = reason.trim();
     if (clean.length < minLen) {
@@ -133,7 +151,7 @@ export function WorkCenterDetailPanel({
   };
 
   const subtitle = item
-    ? `${item.sourceModule} · ${item.orgScope} · ${item.statusLabelFa}`
+    ? `${kindLabel(item)} · ${item.orgScope} · ${item.statusLabelFa}`
     : undefined;
 
   const activeError = localError || errorMsg;
@@ -314,6 +332,8 @@ export function WorkCenterDetailPanel({
                   {t('علت ارجاع به شما', 'Why assigned')}: {item.approval.whyAssignedFa}
                 </div>
               </section>
+
+              {item.approval.document && <ApprovalDocument key={item.id} document={item.approval.document} />}
 
               <section className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
                 <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
@@ -757,7 +777,7 @@ export function WorkCenterDetailPanel({
             <div className="space-y-2">
               <p className="text-[var(--text-primary)] leading-relaxed">{item.activity.description}</p>
               <div className="text-[var(--text-secondary)] tabular-nums">
-                {item.activity.actorName} ({item.activity.actorRole}) · {item.activity.sourceRef}
+                {item.activity.actorName} ({isEn ? item.activity.actorRole : roleLabelFa(item.activity.actorRole)})
               </div>
             </div>
           )}
