@@ -48,6 +48,7 @@ import { addToBatchTx, requireLot, takeFromBatchesTx, warehouseStockQty } from '
 import { assertKeepsStock, SELL_BY_INVOICE_FA } from './catalogKindService.ts';
 import { deliveryWaitingCostRial } from './deliveryCostService.ts';
 import { consumeLayersTx } from './inventoryAdjustmentService.ts';
+import { parsePurchaseDifference, purchaseCheckedPerson } from './purchaseDifferenceService.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { applyReceiptCostDifferenceTx, undoReceiptCostDifferenceTx } from './receiptCostService.ts';
 import { afterQualityControl, assertMatchesOwnReceipt, assertNoReceiptConflict, assertReceiptNotInvoiced, type ReceiptLine } from './receiptLinkService.ts';
@@ -1640,6 +1641,8 @@ export function confirmDraftInvoiceTx(
     originalInvoiceId?: string;
     withoutOriginalInvoice?: boolean;
     separateFromReturns?: boolean;
+    /** Why a purchase bill is posted although it differs from its order or receipt. */
+    acceptedDifferenceReason?: string;
   }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
@@ -1692,6 +1695,7 @@ export function confirmDraftInvoiceTx(
       if (purchase) inv.originalInvoiceId = purchase.id;
     }
 
+    let acceptedDifference: InvoiceRecord['acceptedDifference'];
     if (inv.type === 'purchase' && inv.inventoryReceiptManaged && !assertMatchesOwnReceipt(db, actor.businessId, inv)) {
       const match = db
         .prepare(
@@ -1718,15 +1722,22 @@ export function confirmDraftInvoiceTx(
         throw new HttpServiceError(409, 'پیش از تأیید مالی فاکتور خرید، کنترل سه‌طرفه PO/GRN/فاکتور را اجرا کنید.');
       }
       if (match.status !== 'matched') {
-        let discrepancyCount = 0;
-        try {
-          discrepancyCount = (JSON.parse(match.discrepancy_json) as unknown[]).length;
-        } catch {
-          discrepancyCount = 0;
+        const difference = parsePurchaseDifference(match.discrepancy_json);
+        const reason = String(params.acceptedDifferenceReason ?? '').trim().slice(0, 400);
+        if (!difference.acceptable || reason.length < 3) {
+          throw new HttpServiceError(
+            409,
+            `این فاکتور با سفارش یا رسید یکی نیست. ${difference.notes.join(' ')} ${
+              difference.acceptable
+                ? 'در صندوق تأییدها اختلاف را با نوشتن دلیل بپذیرید، تعداد و قیمت را اصلاح کنید، یا سند را رد کنید.'
+                : 'فاکتورِ کالایی که نرسیده پذیرفته نمی‌شود؛ در صندوق تأییدها تعداد را اصلاح کنید یا سند را رد کنید.'
+            }`,
+            { discrepancyCount: difference.notes.length, purchaseDifference: difference }
+          );
         }
-        throw new HttpServiceError(409, 'فاکتور خرید دارای مغایرت است و تا رفع مغایرت یا ثبت استثنای مجاز قابل تأیید نیست.', {
-          discrepancyCount,
-        });
+        acceptedDifference = {
+          reason, notes: difference.notes, byUserId: actor.userId, byName: actor.name, atIso: new Date().toISOString(),
+        };
       }
 
       let summary: Record<string, unknown> = {};
@@ -1760,7 +1771,7 @@ export function confirmDraftInvoiceTx(
       amountRial: inv.grandTotalRial,
       warehouseId: inv.warehouseId,
       customerGroupId: loadCustomerGroup(db, actor.businessId, inv.partyId),
-      creatorUserId: inv.createdBy,
+      creatorUserId: purchaseCheckedPerson(inv, actor.userId, Boolean(acceptedDifference)),
     });
 
     const nowIso = new Date().toISOString();
@@ -1777,6 +1788,7 @@ export function confirmDraftInvoiceTx(
     let updated: InvoiceRecord = {
       ...inv,
       ...(inv.type === 'sale_return' && params.originalInvoiceId ? { originalInvoiceId: params.originalInvoiceId } : {}),
+      ...(acceptedDifference ? { acceptedDifference } : {}),
       status: 'confirmed',
       approval: undefined,
       number: confirmedNumber,
@@ -1810,7 +1822,9 @@ export function confirmDraftInvoiceTx(
       action: 'تأیید و ثبت فاکتور',
       targetType: 'invoice',
       targetId: updated.id,
-      summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}`,
+      summary: `تأیید پیش‌نویس و ثبت سند ${updated.number} (${formatToman(updated.grandTotalRial)})${noEntryNote(updated)}${
+        acceptedDifference ? ` — اختلاف با سفارش یا رسید پذیرفته شد: ${acceptedDifference.reason}` : ''
+      }`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: updated.id,
@@ -1819,6 +1833,7 @@ export function confirmDraftInvoiceTx(
         cogsTotalRial: updated.cogsTotalRial ?? 0,
         receiptCostDifference: updated.receiptCostDifference,
         version: nextVersion,
+        ...(acceptedDifference ? { acceptedDifference } : {}),
         ...sodAudit(sodException),
       }),
     });

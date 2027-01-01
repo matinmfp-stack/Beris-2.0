@@ -23,6 +23,7 @@ import type {
 } from '../../types/workCenter.ts';
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
+import { PurchaseDifference } from './PurchaseDifference.tsx';
 
 export interface WorkCenterDetailPanelProps {
   item: WorkCenterInboxItem | null;
@@ -37,7 +38,9 @@ export interface WorkCenterDetailPanelProps {
     entityId: string;
     decision: 'approve' | 'reject' | 'request_changes';
     reason?: string;
+    acceptDifference?: boolean;
   }) => Promise<void | boolean>;
+  onCorrectPurchase?: (invoiceId: string, lines: Array<{ qty: number; unitPriceRial: number }>) => Promise<void | boolean>;
   onHandoffAction: (
     itemId: string,
     op: 'accept' | 'reject' | 'reassign' | 'return' | 'start' | 'complete',
@@ -67,6 +70,7 @@ export function WorkCenterDetailPanel({
   onClose,
   onTransitionTask,
   onDecideApproval,
+  onCorrectPurchase,
   onHandoffAction,
   onRetryMission,
   onDecideMission,
@@ -131,6 +135,11 @@ export function WorkCenterDetailPanel({
     : undefined;
 
   const activeError = localError || errorMsg;
+  const errorRef = useRef<HTMLDivElement>(null);
+  // The message stands above the details; on a phone the button that caused it is a screen below.
+  useEffect(() => {
+    if (activeError) errorRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [activeError]);
 
   return (
     <ContextualPanel
@@ -144,6 +153,7 @@ export function WorkCenterDetailPanel({
         <div className="space-y-5 text-xs">
           {activeError && (
             <div
+              ref={errorRef}
               role="alert"
               className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 text-[var(--status-danger)] px-3.5 py-2.5 flex items-start gap-2 font-medium"
             >
@@ -330,10 +340,21 @@ export function WorkCenterDetailPanel({
                 </div>
               </section>
 
+              {item.approval.purchaseDifference && onCorrectPurchase && (
+                <PurchaseDifference
+                  key={`${item.id}:${JSON.stringify(item.approval.purchaseDifference.lines)}`}
+                  difference={item.approval.purchaseDifference}
+                  busy={busy}
+                  onCorrect={(lines) => submit(() => onCorrectPurchase(item.approval!.entityId, lines))}
+                />
+              )}
+
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
                 {(item.approval.canReject || item.approval.canRequestChanges) && <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {t('دلیل رد یا برگشت برای اصلاح (الزامی)', 'Reason for rejecting or returning (required)')}
+                    {item.approval.purchaseDifference?.acceptable
+                      ? t('دلیل پذیرش اختلاف، رد یا برگشت برای اصلاح (الزامی)', 'Reason for accepting, rejecting or returning (required)')
+                      : t('دلیل رد یا برگشت برای اصلاح (الزامی)', 'Reason for rejecting or returning (required)')}
                   </span>
                   <textarea
                     rows={2}
@@ -347,26 +368,33 @@ export function WorkCenterDetailPanel({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy || (item.approval.domainKind === 'ocr_review' ? !onOpenRelatedModule : !item.approval.canApprove)}
+                    disabled={busy || (item.approval.domainKind === 'ocr_review' ? !onOpenRelatedModule : !item.approval.canApprove) || item.approval.purchaseDifference?.acceptable === false}
                     onClick={async () => {
                       // A photo is checked field by field on its own page; it is never approved from here.
                       if (item.approval!.domainKind === 'ocr_review') {
                         onOpenRelatedModule?.(item);
                         return;
                       }
+                      const acceptDifference = Boolean(item.approval!.purchaseDifference);
+                      if (acceptDifference && !requireReason(3)) return;
                       await submit(() =>
                         onDecideApproval({
                           domainKind: item.approval!.domainKind,
                           entityId: item.approval!.entityId,
                           decision: 'approve',
                           reason: reason.trim() || undefined,
+                          ...(acceptDifference ? { acceptDifference } : {}),
                         })
                       );
                     }}
                     className="min-h-[40px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>{item.approval.domainKind === 'ocr_review' ? t('بررسی عکس', 'Review photo') : t('تأیید نهایی', 'Approve')}</span>
+                    <span>{item.approval.domainKind === 'ocr_review'
+                      ? t('بررسی عکس', 'Review photo')
+                      : item.approval.purchaseDifference
+                        ? t('پذیرش اختلاف و ثبت', 'Accept the difference and post')
+                        : t('تأیید نهایی', 'Approve')}</span>
                   </button>
                   {item.approval.canRequestChanges && <button
                     type="button"

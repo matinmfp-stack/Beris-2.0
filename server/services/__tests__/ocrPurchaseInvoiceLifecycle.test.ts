@@ -196,7 +196,7 @@ describe('OCR supplier purchase invoice lifecycle', () => {
     });
     expect(match.status).toBe('discrepancy');
     expect(() => confirmDraftInvoiceTx(db!, { actor, invoiceId: draft.id }))
-      .toThrow('فاکتور خرید دارای مغایرت است و تا رفع مغایرت یا ثبت استثنای مجاز قابل تأیید نیست.');
+      .toThrow('این فاکتور با سفارش یا رسید یکی نیست.');
     const stored = db.prepare('SELECT status FROM invoices WHERE id = ?').get(draft.id) as { status: string };
     const journal = db.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number };
     expect(stored.status).toBe('draft');

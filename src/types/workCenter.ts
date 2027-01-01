@@ -170,6 +170,12 @@ export interface WorkApprovalItem {
   policyCompatible: boolean;
   policyNoteFa: string;
   hasDiscrepancy: boolean;
+  /** A supplier's bill that differs from its order or receipt, with the rows as they stand on the bill. */
+  purchaseDifference?: {
+    notes: string[];
+    acceptable: boolean;
+    lines: Array<{ label: string; qty: number; unitPriceRial: number }>;
+  };
   onApproveEffectFa: string;
   onRejectEffectFa: string;
   canApprove: boolean;

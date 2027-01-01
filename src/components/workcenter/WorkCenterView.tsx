@@ -771,16 +771,28 @@ export function WorkCenterView({
           entityId: string;
           decision: 'approve' | 'reject' | 'request_changes';
           reason?: string;
+          acceptDifference?: boolean;
         }) =>
           runMutation(
             () =>
               authedMutate(
-                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.reason ?? ''}`,
+                `approval:${payload.domainKind}:${payload.entityId}:${payload.decision}:${payload.acceptDifference ?? ''}:${payload.reason ?? ''}`,
                 '/api/work-center/approvals/decision',
                 payload
               ),
             (answer) =>
               (answer as { statusMessage?: string } | null)?.statusMessage ?? t('تصمیم ثبت شد.', 'Decision recorded.')
+          )
+        }
+        onCorrectPurchase={(invoiceId, lines) =>
+          runMutation(
+            () =>
+              authedMutate(
+                `correct_purchase:${invoiceId}:${JSON.stringify(lines)}`,
+                `/api/work-center/approvals/${invoiceId}/correct`,
+                { lines }
+              ),
+            (answer) => (answer as { statusMessage?: string } | null)?.statusMessage ?? t('فاکتور اصلاح شد.', 'The bill was corrected.')
           )
         }
         onHandoffAction={(itemId, op, payload) =>

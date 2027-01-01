@@ -437,6 +437,10 @@ export interface InvoiceRecord extends ComputedInvoice {
   reversedByEntryId?: string;
   /** Why it was taken back and by whom; documents reversed before this was recorded do not have it. */
   reversal?: { reason: string; byUserId: string; byName: string; atIso: string };
+  /** A purchase bill that differed from its order or receipt and was posted anyway: what differed, why, and by whom. */
+  acceptedDifference?: { reason: string; notes: string[]; byUserId: string; byName: string; atIso: string };
+  /** Who last corrected the amounts of a purchase draft; they may not accept what still differs. */
+  linesCorrectedBy?: string;
   moadianStatus?: MoadianPrepResult;
   version?: number;
   updatedAt?: string;

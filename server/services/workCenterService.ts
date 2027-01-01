@@ -68,6 +68,7 @@ import {
   type LifecycleActor,
 } from './invoiceLifecycleService.ts';
 import { transitionPayrollRunTx } from './osOperationsService.ts';
+import { loadPurchaseDifferences, purchaseCheckedPerson } from './purchaseDifferenceService.ts';
 import {
   assertActorPermission,
   assertCanPrepareInvoice,
@@ -1177,6 +1178,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
       .prepare("SELECT data_json, status FROM invoices WHERE business_id = ? AND status = 'draft' ORDER BY created_at DESC LIMIT 100")
       .all(actor.businessId) as Array<{ data_json: string; status: string }>;
     const mayDecide = new Map<InvoiceRecord['type'], boolean>();
+    const differences = loadPurchaseDifferences(db, actor.businessId);
     for (const r of draftRows) {
       const inv = safeJsonParse<InvoiceRecord | null>(r.data_json, null);
       if (!inv || !awaitsApproval(inv)) continue;
@@ -1191,7 +1193,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
           amountRial: inv.grandTotalRial,
           warehouseId: inv.warehouseId,
           customerGroupId: partyFacts.get(inv.partyId)?.grp || undefined,
-          creatorUserId: inv.createdBy,
+          creatorUserId: purchaseCheckedPerson(inv, actor.userId, differences.has(inv.id)),
         });
       } catch (err) {
         if (!(err instanceof HttpServiceError)) throw err;
@@ -1205,6 +1207,7 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         canDecide = allowed(() => assertMayDecideInvoice(db, actor, inv.type));
         mayDecide.set(inv.type, canDecide);
       }
+      const difference = differences.get(inv.id);
       list.push({
         id: `draft_invoice:${inv.id}`,
         domainKind: 'draft_invoice',
@@ -1225,8 +1228,19 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
             : `افزایش درآمد / مطالبات به مبلغ ${formatToman(inv.grandTotalRial)}`,
         policyCompatible: canApprove,
         policyNoteFa: blockedReasonFa ?? (withinShift ? 'سازگار با سیاست و شیفت فعال' : 'خارج از ساعت شیفت'),
-        hasDiscrepancy: inv.grandTotalRial <= 0,
-        onApproveEffectFa: 'فاکتور در دفتر ثبت می‌شود و موجودی انبار تغییر می‌کند.',
+        hasDiscrepancy: inv.grandTotalRial <= 0 || difference !== undefined,
+        // The order's prices are for those who decide, not for everybody who may see that the draft exists.
+        ...(difference && canDecide
+          ? {
+              purchaseDifference: {
+                ...difference,
+                lines: inv.lines.map((l) => ({ label: l.description, qty: l.qty, unitPriceRial: l.unitPriceRial })),
+              },
+            }
+          : {}),
+        onApproveEffectFa: inv.inventoryReceiptManaged
+          ? 'فاکتور در دفتر ثبت می‌شود؛ کالا با رسید وارد انبار می‌شود و دوباره اضافه نمی‌شود.'
+          : 'فاکتور در دفتر ثبت می‌شود و موجودی انبار تغییر می‌کند.',
         onRejectEffectFa: `سند از این فهرست بیرون می‌رود، ثبت نمی‌شود و ${requesterName} دلیل شما را می‌بیند. تا دوباره فرستاده نشود، کسی نمی‌تواند آن را تأیید کند.`,
         canApprove,
         canReject: canDecide,
@@ -1551,6 +1565,8 @@ export function decideApprovalTx(
     entityId: string;
     decision: 'approve' | 'reject' | 'request_changes';
     reason?: string;
+    /** The reason is why a purchase bill is posted although it differs from its order or receipt. */
+    acceptDifference?: boolean;
   }
 ): ApprovalDecisionResult {
   return runInTransaction(db, () => {
@@ -1589,7 +1605,11 @@ export function decideApprovalTx(
 
       if (params.decision === 'approve') {
         // Ceiling, shift and maker-checker are enforced inside the confirm step itself.
-        const { invoice } = confirmDraftInvoiceTx(db, { actor, invoiceId: params.entityId });
+        const { invoice } = confirmDraftInvoiceTx(db, {
+          actor,
+          invoiceId: params.entityId,
+          acceptedDifferenceReason: params.acceptDifference ? reason : undefined,
+        });
         return {
           ok: true,
           statusMessage: `فاکتور ${invoice.number} تأیید و در دفتر ثبت شد.`,

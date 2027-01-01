@@ -10,6 +10,7 @@ import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { db } from '../db.ts';
 import { HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { createPodHandoffTx } from '../services/osOperationsService.ts';
+import { correctPurchaseDraftTx } from '../services/purchaseDifferenceService.ts';
 import { executeIdempotentMutation } from '../services/transaction.ts';
 import {
   actOnHandoffTx,
@@ -185,7 +186,7 @@ export function registerWorkCenterRoutes(app: Express): void {
   app.post('/api/work-center/approvals/decision', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { domainKind, entityId, decision, reason } = req.body ?? {};
+    const { domainKind, entityId, decision, reason, acceptDifference } = req.body ?? {};
     if (!domainKind || !entityId || !['approve', 'reject', 'request_changes'].includes(String(decision))) {
       res.status(400).json({ error: 'اطلاعات تصمیم تأیید ناقص یا نامعتبر است.' });
       return;
@@ -206,6 +207,7 @@ export function registerWorkCenterRoutes(app: Express): void {
               entityId: String(entityId),
               decision: String(decision) as 'approve' | 'reject' | 'request_changes',
               reason: typeof reason === 'string' ? reason : undefined,
+              acceptDifference: acceptDifference === true,
             }
           ),
         }),
@@ -213,6 +215,31 @@ export function registerWorkCenterRoutes(app: Express): void {
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       sendRouteError(res, err, 'خطا در ثبت تصمیم تأیید.');
+    }
+  });
+
+  // A purchase draft that differs from its order or receipt: correct the quantity or price and compare again.
+  app.post('/api/work-center/approvals/:invoiceId/correct', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: correctPurchaseDraftTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            { invoiceId: String(req.params.invoiceId), lines: req.body?.lines }
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در اصلاح پیش‌نویس فاکتور خرید.');
     }
   });
 
