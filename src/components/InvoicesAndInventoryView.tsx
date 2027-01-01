@@ -516,9 +516,9 @@ export function ReportsView({
           <div className="text-xl font-bold mt-2 tabular-nums">{formatToman(pnl.netSalesRial)}</div>
         </div>
         <div className="soft-card p-4">
-          <div className="text-xs text-[var(--text-secondary)]">جمع خرید کالا و هزینه‌ها</div>
+          <div className="text-xs text-[var(--text-secondary)]">بهای کالای فروش‌رفته و هزینه‌ها</div>
           <div className="text-xl font-bold mt-2 tabular-nums text-[var(--status-danger)]">
-            {formatToman(pnl.purchasesRial + pnl.expensesRial)}
+            {formatToman(pnl.netSalesRial - pnl.operatingProfitRial)}
           </div>
         </div>
         <div className="soft-card p-4">
