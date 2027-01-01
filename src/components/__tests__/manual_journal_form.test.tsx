@@ -67,8 +67,11 @@ it('FIN-03: a payroll amount that cannot be read stops the list instead of becom
       onCreatePayrollRun={create}
     />
   );
-  fireEvent.change(screen.getByLabelText(/اضافه‌کار پیش‌فرض/), { target: { value: '12.5' } });
+  const overtime = screen.getByLabelText('اضافه‌کار مریم (تومان)');
+  fireEvent.change(overtime, { target: { value: '12.55' } });
+  fireEvent.blur(overtime);
   fireEvent.click(screen.getByRole('button', { name: 'ایجاد لیست حقوق ماه' }));
-  await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringContaining('اضافه‌کار')));
+  await waitFor(() => expect(document.activeElement).toBe(overtime));
+  expect(screen.getByRole('alert').textContent).toBeTruthy();
   expect(create).not.toHaveBeenCalled();
 });
