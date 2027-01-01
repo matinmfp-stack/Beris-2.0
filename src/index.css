@@ -1160,6 +1160,9 @@ body {
   transition: color 150ms ease, background-color 150ms ease;
 }
 .details-toggle:hover { color: var(--text-primary); background: color-mix(in srgb, var(--bg-surface-muted) 60%, transparent); }
+@media (pointer: coarse) {
+  .details-toggle { min-height: 44px; }
+}
 .details-toggle svg { transition: transform 200ms var(--ease-out-soft); }
 .details-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 

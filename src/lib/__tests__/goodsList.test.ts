@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { InventoryMovement, InvoiceRecord, Product } from '../../engine/types.ts';
 import {
   daysOfStockLeft,
+  stockLastsWords,
   findGoods,
   goodsCounts,
   goodsIndexOf,
@@ -198,5 +199,20 @@ describe('what a movement is called', () => {
     for (const movementType of ['transfer_in', 'transfer_out', 'reservation', 'release', 'return', 'damage', 'adjustment'] as const) {
       expect(movementWords(movement({ movementType }))).not.toMatch(/[a-z_]/i);
     }
+  });
+});
+
+describe('How long the stock lasts, in words', () => {
+  it('says the days when that is a useful number', () => {
+    expect(stockLastsWords(15)).toBe('با همین فروش، موجودی حدود ۱۵ روز دیگر می‌ماند.');
+  });
+  it('does not count out years of days', () => {
+    expect(stockLastsWords(2025)).toBe('با همین فروش، موجودی بیش از یک سال می‌ماند.');
+  });
+  it('does not say zero days', () => {
+    expect(stockLastsWords(0)).toBe('با همین فروش، موجودی کمتر از یک روز می‌ماند.');
+  });
+  it('says nothing when nothing sold or nothing is left', () => {
+    expect(stockLastsWords(null)).toBeNull();
   });
 });

@@ -2063,7 +2063,7 @@ function answerByRules(
               })
               .join('\n'),
         toolsUsed,
-        suggestedActions: [{ label: lang === 'en' ? 'Open Inventory' : 'مدیریت انبار و بچ‌ها', targetSection: 'business', targetSubTab: 'inventory' }],
+        suggestedActions: [{ label: lang === 'en' ? 'Open Inventory' : 'رفتن به کالا و انبار', targetSection: 'business', targetSubTab: 'inventory' }],
       };
     }
     const res = rawRes as {
@@ -2077,7 +2077,7 @@ function answerByRules(
         res.products.length > 0 ? `: ${res.products.map((x) => `${x.name} (${x.stockQty === null ? 'خدمت' : `${toPersianDigits(x.stockQty)} ${x.unit}`})`).join('، ')}` : ''
       }. همچنین ${toPersianDigits(res.expiringBatchesNext60Days.length)} بچ در ۶۰ روز آینده منقضی می‌شود.`,
       toolsUsed,
-      suggestedActions: [{ label: lang === 'en' ? 'Open Inventory' : 'مدیریت انبار و بچ‌ها', targetSection: 'business', targetSubTab: 'inventory' }],
+      suggestedActions: [{ label: lang === 'en' ? 'Open Inventory' : 'رفتن به کالا و انبار', targetSection: 'business', targetSubTab: 'inventory' }],
     };
   }
 

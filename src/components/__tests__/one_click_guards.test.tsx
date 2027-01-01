@@ -79,7 +79,8 @@ afterEach(() => {
 describe('stock buttons', () => {
   const catalogue = (over: Partial<Parameters<typeof ProductCatalogView>[0]> = {}) => (
     <ProductCatalogView
-      workspace={workspaceWith({ products: [product], productSuppliers: [supplierLink] })}
+      // A person who works with purchase prices: the one who is offered the supplier buttons.
+      workspace={workspaceWith({ products: [product], productSuppliers: [supplierLink], authContext: { active: true, businessId: 'biz_1', userId: 'usr_1', permissions: [], scopes: { costPriceAllowed: true, customerScope: 'all' } } })}
       searchQuery=""
       onOrderRestock={vi.fn()}
       onAddProduct={vi.fn()}
@@ -108,8 +109,8 @@ describe('stock buttons', () => {
   it('turn a double click on the product page into one adjustment, and say when it fails', async () => {
     const { save, fail } = pendingSave();
     render(catalogue({ onAdjustStock: save, initialSelectedProductId: 'prd_1' }));
-    clickTwice(screen.getByRole('button', { name: /خروج ۱/ }));
-    fireEvent.click(screen.getByRole('button', { name: /ورود ۱/ }));
+    clickTwice(screen.getByRole('button', { name: 'کاهش موجودی چای' }));
+    fireEvent.click(screen.getByRole('button', { name: 'افزایش موجودی چای' }));
     expect(save).toHaveBeenCalledTimes(1);
     await act(async () => fail(new Error('انبار مشخص نیست')));
     expect(screen.getByRole('alert').textContent).toContain('انبار مشخص نیست');

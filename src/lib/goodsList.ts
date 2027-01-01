@@ -167,6 +167,14 @@ export function daysOfStockLeft(stockQty: number, soldInDays: number, days = 30)
   return Math.floor((stockQty * days) / soldInDays);
 }
 
+/** The sentence for `daysOfStockLeft`: the days when that is a useful number, never years counted out in days. */
+export function stockLastsWords(days: number | null): string | null {
+  if (days === null) return null;
+  if (days > 365) return 'با همین فروش، موجودی بیش از یک سال می‌ماند.';
+  if (days < 1) return 'با همین فروش، موجودی کمتر از یک روز می‌ماند.';
+  return `با همین فروش، موجودی حدود ${formatNumberFa(days)} روز دیگر می‌ماند.`;
+}
+
 const MOVEMENT_WORDS: Record<InventoryMovement['movementType'], string> = {
   purchase_receipt: 'خرید',
   sale_deduction: 'فروش',

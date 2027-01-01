@@ -35,8 +35,8 @@ async function openAs(role: keyof typeof ROLES) {
 
 describe('SHL-08: the business pages open on, and offer, what the role works with', () => {
   it.each([
-    ['buyer', 'purchases', ['خرید', 'انبار و بچ', 'طرف‌حساب‌ها']],
-    ['warehouse', 'inventory', ['خرید', 'انبار و بچ', 'طرف‌حساب‌ها']],
+    ['buyer', 'purchases', ['خرید', 'کالا و انبار', 'طرف‌حساب‌ها']],
+    ['warehouse', 'inventory', ['خرید', 'کالا و انبار', 'طرف‌حساب‌ها']],
     ['sales', 'sales', ['فروش', 'طرف‌حساب‌ها', 'چک‌ها', 'دریافتنی و تسویه']],
     ['hr', 'hr_assets', ['پرسنل و دارایی‌ها']],
   ] as const)('%s', async (role, page, tabs) => {

@@ -451,10 +451,10 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
 
     // Drill into product detail
     fireEvent.click(screen.getByRole('button', { name: workspace.products[0].name }));
-    expect(screen.getByText('سطوح قیمت‌گذاری و تحلیل سود ناخالص')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'قیمت‌ها' })).toBeTruthy();
     expect(screen.getByText('نیتریل بدون پودر')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'ویرایش کامل کالا' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ویرایش کالا' }));
     expect(onEditProduct).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'تأمین طب سپهر' }));

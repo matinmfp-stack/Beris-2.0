@@ -2664,7 +2664,7 @@ export default function App() {
                         {[
                           { id: 'sales', label: i18n.t('فروش', 'Sales'), icon: FileText, targetSection: 'business' as const },
                           { id: 'purchases', label: i18n.t('خرید', 'Purchases'), icon: ShoppingBag, targetSection: 'business' as const },
-                          { id: 'inventory', label: i18n.t('انبار و بچ', 'Inventory'), icon: Package, targetSection: 'business' as const },
+                          { id: 'inventory', label: i18n.t('کالا و انبار', 'Goods & stock'), icon: Package, targetSection: 'business' as const },
                           { id: 'parties', label: i18n.t('طرف‌حساب‌ها', 'Parties'), icon: Briefcase, targetSection: 'business' as const },
                           { id: 'checks', label: i18n.t('چک‌ها', 'Checks'), icon: CreditCard, targetSection: 'finance' as const },
                           { id: 'receivables', label: i18n.t('دریافتنی و تسویه', 'Receivables'), icon: Users, targetSection: 'finance' as const },
@@ -2687,7 +2687,7 @@ export default function App() {
                                   navigateTo('finance', tab.id);
                                 }
                               }}
-                              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                              className={`min-h-11 sm:min-h-[38px] px-3.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
                                 active
                                   ? 'bg-[var(--brand-primary)] text-white shadow-sm'
                                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -2801,7 +2801,7 @@ export default function App() {
                         onEditProduct={(product) => setProductModalState({ open: true, product })}
                         onSaveSupplierLink={async (productId, payload) => {
                           await apiMutate(`/api/products/${productId}/suppliers`, 'POST', payload, 'ثبت تأمین‌کننده کالا');
-                          showToast(i18n.t('تأمین‌کننده به کالا متصل شد ✓', 'Supplier linked to product ✓'));
+                          showToast(i18n.t('تأمین‌کننده برای این کالا ثبت شد ✓', 'Supplier saved for this product ✓'));
                         }}
                         onDeleteSupplierLink={async (productId, linkId) => {
                           await apiMutate(`/api/products/${productId}/suppliers/${linkId}`, 'DELETE', undefined, 'حذف اتصال تأمین‌کننده');

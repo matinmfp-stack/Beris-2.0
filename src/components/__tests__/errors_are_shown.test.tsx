@@ -83,6 +83,7 @@ describe('a refused save says so', () => {
         workspace={workspaceWith({
           products: [{ id: 'prd_1', name: 'چای', sku: 'S', unit: 'بسته', unitPriceRial: 10, costPriceRial: 8, stockQty: 5, minStockThreshold: 1 }],
           parties: [{ id: 'sup_1', name: 'پخش البرز', type: 'supplier' }],
+          authContext: { active: true, businessId: 'biz_1', userId: 'usr_1', permissions: [], scopes: { costPriceAllowed: true, customerScope: 'all' } },
         })}
         searchQuery=""
         initialSelectedProductId="prd_1"
@@ -95,6 +96,7 @@ describe('a refused save says so', () => {
         onDeleteSupplierLink={vi.fn(async () => {})}
       />
     );
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن تأمین‌کننده یا قیمت تازه' }));
     fireEvent.click(screen.getByRole('button', { name: 'ثبت تأمین‌کننده' }));
     await alertSays();
   });

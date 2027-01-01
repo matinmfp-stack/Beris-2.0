@@ -1,46 +1,29 @@
 import { useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Search } from 'lucide-react';
 import { todayIsoDate } from '../../engine/jalali.ts';
-import { formatToman } from '../../engine/money.ts';
-import { formatNumberFa, toPersianDigits } from '../../engine/persian.ts';
+import { toPersianDigits } from '../../engine/persian.ts';
 import type { Product } from '../../engine/types.ts';
 import {
-  daysOfStockLeft,
   findGoods,
   goodsCounts,
   goodsIndexOf,
   groupOf,
   groupsOf,
   inGoodsFilter,
-  lastPurchaseOf,
   layOutByGroup,
-  movementWords,
-  soldLately,
   stockWords,
-  whereItIs,
   type GoodsFilter,
-  type StockTone,
 } from '../../lib/goodsList.ts';
-import { dayLabel, shortDate } from '../../lib/invoiceList.ts';
 import { marginOf, percentFa } from '../../lib/productDraft.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
+import { LINE, MovementRow, QUIET, STOCK_CLASS, StockFacts, TradeFacts, count, hasTradeFacts, money, useProductFacts } from './productFacts.tsx';
 
 /** How many goods are drawn before a person asks for more. */
 const STEP = 40;
 /** How many movements the sheet shows; the rest are on the page of the product. */
 const MOVES_SHOWN = 4;
 export const ALL_GROUPS = 'همه';
-
-const money = (rial: number) => formatToman(rial, { withUnit: false });
-const count = (n: number) => formatNumberFa(n);
-
-const STOCK_CLASS: Record<StockTone, string> = {
-  ok: '',
-  low: 'text-[var(--status-warning)]',
-  out: 'text-[var(--status-danger)]',
-  none: 'text-[var(--text-secondary)] font-normal',
-};
 
 /** What the desk remembers while the whole page of one product is open over it. */
 export interface GoodsDeskState {
@@ -295,7 +278,6 @@ export function GoodsDesk({
               product={chosen}
               workspace={workspace}
               today={today}
-              seesCost={seesCost}
               onEdit={() => onEditProduct(chosen)}
               onOpen={() => onOpenProduct(chosen.id)}
               onAdjust={(direction) => onAdjust(chosen, direction)}
@@ -309,40 +291,22 @@ export function GoodsDesk({
 }
 
 const CARD = 'rounded-2xl bg-[var(--bg-surface-solid)] px-4 py-3 text-[13px] leading-6';
-const LINE = 'flex items-baseline justify-between gap-3';
-const QUIET = 'text-[var(--text-secondary)]';
 
 function ChosenProduct({
-  product, workspace, today, seesCost, onEdit, onOpen, onAdjust, busy,
+  product, workspace, today, onEdit, onOpen, onAdjust, busy,
 }: {
   product: Product;
   workspace: WorkspaceSnapshot;
   today: string;
-  seesCost: boolean;
   onEdit: () => void;
   onOpen: () => void;
   onAdjust: (direction: 'in' | 'out') => void;
   busy: boolean;
 }) {
   const isService = product.kind === 'service';
-  const stock = stockWords(product);
-  const unit = product.unit;
-  const qty = (n: number) => `${count(n)} ${unit}`;
-  const where = useMemo(
-    () => whereItIs(product, workspace.warehouses, workspace.warehouseStock, workspace.stockClaims),
-    [product, workspace.warehouses, workspace.warehouseStock, workspace.stockClaims]
-  );
-  // The warehouses are named when there is more than one, or when this person sees one of several; not when there is
-  // nothing anywhere, which the line above already says.
-  const placesNamed =
-    (where.places.length > 1 || (where.places.length === 1 && Boolean(workspace.warehouseStock))) &&
-    (where.elsewhere > 0 || where.places.some((place) => place.qty > 0));
+  const facts = useProductFacts(product, workspace, today);
+  const { seesCost, stock, about } = facts;
   const margin = seesCost ? marginOf(product.unitPriceRial, product.costPriceRial) : null;
-  const bought = useMemo(() => lastPurchaseOf(product.id, workspace.invoices), [product.id, workspace.invoices]);
-  // Only a person who sees every sale can be told what sold, or that nothing did.
-  const seesAllSales = workspace.authContext?.scopes.customerScope === 'all';
-  const sold = useMemo(() => (seesAllSales ? soldLately(product.id, workspace.invoices, today) : 0), [seesAllSales, product.id, workspace.invoices, today]);
-  const lasts = daysOfStockLeft(where.total, sold);
   const moves = useMemo(
     () =>
       workspace.inventoryMovements
@@ -351,9 +315,6 @@ function ChosenProduct({
         .slice(0, MOVES_SHOWN),
     [workspace.inventoryMovements, product.id]
   );
-  const supplier = (workspace.productSuppliers ?? []).find((link) => link.productId === product.id && link.isPrimary);
-  const reorderAt = product.reorderPoint ?? product.minStockThreshold;
-  const about = [product.sku, product.brand, groupOf(product)].filter(Boolean).join('، ');
   const button = 'min-h-10 flex-1 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium';
 
   return (
@@ -379,44 +340,7 @@ function ChosenProduct({
             <span className={QUIET}>موجودی</span>
             <span className={`text-[20px] font-bold leading-8 ${STOCK_CLASS[stock.tone]}`}>{stock.words}</span>
           </div>
-          {placesNamed && (
-            <ul aria-label="موجودی هر انبار" className="space-y-0.5">
-              {where.places.map((place) => (
-                <li key={place.id} className={LINE}>
-                  <span>{place.name}</span>
-                  <span className={place.qty > 0 ? 'font-semibold' : QUIET}>{qty(place.qty)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {where.elsewhere > 0 && <p className={QUIET}>{`${qty(where.elsewhere)} در انبارهای دیگر است.`}</p>}
-          {where.held > 0 && <p className={QUIET}>{`${qty(where.held)} برای سفارش‌ها کنار گذاشته شده و ${qty(where.free)} آزاد است.`}</p>}
-          {where.onTheWay > 0 && <p className={QUIET}>{`${qty(where.onTheWay)} در راه است.`}</p>}
-          <div className={`${LINE} ${QUIET} pt-1`}>
-            <span>{reorderAt > 0 ? `نقطهٔ سفارش: ${qty(reorderAt)}` : 'نقطهٔ سفارش ندارد'}</span>
-            <span className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label={`کاهش موجودی ${product.name}`}
-                title="یک واحد کم شود"
-                disabled={busy || product.stockQty <= 0}
-                onClick={() => onAdjust('out')}
-                className="size-9 cursor-pointer rounded-full border border-[var(--border-control)] text-[15px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                aria-label={`افزایش موجودی ${product.name}`}
-                title="یک واحد زیاد شود"
-                disabled={busy}
-                onClick={() => onAdjust('in')}
-                className="size-9 cursor-pointer rounded-full border border-[var(--border-control)] text-[15px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
-              >
-                +
-              </button>
-            </span>
-          </div>
+          <StockFacts product={product} facts={facts} busy={busy} onAdjust={onAdjust} />
         </div>
       )}
 
@@ -443,7 +367,7 @@ function ChosenProduct({
         )}
         {margin && (
           <div className={LINE}>
-            <span className={QUIET}>{`سود هر ${unit}`}</span>
+            <span className={QUIET}>{`سود هر ${product.unit}`}</span>
             <span className={margin.perUnitRial < 0 ? 'font-semibold text-[var(--status-danger)]' : 'font-semibold text-[var(--status-success)]'}>
               {`${money(margin.perUnitRial)} تومان (${percentFa(margin.percent)})`}
             </span>
@@ -451,29 +375,9 @@ function ChosenProduct({
         )}
       </div>
 
-      {!isService && (bought || seesAllSales || supplier) && (
+      {!isService && hasTradeFacts(facts) && (
         <div className={`${CARD} space-y-0.5 tabular-nums`}>
-          {bought && (
-            <div className={LINE}>
-              <span className={`${QUIET} shrink-0`}>آخرین خرید</span>
-              <span className="text-end">
-                {`${shortDate(bought.dateIso, today)} از ${bought.partyName}${seesCost ? `، هر ${bought.unit} ${money(bought.unitPriceRial)} تومان` : ''}`}
-              </span>
-            </div>
-          )}
-          {supplier && (!bought || bought.partyName !== supplier.supplierName) && (
-            <div className={LINE}>
-              <span className={`${QUIET} shrink-0`}>تأمین‌کنندهٔ اصلی</span>
-              <span className="text-end">{supplier.supplierName}</span>
-            </div>
-          )}
-          {seesAllSales && (
-            <div className={LINE}>
-              <span className={QUIET}>فروش ۳۰ روز گذشته</span>
-              <span>{sold > 0 ? qty(sold) : 'نداشته است'}</span>
-            </div>
-          )}
-          {lasts !== null && <p className={QUIET}>{`با همین فروش، موجودی حدود ${count(lasts)} روز دیگر می‌ماند.`}</p>}
+          <TradeFacts product={product} facts={facts} today={today} />
         </div>
       )}
 
@@ -481,17 +385,7 @@ function ChosenProduct({
         <div className={`${CARD} tabular-nums`}>
           <div className={`${QUIET} pb-0.5`}>گردش اخیر</div>
           <ul aria-label="گردش اخیر" className="space-y-0.5">
-            {moves.map((m) => (
-              <li key={m.id} className={LINE}>
-                <span>
-                  {movementWords(m)}
-                  <span className={QUIET}>{m.createdAt ? `، ${dayLabel(todayIsoDate(new Date(m.createdAt)), today)}` : ''}</span>
-                </span>
-                <span className={`font-semibold ${m.qtyDelta >= 0 ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'}`} dir="ltr">
-                  {`${m.qtyDelta >= 0 ? '+' : '−'}${count(Math.abs(m.qtyDelta))}`}
-                </span>
-              </li>
-            ))}
+            {moves.map((m) => <MovementRow key={m.id} movement={m} today={today} />)}
           </ul>
         </div>
       )}
