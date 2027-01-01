@@ -738,7 +738,7 @@ export function PartiesView({
                                   <span>{prod?.name ?? link.productId}</span>
                                 </button>
                                 <span className="text-[var(--text-secondary)] shrink-0">
-                                  {formatToman(link.lastQuotedPriceRial)} · MOQ {toPersianDigits(link.minOrderQty)} ·{' '}
+                                  {link.lastQuotedPriceRial ? formatToman(link.lastQuotedPriceRial) : '—'} · حداقل سفارش {toPersianDigits(link.minOrderQty)} ·{' '}
                                   {toPersianDigits(link.leadTimeDays)} روز
                                 </span>
                               </div>

@@ -20,12 +20,18 @@ import { computeProductCatalogMetrics, computeProductCatalogMetricsMap } from '.
 import { compareSupplierQuotes } from '../engine/supplierQuotes.ts';
 import { computeWarehouseStockMap } from '../engine/inventory.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, rialToToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
 import type { Product } from '../engine/types.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
+
+const LINK_FIELD = 'w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]';
+const LINK_LABEL = 'block text-[12px] text-[var(--text-secondary)]';
 
 /** Three whole rows of cards, or one screenful of table rows (docs/design-tokens.md, section 14). */
 const GRID_PAGE_SIZE = 9;
@@ -76,10 +82,10 @@ export function ProductCatalogView({
     [workspace.parties]
   );
   const [linkSupplierId, setLinkSupplierId] = useState(suppliers[0]?.id ?? '');
-  const [linkPriceToman, setLinkPriceToman] = useState('');
-  const [linkMoq, setLinkMoq] = useState('1');
-  const [linkLeadDays, setLinkLeadDays] = useState('3');
-  const [linkTermsDays, setLinkTermsDays] = useState('30');
+  const [linkPriceRial, setLinkPriceRial] = useState<number | null>(null);
+  const [linkMoq, setLinkMoq] = useState<number | null>(1);
+  const [linkLeadDays, setLinkLeadDays] = useState<number | null>(3);
+  const [linkTermsDays, setLinkTermsDays] = useState<number | null>(30);
   const [linkIsPrimary, setLinkIsPrimary] = useState(false);
   const [linkBusy, setLinkBusy] = useState(false);
 
@@ -186,6 +192,8 @@ export function ProductCatalogView({
     );
 
     const quoteComparison = compareSupplierQuotes(productSuppliers, todayIsoDate());
+    // Prices arrive as 0 for a person who may not see costs; that is not «no price».
+    const costHidden = workspace.authContext?.scopes.costPriceAllowed === false;
     const supplierHighlights = [
       {
         key: 'price',
@@ -592,7 +600,7 @@ export function ProductCatalogView({
                           <span className="me-2 text-[var(--status-success)] font-medium">· اصلی</span>
                         )}
                       </td>
-                      <td className="py-2.5 font-bold">{formatToman(ps.lastQuotedPriceRial)}</td>
+                      <td className="py-2.5 font-bold">{ps.lastQuotedPriceRial ? formatToman(ps.lastQuotedPriceRial) : costHidden ? '—' : 'ثبت نشده'}</td>
                       <td className="py-2.5">{toPersianDigits(ps.minOrderQty)} {selectedProduct.unit}</td>
                       <td className="py-2.5">{toPersianDigits(ps.leadTimeDays)} روز</td>
                       <td className="py-2.5">{toPersianDigits(ps.paymentTermsDays)} روزه</td>
@@ -654,7 +662,7 @@ export function ProductCatalogView({
               </p>
             )}
 
-            {(quoteComparison.staleQuotes.length > 0 || quoteComparison.invalidQuotes.length > 0) && (
+            {!costHidden && (quoteComparison.staleQuotes.length > 0 || quoteComparison.invalidQuotes.length > 0) && (
               <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-3">
                 <div className="text-[12px] font-semibold text-[var(--status-warning)]">
                   نیازمند بازبینی یا استعلام مجدد ({toPersianDigits(quoteComparison.staleQuotes.length + quoteComparison.invalidQuotes.length)})
@@ -665,7 +673,7 @@ export function ProductCatalogView({
                     <div key={assessment.quote.id} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                       <span className="font-medium">{assessment.quote.supplierName}</span>
                       <span className="text-[var(--text-secondary)]">
-                        {assessment.status === 'stale' ? 'استعلام قدیمی' : 'اطلاعات نامعتبر'} · {assessment.reasonFa}
+                        {assessment.status === 'stale' ? 'استعلام قدیمی' : assessment.quote.lastQuotedPriceRial ? 'اطلاعات نامعتبر' : 'بدون قیمت'} · {assessment.reasonFa}
                       </span>
                     </div>
                   ))}
@@ -683,20 +691,19 @@ export function ProductCatalogView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!linkSupplierId) return;
+                if (!linkSupplierId || goToUnreadNumber(e.currentTarget)) return;
                 setLinkBusy(true);
                 await runShown('link', async () => {
-                  const tom = parseInt(linkPriceToman || '0', 10) || rialToToman(selectedProduct.costPriceRial);
                   await onSaveSupplierLink(selectedProduct.id, {
                     supplierId: linkSupplierId,
-                    lastQuotedPriceRial: tomanToRial(Math.max(0, tom)),
-                    minOrderQty: Math.max(1, parseInt(linkMoq || '1', 10) || 1),
-                    leadTimeDays: Math.max(0, parseInt(linkLeadDays || '3', 10) || 0),
-                    paymentTermsDays: Math.max(0, parseInt(linkTermsDays || '30', 10) || 0),
+                    lastQuotedPriceRial: linkPriceRial,
+                    minOrderQty: linkMoq,
+                    leadTimeDays: linkLeadDays,
+                    paymentTermsDays: linkTermsDays,
                     isPrimary: linkIsPrimary,
                     lastQuotedDateIso: todayIsoDate(),
                   });
-                  setLinkPriceToman('');
+                  setLinkPriceRial(null);
                 }, 'تأمین‌کننده ثبت نشد.');
                 setLinkBusy(false);
               }}
@@ -716,62 +723,25 @@ export function ProductCatalogView({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="text-[12px] text-[var(--text-secondary)]">قیمت استعلام (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={linkPriceToman}
-                  onChange={(e) => setLinkPriceToman(e.target.value)}
-                  placeholder={String(rialToToman(selectedProduct.costPriceRial))}
-                  className="w-full mt-1 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-[12px] text-[var(--text-secondary)]">MOQ / زمان (روز)</label>
-                <div className="flex gap-1 mt-1">
-                  <input
-                    type="number"
-                    min={1}
-                    value={linkMoq}
-                    onChange={(e) => setLinkMoq(e.target.value)}
-                    title="حداقل سفارش"
-                    className="w-1/2 px-2 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={linkLeadDays}
-                    onChange={(e) => setLinkLeadDays(e.target.value)}
-                    title="زمان تأمین"
-                    className="w-1/2 px-2 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="text-[12px] text-[var(--text-secondary)]">تسویه (روز) / اصلی</label>
-                <div className="flex items-center gap-2 mt-1">
-                  <input
-                    type="number"
-                    min={0}
-                    value={linkTermsDays}
-                    onChange={(e) => setLinkTermsDays(e.target.value)}
-                    className="w-16 px-2 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                  <label className="flex items-center gap-1 cursor-pointer whitespace-nowrap">
-                    <input
-                      type="checkbox"
-                      checked={linkIsPrimary}
-                      onChange={(e) => setLinkIsPrimary(e.target.checked)}
-                    />
-                    <span>اصلی</span>
-                  </label>
-                </div>
-              </div>
+              <MoneyInput
+                label="قیمت استعلام"
+                valueRial={linkPriceRial}
+                onChange={setLinkPriceRial}
+                placeholder="اگر قیمت نگرفته‌اید، خالی"
+                className={LINK_FIELD}
+                labelClassName={LINK_LABEL}
+              />
+              <QuantityInput label="حداقل سفارش" unit={selectedProduct.unit} min={1} required value={linkMoq} onChange={setLinkMoq} className={LINK_FIELD} labelClassName={LINK_LABEL} />
+              <QuantityInput label="زمان تأمین" unit="روز" required value={linkLeadDays} onChange={setLinkLeadDays} className={LINK_FIELD} labelClassName={LINK_LABEL} />
+              <QuantityInput label="مهلت تسویه" unit="روز" required value={linkTermsDays} onChange={setLinkTermsDays} className={LINK_FIELD} labelClassName={LINK_LABEL} />
+              <label className="flex items-center gap-1 cursor-pointer whitespace-nowrap min-h-[38px] sm:col-span-4">
+                <input type="checkbox" checked={linkIsPrimary} onChange={(e) => setLinkIsPrimary(e.target.checked)} />
+                <span>تأمین‌کنندهٔ اصلی این کالا</span>
+              </label>
               <button
                 type="submit"
                 disabled={linkBusy}
-                className="min-h-[38px] px-3 rounded-xl bg-[var(--brand-primary)] text-white font-semibold cursor-pointer"
+                className="sm:col-span-2 min-h-[38px] px-3 rounded-xl bg-[var(--brand-primary)] text-white font-semibold cursor-pointer"
               >
                 {linkBusy ? '...' : 'ثبت تأمین‌کننده'}
               </button>

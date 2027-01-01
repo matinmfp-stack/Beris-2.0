@@ -337,7 +337,7 @@ export function registerMasterDataRoutes(app: Express): void {
       const {
         supplierId,
         supplierSku = '',
-        lastQuotedPriceRial = 0,
+        lastQuotedPriceRial,
         minOrderQty = 1,
         leadTimeDays = 3,
         paymentTermsDays = 30,
@@ -355,12 +355,14 @@ export function registerMasterDataRoutes(app: Express): void {
         return;
       }
 
-      const quotedPrice = Number(lastQuotedPriceRial);
+      // No price is no price (kept as 0). Nothing stands in for what the supplier said.
+      const withoutPrice = lastQuotedPriceRial === undefined || lastQuotedPriceRial === null || lastQuotedPriceRial === '';
+      const quotedPrice = withoutPrice ? 0 : Number(lastQuotedPriceRial);
       const moq = Math.max(1, Number(minOrderQty) || 1);
       const lead = Math.max(0, Number(leadTimeDays) || 0);
       const terms = Math.max(0, Number(paymentTermsDays) || 0);
-      if (!Number.isSafeInteger(quotedPrice) || quotedPrice < 0) {
-        res.status(400).json({ error: 'قیمت پیشنهادی تأمین‌کننده باید عدد صحیح نامنفی باشد.' });
+      if (!Number.isSafeInteger(quotedPrice) || (!withoutPrice && quotedPrice <= 0)) {
+        res.status(400).json({ error: 'قیمت تأمین‌کننده باید بیشتر از صفر باشد. اگر قیمتی نگرفته‌اید، آن را خالی بگذارید.' });
         return;
       }
 
@@ -374,8 +376,11 @@ export function registerMasterDataRoutes(app: Express): void {
       }
 
       const existingLink = db
-        .prepare('SELECT id FROM product_suppliers WHERE product_id = ? AND supplier_id = ? AND business_id = ?')
-        .get(product.id, supplier.id, s.businessId) as { id: string } | undefined;
+        .prepare(
+          `SELECT id, last_quoted_price_rial AS price, last_quoted_date_iso AS day
+           FROM product_suppliers WHERE product_id = ? AND supplier_id = ? AND business_id = ?`
+        )
+        .get(product.id, supplier.id, s.businessId) as { id: string; price: number; day: string } | undefined;
 
       if (existingLink) {
         db.prepare(
@@ -387,12 +392,13 @@ export function registerMasterDataRoutes(app: Express): void {
         ).run(
           supplier.name,
           String(supplierSku).trim() || null,
-          quotedPrice,
+          withoutPrice ? existingLink.price : quotedPrice,
           Math.trunc(moq),
           Math.trunc(lead),
           Math.trunc(terms),
           isPrimary ? 1 : 0,
-          String(lastQuotedDateIso || todayIsoDate()),
+          // An earlier quote keeps its own date, or it would look fresh.
+          withoutPrice ? existingLink.day : String(lastQuotedDateIso || todayIsoDate()),
           String(notes).trim() || null,
           nowIso,
           existingLink.id,
