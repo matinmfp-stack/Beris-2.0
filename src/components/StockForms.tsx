@@ -29,7 +29,7 @@ function ProductSelect({ products, value, onChange, name }: { products: Product[
   );
 }
 
-function WarehouseSelect({ label, warehouses, value, onChange }: { label: string; warehouses: WorkspaceSnapshot['warehouses']; value: string; onChange: (id: string) => void }) {
+function WarehouseSelect({ label, warehouses, value, onChange }: { label: string; warehouses: ReadonlyArray<{ id: string; name: string }>; value: string; onChange: (id: string) => void }) {
   const { t } = useI18n();
   return (
     <Labeled label={label}>
@@ -117,7 +117,9 @@ export function TransferForm({ workspace, token, onSaved }: StockFormProps) {
   const edit = (patch: Partial<typeof empty>) => setForm((was) => ({ ...was, ...patch }));
   const goods = workspace.products.filter((p) => !isService(p));
   const product = goods.find((p) => p.id === form.productId);
-  const nameOf = (id: string) => workspace.warehouses.find((w) => w.id === id)?.name ?? '';
+  // A keeper may send goods to a warehouse that is not theirs; only the source has to be (STK-26).
+  const targets = workspace.transferTargets ?? workspace.warehouses;
+  const nameOf = (id: string) => targets.find((w) => w.id === id)?.name ?? '';
   const held = product && form.from && workspace.warehouseStock
     ? (workspace.warehouseStock.find((s) => s.productId === product.id && s.warehouseId === form.from)?.qty ?? 0)
     : null;
@@ -151,7 +153,7 @@ export function TransferForm({ workspace, token, onSaved }: StockFormProps) {
       <ProductSelect products={goods} value={form.productId} onChange={(productId) => edit({ productId })} name={(p) => p.name} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
         <WarehouseSelect label={t('از انبار', 'From')} warehouses={workspace.warehouses} value={form.from} onChange={(from) => edit({ from })} />
-        <WarehouseSelect label={t('به انبار', 'To')} warehouses={workspace.warehouses} value={form.to} onChange={(to) => edit({ to })} />
+        <WarehouseSelect label={t('به انبار', 'To')} warehouses={targets} value={form.to} onChange={(to) => edit({ to })} />
       </div>
       <QuantityInput label={t('تعداد', 'Quantity')} value={qty} onChange={setQty} min={1} className={`${fieldClass} mt-1`} />
       {held !== null && product && (

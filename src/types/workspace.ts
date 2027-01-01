@@ -63,6 +63,8 @@ export interface WorkspaceSnapshot {
   products: Product[];
   productSuppliers?: ProductSupplierLink[];
   warehouses: Warehouse[];
+  /** Where goods can be sent, for somebody who sees only their own warehouses; names and nothing more. */
+  transferTargets?: Array<Pick<Warehouse, 'id' | 'name'>>;
   batches: ProductBatch[];
   stockValuationLayers?: StockValuationLayer[];
   /** The latest movements only; stock is never added up from them. */

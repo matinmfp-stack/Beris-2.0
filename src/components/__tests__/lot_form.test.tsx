@@ -7,7 +7,7 @@ import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { WarehouseAndMedicalView } from '../WarehouseAndMedicalView.tsx';
 
 const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
-function open(tab: string | RegExp = 'بچ و FEFO', form = 'ثبت بچ') {
+function open(tab: string | RegExp = 'بچ و FEFO', form = 'ثبت بچ', over: object = {}) {
   sent.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') sent.push({ url, body: JSON.parse(String(init.body)) });
@@ -18,7 +18,7 @@ function open(tab: string | RegExp = 'بچ و FEFO', form = 'ثبت بچ') {
     business: { settings: { enabledModules: ['medical_supplies'] } },
     products: [product('p1'), product('p2'), product('s1', 'service')],
     warehouses: [{ id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true }, { id: 'wh_b', businessId: 'b', name: 'انبار دوم', code: 'B', location: '' }],
-    warehouseStock: [{ productId: 'p2', warehouseId: 'wh_a', qty: 20 }], inventoryMovements: [], batches: [], invoices: [], parties: [], contracts: [], stocktakes: [], transfers: [],
+    warehouseStock: [{ productId: 'p2', warehouseId: 'wh_a', qty: 20 }], inventoryMovements: [], batches: [], invoices: [], parties: [], contracts: [], stocktakes: [], transfers: [], ...over,
   } as unknown as WorkspaceSnapshot;
   const props = { workspace, token: 't', searchQuery: '', onRefreshWorkspace: async () => {} } as unknown as ComponentProps<typeof WarehouseAndMedicalView>;
   render(<WarehouseAndMedicalView {...props} />);
@@ -105,5 +105,23 @@ describe('STK-27: moving goods between warehouses', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ url: '/api/inventory/transfer', body: { productId: 'p2', fromWarehouseId: 'wh_a', toWarehouseId: 'wh_b', qty: 4 } });
     expect(await screen.findByText('۴ بسته «کالای p2» از انبار اصلی به انبار دوم رفت.')).toBeTruthy();
+  });
+});
+
+describe('STK-26: the keeper of one warehouse sends goods to another', () => {
+  it('offers every warehouse as the destination, only their own as the source', async () => {
+    const form = open(/انبارها/, 'انتقال موجودی بین انبارها', {
+      warehouses: [{ id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true }],
+      transferTargets: [{ id: 'wh_a', name: 'انبار اصلی' }, { id: 'wh_b', name: 'انبار دوم' }],
+    });
+    const options = (label: string) => within(form.getByLabelText(label)).getAllByRole('option').map((o) => o.textContent);
+    expect(options('از انبار')).toEqual(['انبار اصلی']);
+    expect(options('به انبار')).toContain('انبار دوم');
+    set(form.getByLabelText('کالا'), 'p2');
+    set(form.getByLabelText('به انبار'), 'wh_b');
+    set(form.getByLabelText('تعداد'), '5');
+    fireEvent.click(form.getByRole('button', { name: 'ثبت انتقال' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toMatchObject({ fromWarehouseId: 'wh_a', toWarehouseId: 'wh_b', qty: 5 });
   });
 });

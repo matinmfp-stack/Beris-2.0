@@ -235,6 +235,11 @@ export function getUserScopedWorkspaceSnapshot(
         ? full.warehouses.filter((w) => allowedWarehouseIds.includes(w.id))
         : full.warehouses;
 
+  const transferTargets =
+    hasStockRole && hasWarehouseRestriction && warehouses.length > 0 && authContext.permissions.includes('inventory.transfer.create')
+      ? full.warehouses.map(({ id, name }) => ({ id, name }))
+      : undefined;
+
   const costVisible = authContext.scopes.costPriceAllowed;
   const visibleBatches =
     !hasStockRole
@@ -391,6 +396,7 @@ export function getUserScopedWorkspaceSnapshot(
     products,
     productSuppliers,
     warehouses,
+    transferTargets,
     batches,
     stockValuationLayers,
     inventoryMovements,
