@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultWarehouse, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
+import { defaultWarehouse, findGoods, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, goodsIndex } from '../invoiceDraft.ts';
 import type { InvoiceRecord as Invoice, Party, Product } from '../types.ts';
 
 const product = (over: Partial<Product>): Product =>
@@ -46,6 +46,61 @@ describe('finding goods by a few letters, a code or a barcode', () => {
   });
   it('answers nothing for nothing typed', () => {
     expect(ids('  ')).toEqual([]);
+  });
+});
+
+describe('many goods under one word: how many there are, and what narrows them', () => {
+  const many = (n: number, name: string, over: Partial<Product>) =>
+    Array.from({ length: n }, (_, i) => product({ id: `${over.category}-${over.brand}-${i}`, name: `${name} ${i + 1}`, sku: `X-${over.category}-${over.brand}-${i}`, ...over }));
+  const index = goodsIndex([
+    ...many(25, 'برنج طارم', { category: 'برنج', brand: 'بامداد' }),
+    ...many(15, 'برنج هاشمی', { category: 'برنج', brand: 'گلستان' }),
+    ...many(3, 'آرد برنج', { category: 'آرد', brand: 'گلستان' }),
+    product({ id: 'plain', name: 'برنجک', sku: 'B-1' }),
+  ]);
+
+  it('gives the first thirty and says how many there are in all', () => {
+    const found = findGoods(index, 'برنج');
+    expect(found.goods).toHaveLength(30);
+    expect(found.total).toBe(44);
+  });
+
+  it('offers the categories the answers are in, the fullest first, when they are in more than one', () => {
+    expect(findGoods(index, 'برنج').groups).toEqual({ by: 'category', list: [{ name: 'برنج', count: 40 }, { name: 'آرد', count: 3 }] });
+  });
+
+  it('offers the brands when every answer is in one category', () => {
+    expect(findGoods(index, 'برنج ط').groups).toBeNull();
+    expect(findGoods(index, 'برنج', { by: 'category', name: 'برنج' }).groups).toEqual({ by: 'category', list: [{ name: 'برنج', count: 40 }, { name: 'آرد', count: 3 }] });
+    const rice = goodsIndex(index.filter((e) => e.product.category === 'برنج').map((e) => e.product));
+    expect(findGoods(rice, 'برنج').groups).toEqual({ by: 'brand', list: [{ name: 'بامداد', count: 25 }, { name: 'گلستان', count: 15 }] });
+  });
+
+  it('keeps only the chosen category or brand, and counts what is left', () => {
+    const inFlour = findGoods(index, 'برنج', { by: 'category', name: 'آرد' });
+    expect(inFlour.goods.map((p) => p.category)).toEqual(['آرد', 'آرد', 'آرد']);
+    expect(inFlour.total).toBe(3);
+    const rice = goodsIndex(index.filter((e) => e.product.category === 'برنج').map((e) => e.product));
+    const ofOne = findGoods(rice, 'برنج', { by: 'brand', name: 'گلستان' });
+    expect(ofOne.total).toBe(15);
+    expect(ofOne.goods.every((p) => p.brand === 'گلستان')).toBe(true);
+  });
+
+  it('says which one is kept, and forgets one the answers no longer have', () => {
+    const inFlour = findGoods(index, 'برنج', { by: 'category', name: 'آرد' });
+    expect(inFlour).toMatchObject({ chosen: 'آرد', total: 3, ofAll: 44 });
+    // «طارم» is only rice: the flour that was chosen is not among the answers any more, so nothing is hidden by it
+    const typedOn = findGoods(index, 'برنج طارم', { by: 'category', name: 'آرد' });
+    expect(typedOn).toMatchObject({ chosen: null, total: 25, ofAll: 25 });
+  });
+
+  it('has nothing to offer for a few answers, or for nothing typed', () => {
+    expect(findGoods(index, 'آرد').groups).toBeNull();
+    expect(findGoods(index, '  ')).toEqual({ goods: [], total: 0, ofAll: 0, groups: null, chosen: null });
+  });
+
+  it('still puts a code typed whole first', () => {
+    expect(findGoods(index, 'B-1').goods[0].id).toBe('plain');
   });
 });
 

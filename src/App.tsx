@@ -3430,6 +3430,11 @@ export default function App() {
                 const made = await apiMutate('/api/parties', 'POST', party, party.type === 'supplier' ? 'ثبت تأمین‌کننده' : 'ثبت مشتری');
                 return typeof made?.id === 'string' ? made.id : null;
               }}
+              onCreateProduct={async (goods) => {
+                // The same road as a product made on its own page: a code is given, and no stock or cost is invented.
+                const made = await apiMutate('/api/products', 'POST', goods, 'تعریف کالای جدید');
+                return typeof made?.id === 'string' ? made.id : null;
+              }}
             />
           )}
           <QuickActionModal

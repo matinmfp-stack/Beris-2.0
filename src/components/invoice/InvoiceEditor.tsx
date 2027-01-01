@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { AlertCircle, Eye, EyeOff, History, Minus, Plus, Search, ShoppingBasket, Trash2, UserRound, X } from 'lucide-react';
 import { computeInvoiceTotals, validateSayadId } from '../../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../../engine/authorization.ts';
-import { defaultWarehouse, goodsIndex, invoiceProfit, priceFor, rowProfit, searchGoods, stockPlaces, usualBasket, type PriceSource, type RowProfit, type StockPlaces } from '../../engine/invoiceDraft.ts';
+import { defaultWarehouse, findGoods, goodsIndex, invoiceProfit, priceFor, rowProfit, stockPlaces, usualBasket, type GoodsGroups, type PriceSource, type RowProfit, type StockPlaces } from '../../engine/invoiceDraft.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../../engine/money.ts';
 import { formatBpsFa, normalizePersianText, toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
@@ -14,6 +14,7 @@ import { ConflictHttpError } from '../../lib/apiClient.ts';
 import { ageWords, copyStore, reviveCopy, type WorkingCopy } from '../../lib/invoiceCopies.ts';
 import { cleanPriceReason, priceChangeOf, priceChangeWords, type PriceChange } from '../../engine/priceRule.ts';
 import { Sheet, SHEET_WORDS } from './InvoiceSheet.tsx';
+import { guessCategory, namesLike, usedUnits } from '../../lib/productDraft.ts';
 import { isAnswerLost } from '../../lib/retryKeys.ts';
 import { DateInput } from '../forms/DateInput.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
@@ -105,6 +106,7 @@ export function InvoiceEditor({
   onClose,
   onSubmitInvoice,
   onCreateParty,
+  onCreateProduct,
 }: {
   type?: InvoiceType;
   parties: Party[];
@@ -121,6 +123,8 @@ export function InvoiceEditor({
   onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) => Promise<void | false>;
   /** Adds a customer or a supplier and answers with their id; nothing when they could not be added now (waiting to be sent). */
   onCreateParty?: (party: { name: string; phone: string; type: 'customer' | 'supplier' }) => Promise<string | null | undefined>;
+  /** Adds goods to the catalogue and answers their id; nothing when the request waits to be sent. Throws with the reason when refused. */
+  onCreateProduct?: (goods: NewGoodsDraft) => Promise<string | null | undefined>;
 }) {
   const kind = KIND[type];
   const today = todayIsoDate();
@@ -231,6 +235,12 @@ export function InvoiceEditor({
     (authContext.isOwnerOrAdmin === true ||
       roles.some((role) => role === 'admin' || role === 'accountant') ||
       (kind.side === 'customer' ? authContext.permissions.includes('sales.customer.manage') : roles.includes('buyer')));
+  // Goods nobody has are met while buying them. The same people the server lets add goods anywhere else.
+  const mayAddGoods =
+    type === 'purchase' &&
+    !!authContext &&
+    authContext.active === true &&
+    (authContext.isOwnerOrAdmin === true || roles.some((role) => role === 'admin' || role === 'accountant' || role === 'warehouse' || role === 'buyer'));
   const needsLot = (l: Line) => (type === 'purchase' || type === 'sale_return') && l.product.trackBatches === true;
   const toggleCost = () => {
     setCostHidden((was) => {
@@ -373,6 +383,22 @@ export function InvoiceEditor({
   const addParty = async (wanted: { name: string; phone: string }) => {
     const id = await onCreateParty!({ ...wanted, type: kind.side });
     if (id) chooseParty(id);
+    return !!id;
+  };
+
+  // Goods that were just made are in the next list the server sends; they join the invoice when they are there.
+  const [awaitedGoods, setAwaitedGoods] = useState<string | null>(null);
+  useEffect(() => {
+    const made = awaitedGoods ? products.find((p) => p.id === awaitedGoods) : undefined;
+    if (!made) return;
+    setAwaitedGoods(null);
+    add(made, 1, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awaitedGoods, products]);
+  /** Answers whether the goods exist now; `false` when the request is waiting to be sent. */
+  const addGoods = async (wanted: NewGoodsDraft) => {
+    const id = await onCreateProduct!(wanted);
+    if (id) setAwaitedGoods(id);
     return !!id;
   };
 
@@ -529,6 +555,7 @@ export function InvoiceEditor({
       incoming={!kind.out}
       describe={(p) => ({ places: placesOf(p), price: priceFor(p, party, type).rial, costRial: showCost ? rowProfit(p, null, null)?.costRial ?? null : null })}
       onPick={(product, scanned) => add(product, 1, !scanned)}
+      onCreate={onCreateProduct && mayAddGoods ? addGoods : undefined}
     />
   );
   const partyField = party ? (
@@ -1166,8 +1193,10 @@ function LineRow({
 
 /** Two letters, a code or a barcode; the answers say what there is and what it costs this customer. */
 function GoodsSearch({
-  products, inputRef, incoming, describe, onPick,
+  products, inputRef, incoming, describe, onPick, onCreate,
 }: {
+  /** Given only where goods may be added from here, to somebody who may add them. Throws with the reason when refused; `false` when it waits to be sent. */
+  onCreate?: (goods: NewGoodsDraft) => Promise<boolean>;
   products: Product[];
   /** The goods come in: what is in stock is said as a fact. */
   incoming: boolean;
@@ -1179,27 +1208,79 @@ function GoodsSearch({
   const [typed, setTyped] = useState('');
   const [at, setAt] = useState(0);
   const listId = useId();
+  const [group, setGroup] = useState<{ by: GoodsGroups['by']; name: string } | null>(null);
+  const [adding, setAdding] = useState<{ name: string; barcode: string } | null>(null);
   const index = useMemo(() => goodsIndex(products), [products]);
-  const found = useMemo(() => searchGoods(index, typed), [index, typed]);
+  const { goods: found, total, ofAll, groups, chosen } = useMemo(() => findGoods(index, typed, group), [index, typed, group]);
   const open = typed.trim().length > 0;
+  // The arrows can go past what the box shows: the answer they are on is brought into view.
+  useEffect(() => {
+    if (open) document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, at, listId]);
+  const narrowTo = (name: string | null) => {
+    setGroup(name && groups ? { by: groups.by, name } : null);
+    setAt(0);
+  };
   const pick = (product: Product) => {
     const code = normalizePersianText(typed);
     onPick(product, [product.sku, product.barcode].some((c) => c && normalizePersianText(String(c)) === code));
     setTyped('');
+    setGroup(null);
     setAt(0);
   };
+  const wanted = typed.trim().replace(/\s+/g, ' ');
+  // Goods that are not in the list are offered after the ones that were found, and are all there is when none was.
+  const offered = !!onCreate && wanted.length >= 2;
+  const startAdding = () => {
+    const digits = toAsciiDigits(wanted).replace(/\s/g, '');
+    const isCode = /^\d{6,}$/.test(digits);
+    setAdding({ name: isCode ? '' : wanted, barcode: isCode ? digits : '' });
+  };
+  const backToSearch = () => {
+    setAdding(null);
+    setTyped('');
+    setGroup(null);
+    setAt(0);
+  };
+  // The field is drawn again when the form goes; the next goods are typed without reaching for it.
+  const wasAdding = useRef(false);
+  useEffect(() => {
+    if (wasAdding.current && !adding && hasKeyboard()) inputRef.current?.focus();
+    wasAdding.current = !!adding;
+  }, [adding, inputRef]);
   const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      setAt((was) => Math.max(0, Math.min(found.length - 1, was + (event.key === 'ArrowDown' ? 1 : -1))));
+      setAt((was) => Math.max(0, Math.min(found.length - (offered ? 0 : 1), was + (event.key === 'ArrowDown' ? 1 : -1))));
     } else if (event.key === 'Enter' && found[at]) {
       event.preventDefault();
       pick(found[at]);
+    } else if (event.key === 'Enter' && offered && at === found.length) {
+      event.preventDefault();
+      startAdding();
     } else if (event.key === 'Escape' && typed) {
       event.stopPropagation();
       setTyped('');
     }
   };
+  if (adding && onCreate) {
+    return (
+      <NewGoods
+        initial={adding}
+        products={products}
+        onPick={(product) => {
+          onPick(product, false);
+          backToSearch();
+        }}
+        onCreate={async (goods) => {
+          const made = await onCreate(goods);
+          if (made) backToSearch();
+          return made;
+        }}
+        onCancel={backToSearch}
+      />
+    );
+  }
   return (
     <div className="relative">
       <div
@@ -1213,7 +1294,7 @@ function GoodsSearch({
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-autocomplete="list"
-          aria-activedescendant={open && found[at] ? `${listId}-${at}` : undefined}
+          aria-activedescendant={open && (found[at] || (offered && at === found.length)) ? `${listId}-${at}` : undefined}
           placeholder="افزودن کالا: نام، کد یا بارکد"
           value={typed}
           onChange={(e) => {
@@ -1229,6 +1310,27 @@ function GoodsSearch({
       </div>
       {open && (
         <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-[min(440px,55vh)] overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface-solid)] p-1.5" style={{ boxShadow: 'var(--shadow-floating)' }}>
+          {groups && (
+            <div role="group" aria-label={groups.by === 'category' ? 'محدود کردن به دسته' : 'محدود کردن به برند'} className="flex items-center gap-1.5 overflow-x-auto px-1.5 pt-1 pb-2">
+              {[{ name: null as string | null, label: `همه (${num(ofAll)})` }, ...groups.list.map((g) => ({ name: g.name as string | null, label: `${g.name} (${num(g.count)})` }))].map((chip) => (
+                <button
+                  key={chip.name ?? ''}
+                  type="button"
+                  aria-pressed={chip.name === chosen}
+                  // The text stays where the person is typing: the press is taken before the field loses it.
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    narrowTo(chip.name);
+                  }}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-3 min-h-11 sm:min-h-8 text-[13px] cursor-pointer ${
+                    chip.name === chosen ? 'bg-[var(--brand-primary)] font-semibold text-[var(--text-on-brand)]' : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div id={listId} role="listbox" aria-label="کالاهای پیداشده">
             {found.map((product, i) => {
               const { places, price, costRial } = describe(product);
@@ -1262,11 +1364,181 @@ function GoodsSearch({
                 </div>
               );
             })}
+            {offered && (
+              <div
+                id={`${listId}-${found.length}`}
+                role="option"
+                aria-label={`ساختن کالای تازه: ${wanted}`}
+                aria-selected={at === found.length}
+                onMouseEnter={() => setAt(found.length)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  startAdding();
+                }}
+                className={`flex items-center gap-2 px-3 min-h-[52px] rounded-xl cursor-pointer text-[14px] font-semibold text-[var(--brand-primary)] ${at === found.length ? 'bg-[var(--brand-primary-soft)]' : ''}`}
+              >
+                <Plus aria-hidden className="size-4 shrink-0" />
+                <span className="truncate">{`کالای تازه: «${wanted}»`}</span>
+              </div>
+            )}
           </div>
           {found.length === 0 && <p role="status" className="px-3 py-4 text-[13px] text-[var(--text-secondary)]">{`کالایی با «${typed.trim()}» پیدا نشد.`}</p>}
+          {total > found.length && (
+            <p role="status" className="px-3 pt-2 pb-2.5 text-[12px] leading-5 text-[var(--text-secondary)]">
+              {`${num(total)} کالا پیدا شد؛ ${num(found.length)} تای اول آمده است. ${groups ? 'چند حرف دیگر بنویسید یا از بالا محدود کنید.' : 'چند حرف دیگر بنویسید.'}`}
+            </p>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+/** What is asked about goods met for the first time on a purchase: the rest waits for their own page. */
+export interface NewGoodsDraft {
+  name: string;
+  unit: string;
+  category?: string;
+  barcode?: string;
+  unitPriceRial?: number;
+}
+
+/** Goods are added with a name and a unit. What they cost is the price written in this purchase. */
+function NewGoods({
+  initial, products, onPick, onCreate, onCancel,
+}: {
+  initial: { name: string; barcode: string };
+  /** Those a name is looked for among, so the same goods are not made twice; and whose units are offered. */
+  products: Product[];
+  onPick: (product: Product) => void;
+  onCreate: (goods: NewGoodsDraft) => Promise<boolean>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial.name);
+  const [barcode, setBarcode] = useState(initial.barcode);
+  // Read once as the form opens: the choices do not move under the hand.
+  const [units] = useState(() => usedUnits(products));
+  const [unit, setUnit] = useState('عدد');
+  const [otherUnit, setOtherUnit] = useState(false);
+  const [category, setCategory] = useState<string | null>(null);
+  const [priceRial, setPriceRial] = useState<number | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [same, setSame] = useState<Product | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Once it waits in the queue it is not sent again from here, or the same goods would be made twice.
+  const [waiting, setWaiting] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => nameRef.current?.focus(), []);
+  const guess = category ?? guessCategory(name, products);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy || waiting) return;
+    const cleanName = name.trim().replace(/\s+/g, ' ');
+    const cleanUnit = unit.trim();
+    setSame(null);
+    if (cleanName.length < 2) return setProblem('نام کالا را بنویسید.');
+    const twin = namesLike(cleanName, products).same;
+    if (twin) {
+      setSame(twin);
+      return setProblem(`کالایی با همین نام هست (کد ${toPersianDigits(twin.sku)}). همان را بیاورید یا نام دیگری بنویسید.`);
+    }
+    if (!cleanUnit) return setProblem('واحد کالا را بنویسید.');
+    setProblem(null);
+    setBusy(true);
+    try {
+      const code = toAsciiDigits(barcode).trim();
+      const made = await onCreate({ name: cleanName, unit: cleanUnit, ...(category ? { category } : {}), ...(code ? { barcode: code } : {}), ...(priceRial ? { unitPriceRial: priceRial } : {}) });
+      if (!made) setWaiting(true);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'ساخته نشد؛ دوباره تلاش کنید.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const field = 'h-11 w-full rounded-xl bg-[var(--bg-surface-muted)] px-3 text-[15px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)] focus:ring-2 focus:ring-[var(--brand-primary)]';
+  const chip = (on: boolean) =>
+    `min-h-11 sm:min-h-9 px-3.5 rounded-full text-[13px] cursor-pointer ${on ? 'bg-[var(--brand-primary)] font-semibold text-[var(--text-on-brand)]' : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'}`;
+  // Each thing asked is named beside its field: a number that was typed still says what it is.
+  const row = 'flex flex-wrap items-center gap-x-2 gap-y-1.5';
+  const named = 'w-full sm:w-[4.5rem] shrink-0 text-[13px] text-[var(--text-secondary)]';
+  return (
+    <form aria-label="کالای تازه" onSubmit={(e) => void submit(e)} noValidate className="rounded-2xl bg-[var(--bg-surface-solid)] shadow-[var(--shadow-resting)] p-3 space-y-2.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-0.5">
+        <span className="text-[14px] font-bold">کالای تازه</span>
+        <span className="text-[12px] text-[var(--text-secondary)]">بهای خریدش همان قیمتی است که در این فاکتور می‌نویسید.</span>
+      </div>
+      <div className={row}>
+        <span aria-hidden className={named}>نام</span>
+        <input ref={nameRef} aria-label="نام کالا" placeholder="همان‌طور که روی فاکتور می‌آید" readOnly={waiting} value={name} onChange={(e) => setName(e.target.value)} className={`${field} min-w-0 flex-1`} />
+      </div>
+      {initial.barcode && (
+        <div className={row}>
+          <span aria-hidden className={named}>بارکد</span>
+          <input aria-label="بارکد" inputMode="numeric" dir="ltr" readOnly={waiting} value={barcode} onChange={(e) => setBarcode(e.target.value)} className={`${field} min-w-0 flex-1 text-end tabular-nums`} />
+        </div>
+      )}
+      <div className={row}>
+        <span aria-hidden className={named}>واحد</span>
+        <div role="radiogroup" aria-label="واحد" className="flex flex-wrap items-center gap-1.5">
+          {[...units, null].map((choice) => {
+            const on = choice === null ? otherUnit : !otherUnit && unit === choice;
+            return (
+              <button
+                key={choice ?? ''}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                disabled={waiting}
+                onClick={() => {
+                  setOtherUnit(choice === null);
+                  setUnit(choice ?? '');
+                }}
+                className={chip(on)}
+              >
+                {choice ?? 'واحد دیگر'}
+              </button>
+            );
+          })}
+        </div>
+        {otherUnit && <input aria-label="واحد دیگر" autoFocus placeholder="مثلاً شاخه" readOnly={waiting} value={unit} onChange={(e) => setUnit(e.target.value)} className={`${field} !w-32`} />}
+      </div>
+      <div className={row}>
+        <span aria-hidden className={named}>قیمت فروش</span>
+        <MoneyInput ariaLabel="قیمت فروش، اختیاری" valueRial={priceRial} onChange={setPriceRial} disabled={waiting} placeholder="اختیاری" className={`${field} !w-40 text-end tabular-nums`} />
+        <span aria-hidden className="text-[13px] text-[var(--text-secondary)]">تومان</span>
+        {guess && (
+          <button type="button" aria-pressed={category !== null} disabled={waiting} onClick={() => setCategory(category === null ? guess : null)} className={`${chip(category !== null)} ms-auto`}>
+            {`دسته: ${guess}`}
+          </button>
+        )}
+      </div>
+      {problem && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-0.5 text-[13px] leading-relaxed text-[var(--status-danger)]">
+          <span>{problem}</span>
+          {same && (
+            <button type="button" onClick={() => onPick(same)} className="px-3 min-h-11 sm:min-h-9 rounded-full bg-[var(--bg-surface-muted)] font-semibold text-[var(--brand-primary)] cursor-pointer">
+              {`افزودن «${same.name}»`}
+            </button>
+          )}
+        </div>
+      )}
+      {waiting && (
+        <p role="status" className="px-0.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+          آفلاین هستید: این کالا در صف ارسال ماند و پس از اتصال ساخته می‌شود. تا آن وقت نمی‌شود آن را در فاکتور آورد.
+        </p>
+      )}
+      <div className="flex items-center gap-2 pt-0.5">
+        {!waiting && (
+          <button type="submit" disabled={busy} className="flex-1 min-h-11 rounded-full bg-[var(--brand-primary)] text-[var(--text-on-brand)] text-[14px] font-bold cursor-pointer disabled:opacity-60">
+            {busy ? 'در حال ساختن…' : 'ساختن و افزودن'}
+          </button>
+        )}
+        <button type="button" onClick={onCancel} disabled={busy} className={`px-4 min-h-11 rounded-full bg-[var(--bg-surface-muted)] text-[14px] cursor-pointer ${waiting ? 'flex-1' : ''}`}>
+          {waiting ? 'باشد' : 'انصراف'}
+        </button>
+      </div>
+    </form>
   );
 }
 

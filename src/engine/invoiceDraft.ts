@@ -59,6 +59,50 @@ export function searchGoods(index: readonly GoodsIndexEntry[], typed: string, li
     .map(({ entry }) => entry.product);
 }
 
+/** What narrows a long answer: the categories it is spread over, or the brands when it is all in one category. */
+export interface GoodsGroups {
+  by: 'category' | 'brand';
+  list: Array<{ name: string; count: number }>;
+}
+
+/** As many answers as a person reads without narrowing; past this the count is said and the groups are offered. */
+const FEW_GOODS = 8;
+
+/**
+ * The answers to a few letters, for a list a person picks from: the first `limit`, how many there are in all, and what
+ * would narrow them. The groups are counted before one is chosen, so the others stay on offer; `total` is what is
+ * left after the choice and `ofAll` what there was before it.
+ */
+export function findGoods(
+  index: readonly GoodsIndexEntry[],
+  typed: string,
+  chosen?: { by: GoodsGroups['by']; name: string } | null,
+  limit = 30
+): { goods: Product[]; total: number; ofAll: number; groups: GoodsGroups | null; chosen: string | null } {
+  const all = searchGoods(index, typed, index.length);
+  const countBy = (by: GoodsGroups['by']) => {
+    const counts = new Map<string, number>();
+    for (const product of all) {
+      const name = product[by]?.trim();
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+  };
+  let groups: GoodsGroups | null = null;
+  if (all.length > FEW_GOODS) {
+    const categories = countBy('category');
+    if (categories.length > 1) groups = { by: 'category', list: categories };
+    else {
+      const brands = countBy('brand');
+      if (brands.length > 1) groups = { by: 'brand', list: brands };
+    }
+  }
+  // A group the answers no longer have hides nothing: the text was typed on since it was chosen.
+  const keeps = chosen && groups?.by === chosen.by && groups.list.some((group) => group.name === chosen.name) ? chosen : null;
+  const kept = keeps ? all.filter((product) => product[keeps.by]?.trim() === keeps.name) : all;
+  return { goods: kept.slice(0, limit), total: kept.length, ofAll: all.length, groups, chosen: keeps?.name ?? null };
+}
+
 export interface StockPlaces {
   /** In the warehouse the document takes from, and not held for an order or waiting for inspection. */
   free: number;
