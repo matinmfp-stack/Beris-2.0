@@ -286,6 +286,7 @@ import {
   describeVoiceUnavailable,
 } from './lib/voiceInput.ts';
 import { createVoiceMeter, type VoiceMeter } from './lib/voiceLevel.ts';
+import { loadWorkspace } from './lib/workspaceDelta.ts';
 import type {
   AnalyticsSubTab,
   BusinessSubTab,
@@ -530,7 +531,9 @@ export default function App() {
     token: string | null;
     inFlight: Promise<WorkspaceSnapshot> | null;
     queued: { token: string; promise: Promise<WorkspaceSnapshot> } | null;
-  }>({ seq: 0, token: null, inFlight: null, queued: null });
+    /** The last load as the server sent it: later loads bring only what changed since. */
+    held: { token: string; snapshot: WorkspaceSnapshot } | null;
+  }>({ seq: 0, token: null, inFlight: null, queued: null, held: null });
 
   // Cache writes run off the critical path (idle time); last write wins.
   const pendingCacheWriteRef = useRef<{ scope: OfflineScope; snapshot: WorkspaceSnapshot } | null>(null);
@@ -600,12 +603,11 @@ export default function App() {
         // sequence number, so they can neither apply nor supersede live requests.
         const requestId = sessionRef.current?.token === authToken ? ++sync.seq : -1;
         const request = (async () => {
-          const res = await fetch('/api/workspace', {
-            headers: { Authorization: `Bearer ${authToken}` },
-          });
-          const snap = await safeReadJson<WorkspaceSnapshot>(res, 'خطا در بارگذاری اطلاعات کسب‌وکار');
+          const held = sync.held?.token === authToken ? sync.held.snapshot : null;
+          const snap = await loadWorkspace<WorkspaceSnapshot>(authToken, held);
           // Apply only the latest response for the live session token.
           if (requestId === sync.seq && sessionRef.current?.token === authToken) {
+            sync.held = { token: authToken, snapshot: snap };
             setWorkspace(snap);
             const user = sessionRef.current.user;
             scheduleWorkspaceCacheWrite({ businessId: snap.business.id, userId: user.id }, snap);

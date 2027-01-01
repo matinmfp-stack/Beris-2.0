@@ -69,6 +69,7 @@ import { createBackup, restoreBackupTx } from './server/services/backupService.t
 import { changeOwnPasswordTx, completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
 import { refuseOutsideWorkHours } from './server/services/workHours.ts';
 import { getUserScopedWorkspaceSnapshot } from './server/services/workspaceScopeService.ts';
+import { workspaceReply } from './server/services/workspaceSync.ts';
 import {
   dispatchBusinessMessage,
   isSupportedMessagingChannel,
@@ -599,7 +600,10 @@ app.get('/api/workspace', requireAuth, (req: AuthenticatedRequest, res) => {
       name: s.name,
       role: s.role,
     });
-    res.json({ ...snapshot, changeMark: changeMarkOf(s.businessId) });
+    const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+    const reply = workspaceReply(s, { ...snapshot, changeMark: changeMarkOf(s.businessId) }, since);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(reply);
   } catch (err) {
     if (err instanceof HttpServiceError) {
       res.status(err.statusCode).json({ error: err.message });

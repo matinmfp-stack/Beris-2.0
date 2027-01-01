@@ -47,6 +47,8 @@ export interface WorkspaceSnapshot {
    * something is recorded; a screen whose mark is behind loads again (see `src/lib/liveWorkspace.ts`).
    */
   changeMark?: string;
+  /** Names this load, so the next one can bring only what changed (see `src/lib/workspaceDelta.ts`). */
+  syncId?: string;
   business: Business & { demoUnlocked?: boolean };
   businesses: Array<Business & { demoUnlocked?: boolean }>;
   users: UserAccount[];
