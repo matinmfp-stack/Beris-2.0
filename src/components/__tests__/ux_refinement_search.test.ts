@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { db } from '../../../server/db.ts';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { db, initDatabase } from '../../../server/db.ts';
 import { executeScopedGlobalSearch } from '../../../server/routes/search.ts';
 import type { UserRole } from '../../engine/types.ts';
 
@@ -15,6 +15,8 @@ function getFirstBusinessUsers() {
 }
 
 describe('Scoped Global Search Backend & Node 22 Compatibility', () => {
+  beforeAll(() => initDatabase());
+
   it('executes scoped global search on server DB and blocks unauthorized HR/finance categories', () => {
     const seeded = getFirstBusinessUsers();
     if (!seeded) return;

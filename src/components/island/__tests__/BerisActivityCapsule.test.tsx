@@ -149,13 +149,14 @@ describe('BerisActivityCapsule', () => {
     expect(screen.getByText('سه قلم برای بازبینی استخراج شد')).toBeTruthy();
   });
 
-  it('plays the capsule exit transition when its active event disappears', async () => {
+  it('returns to its resting state when its active event disappears', async () => {
     addSlots();
     const view = render(<BerisActivityCapsule businessId="business-1" userId="buyer-1" capsuleEvent={event()} />);
-    expect(await screen.findByTestId('beris-activity-capsule')).toBeTruthy();
+    expect((await screen.findByTestId('beris-activity-capsule')).getAttribute('data-idle')).toBe('false');
 
     view.rerender(<BerisActivityCapsule businessId="business-1" userId="buyer-1" />);
-    await waitFor(() => expect(screen.queryByTestId('beris-activity-capsule')).toBeNull(), { timeout: 1500 });
+    await waitFor(() => expect(screen.getByTestId('beris-activity-capsule').getAttribute('data-idle')).toBe('true'));
+    expect(screen.queryByText('فاکتور خرید تأمین‌کننده')).toBeNull();
   });
 
   it('redacts private event titles and details', async () => {
@@ -204,7 +205,8 @@ describe('BerisActivityCapsule', () => {
       audience: { businessIds: ['other-business'], userIds: ['buyer-1'], workspaceIds: ['purchases'] },
     })} />);
     await act(async () => Promise.resolve());
-    expect(screen.queryByTestId('beris-activity-capsule')).toBeNull();
+    expect(screen.getByTestId('beris-activity-capsule').getAttribute('data-idle')).toBe('true');
+    expect(document.body.textContent).not.toContain('فاکتور خرید تأمین‌کننده');
   });
 
   it('expands to show only actions permitted by the current server permission set', async () => {
@@ -276,8 +278,8 @@ describe('BerisActivityCapsule', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ادامه زمان‌سنج' }));
     expect(screen.getByRole('button', { name: 'مکث زمان‌سنج' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'پایان زمان‌سنج' }));
-    vi.useRealTimers(); // exit animation is time-based; do not strand waitFor behind fake timers.
-    await waitFor(() => expect(screen.queryByTestId('beris-activity-capsule')).toBeNull(), { timeout: 1500 });
+    expect(screen.queryByRole('button', { name: 'مکث زمان‌سنج' })).toBeNull();
+    expect(screen.queryByText('زمان‌سنج شخصی')).toBeNull();
     expect(window.localStorage.getItem('beris.personal-timer.business-1.buyer-1')).toBeNull();
   });
 
@@ -291,7 +293,8 @@ describe('BerisActivityCapsule', () => {
     }));
     render(<BerisActivityCapsule businessId="business-2" userId="accountant-1" />);
     await act(async () => Promise.resolve());
-    expect(screen.queryByTestId('beris-activity-capsule')).toBeNull();
+    expect(screen.getByTestId('beris-activity-capsule').getAttribute('data-idle')).toBe('true');
+    expect(screen.queryByText('زمان‌سنج شخصی')).toBeNull();
   });
 
 
@@ -332,7 +335,8 @@ describe('BerisActivityCapsule', () => {
 
     view.rerender(<BerisActivityCapsule businessId="business-2" userId="accountant-1" />);
     await act(async () => Promise.resolve());
-    expect(screen.queryByTestId('beris-activity-capsule')).toBeNull();
+    expect(screen.getByTestId('beris-activity-capsule').getAttribute('data-idle')).toBe('true');
+    expect(screen.queryByText('زمان‌سنج شخصی')).toBeNull();
     expect(window.localStorage.getItem('beris.personal-timer.business-2.accountant-1')).toBeNull();
 
     act(() => window.dispatchEvent(new CustomEvent('beris-personal-timer:start', { detail: { durationSeconds: 300 } })));

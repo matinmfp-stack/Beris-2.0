@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import { AnimatePresence, motion, useMotionValue, useReducedMotion } from 'motion/react';
@@ -938,6 +939,9 @@ export function BerisDock(props: BerisIslandProps) {
     { mode: 'create', label: tr('ابزارها', 'Tools') },
     { mode: 'open-search', label: tr('جست‌وجو و صفحه‌ها', 'Search & pages') },
     { mode: 'conversation', label: tr('تاریخچه و گفتگو', 'History & AI') },
+    ...(mode === 'attention'
+      ? [{ mode: 'attention' as const, label: tr('نیازمند توجه', 'Needs attention'), count: totalAttention }]
+      : []),
   ];
 
   const groupLabel: Record<IslandOption['group'], string> = {
@@ -1132,6 +1136,8 @@ export function BerisDock(props: BerisIslandProps) {
       ? tr('پیام به هوش مصنوعی بریس…', 'Message Beris AI…')
       : mode === 'create'
         ? tr('جست‌وجو در ابزارها و قابلیت‌ها…', 'Search tools and actions…')
+        : mode === 'open-search'
+          ? pageContext?.placeholder ?? tr('جست‌وجو در سوابق، صفحه‌ها و کارها…', 'Search records, pages and actions…')
         : isTypingActive
           ? tr('بنویس یا بپرس… (مثلاً فاکتور، گزارش، چک)', 'Type or ask… (invoice, report, cheque)')
           : tr('از بریس بپرس…', 'Ask Beris…');
@@ -1151,6 +1157,24 @@ export function BerisDock(props: BerisIslandProps) {
     if (takeover?.tone === 'error') return <AlertCircle className="w-4 h-4 island-danger-text shrink-0" strokeWidth={1.75} />;
     return <span className="w-1.5 h-1.5 rounded-full island-dot shrink-0" aria-hidden="true" />;
   };
+
+  const inboxInside = tabsShown;
+  const openInbox = (event: ReactMouseEvent<HTMLButtonElement>) =>
+    go({ type: 'toggle', mode: 'attention' }, { invoker: event.currentTarget });
+  const inboxButton = (
+    <button
+      type="button"
+      hidden={isOpen}
+      onClick={openInbox}
+      aria-label={tr('اعلان‌ها و موارد نیازمند توجه', 'Notifications and items needing attention')}
+      title={tr('اعلان‌ها و موارد نیازمند توجه', 'Notifications and items needing attention')}
+      className={inboxInside ? 'island-icon-btn island-press' : `island-orb island-press ${solid ? 'island-solid' : ''}`}
+      data-testid="beris-dock-inbox"
+    >
+      <Bell className="w-[18px] h-[18px]" strokeWidth={1.75} aria-hidden="true" />
+      {totalAttention > 0 && <span className="island-badge tabular-nums">{fmtNum(totalAttention)}</span>}
+    </button>
+  );
 
   const voiceButton = onToggleVoice ? (
     <button
@@ -1276,15 +1300,18 @@ export function BerisDock(props: BerisIslandProps) {
               </button>
               <button
                 type="button"
-                onClick={(event) => go({ type: 'toggle', mode: 'create' }, { invoker: event.currentTarget })}
-                aria-label={tr('ایجاد سریع', 'Quick create')}
+                onClick={(event) => go({ type: 'toggle', mode: hasCreateEntries ? 'create' : 'open-search' }, { invoker: event.currentTarget })}
+                aria-label={hasCreateEntries ? tr('ایجاد سریع', 'Quick create') : tr('جست‌وجو و صفحه‌ها', 'Search & pages')}
                 aria-pressed={mode === 'create' || mode === 'open-search'}
-                title={tr('همه ابزارها، صفحه‌ها و جست‌وجو (Ctrl+N)', 'All tools, pages and search (Ctrl+N)')}
+                title={hasCreateEntries
+                  ? tr('همه ابزارها، صفحه‌ها و جست‌وجو (Ctrl+N)', 'All tools, pages and search (Ctrl+N)')
+                  : tr('جست‌وجو و صفحه‌ها (Ctrl+K)', 'Search & pages (Ctrl+K)')}
                 className={`island-icon-btn island-press ${mode === 'create' || mode === 'open-search' ? 'is-active' : ''}`}
                 data-testid="beris-dock-tools"
               >
                 <LayoutGrid className="w-[18px] h-[18px]" strokeWidth={1.75} />
               </button>
+              {inboxInside && inboxButton}
             </div>
           }
           <input
@@ -1415,6 +1442,7 @@ export function BerisDock(props: BerisIslandProps) {
             </div>
           )}
         </motion.div>
+        {!inboxInside && inboxButton}
       </motion.div>
     </div>
   );

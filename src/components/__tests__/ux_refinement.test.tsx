@@ -194,8 +194,8 @@ describe('BERIS UX & Functionality Refinement UI', () => {
     expect(dockAnchor.contains(dock)).toBe(true);
     const topIslandSlot = header.querySelector('#beris-island-slot');
     expect(topIslandSlot).toBeTruthy();
-    expect(topIslandSlot?.classList.contains('beris-live-island-slot')).toBe(true);
-    expect(header.querySelector('#beris-mobile-capsule-slot')?.classList.contains('beris-live-island-slot')).toBe(true);
+    expect(topIslandSlot?.classList.contains('beris-live-island-slot-inline')).toBe(true);
+    expect(header.querySelector('#beris-mobile-capsule-slot')?.classList.contains('beris-live-island-slot-mobile')).toBe(true);
     expect(dock.contains(voice)).toBe(true);
     expect(dock.contains(searchInput)).toBe(true);
 
@@ -203,9 +203,19 @@ describe('BERIS UX & Functionality Refinement UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ایجاد سریع' }));
     expect(dock.contains(screen.getByRole('option', { name: /اسکن فاکتور با دوربین/ }))).toBe(true);
     expect(dock.contains(screen.getByRole('option', { name: /بارگذاری تصویر یا PDF/ }))).toBe(true);
-    expect(dock.contains(screen.getByRole('tab', { name: 'گفتگو با بریس' }))).toBe(true);
+    expect(dock.contains(screen.getByRole('tab', { name: 'تاریخچه و گفتگو' }))).toBe(true);
     // Dock tabs stay in the bottom surface, never in the Live Activity header slot.
     for (const tab of dock.querySelectorAll('[role="tab"]')) expect(dock.contains(tab)).toBe(true);
+  });
+
+  it('leaves showing one capsule slot per width to the utility classes', () => {
+    const css = readFileSync(join(process.cwd(), 'src/components/island/activity-capsule.css'), 'utf8');
+    for (const slot of ['inline', 'mobile']) {
+      const rule = css.match(new RegExp(`\\.beris-live-island-slot-${slot} \\{([^}]*)\\}`))?.[1];
+      expect(rule).toBeTruthy();
+      // A display here wins over hidden / md:hidden, and both slots then share the header on a phone.
+      expect(rule).not.toMatch(/display:/);
+    }
   });
 
   it('hides Quick Create button completely for restricted read-only users', () => {
@@ -483,6 +493,7 @@ describe('BERIS UX & Functionality Refinement UI', () => {
     expect(header.contains(screen.getByRole('button', { name: 'تغییر به نمای ساده' }))).toBe(true);
     expect(header.querySelectorAll('[aria-label="ثبت سریع"]').length).toBe(0);
 
+    fireEvent.keyDown(document.body, { key: '/' });
     // A transaction sentence puts «از بریس بپرس» first, tagged as a smart draft, and Enter sends it.
     fireEvent.change(islandInput, { target: { value: 'به آقای رضایی ۱۰ جعبه دستکش نسیه بفروش' } });
     const firstRow = within(island).getAllByRole('option')[0];

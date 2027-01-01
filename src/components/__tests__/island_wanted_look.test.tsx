@@ -80,16 +80,10 @@ describe('Island: the resting pill carries every tool', () => {
     expect(screen.queryByRole('button', { name: 'جمع کردن نوار بریس' })).toBeNull();
   });
 
-  it('send asks Beris with the typed text, and opens the conversation when the field is empty', () => {
+  it('send asks Beris with the typed text, and waits while the field is empty', () => {
     const props = renderIsland();
-    fireEvent.click(screen.getByRole('button', { name: 'ارسال به بریس' }));
-    expect(mode()).toBe('conversation');
-    expect(props.onAsk).not.toHaveBeenCalled();
-
-    fireEvent.keyDown(screen.getByRole('combobox', { name: INPUT_LABEL }), { key: 'Escape' });
-    expect(mode()).toBe('idle');
+    expect((screen.getByRole('button', { name: 'ارسال به بریس' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByRole('combobox', { name: INPUT_LABEL }), { target: { value: 'بدهی مشتری‌ها چقدر است؟' } });
-    expect(mode()).toBe('open-search');
     fireEvent.click(screen.getByRole('button', { name: 'ارسال به بریس' }));
     expect(props.onAsk).toHaveBeenCalledWith('بدهی مشتری‌ها چقدر است؟');
     expect(mode()).toBe('conversation');
@@ -109,8 +103,9 @@ describe('Island: the resting pill carries every tool', () => {
     });
     expect(island().getAttribute('data-minimized')).toBe('true');
 
-    const mini = screen.getByRole('button', { name: 'باز کردن نوار بریس' });
-    expect(mini.textContent).toContain('۳');
+    const mini = screen.getByRole('button', { name: 'باز کردن داک هوشمند بریس' });
+    // The inbox stays beside the collapsed pill, so the count is still in sight.
+    expect(screen.getByRole('button', { name: INBOX_LABEL }).textContent).toContain('۳');
     fireEvent.click(mini);
     expect(island().getAttribute('data-minimized')).toBe('false');
     expect(mode()).toBe('idle');
@@ -179,8 +174,7 @@ describe('Header: new task, search and the icon group', () => {
     const field = screen.getByRole('combobox', { name: INPUT_LABEL });
     expect(header.contains(island())).toBe(false);
     expect(screen.getByTestId('beris-island-anchor').getAttribute('data-island-dock')).toBe('bottom');
-    fireEvent.focus(field);
-    expect(mode()).toBe('open-search');
+    expect(island().contains(field)).toBe(true);
     expect(screen.getAllByRole('combobox', { name: INPUT_LABEL })).toHaveLength(1);
   });
 

@@ -26,6 +26,12 @@ function renderIsland(overrides: Partial<BerisIslandProps> = {}) {
   return { ...utils, props, island: () => screen.getByTestId('beris-island') };
 }
 
+/** Typing at rest talks to Beris; searching records and pages is asked for with "/" or Ctrl+K. */
+function openSearch() {
+  fireEvent.keyDown(document.body, { key: '/' });
+  return screen.getByRole('combobox', { name: INPUT_LABEL });
+}
+
 const mode = () => screen.getByTestId('beris-island').getAttribute('data-island-mode');
 
 describe('Beris island — one bottom surface', () => {
@@ -43,7 +49,7 @@ describe('Beris island — one bottom surface', () => {
     expect(within(island).getByRole('button', { name: 'دستور صوتی' })).toBeTruthy();
     expect(within(island).getByRole('button', { name: 'ایجاد سریع' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect((within(island).getByRole('combobox') as HTMLInputElement).placeholder).toBe('جست‌وجو یا از بریس بپرس…');
+    expect((within(island).getByRole('combobox') as HTMLInputElement).placeholder).toBe('از بریس بپرس…');
   });
 
   it('opens search with "/" and focuses the input; becomes a modal dialog with a listbox', () => {
@@ -90,9 +96,8 @@ describe('Beris island — one bottom surface', () => {
 
   it('navigates the unified grouped list with the arrow keys and runs the active row with Enter', () => {
     const { props } = renderIsland();
-    const input = screen.getByRole('combobox', { name: INPUT_LABEL });
+    const input = openSearch();
     fireEvent.change(input, { target: { value: 'چک' } });
-    expect(mode()).toBe('open-search');
 
     const listbox = screen.getByRole('listbox');
     const options = within(listbox).getAllByRole('option');
@@ -125,7 +130,7 @@ describe('Beris island — one bottom surface', () => {
     const onAsk = vi.fn();
     const onOpenConversation = vi.fn();
     renderIsland({ onAsk, onOpenConversation });
-    const input = screen.getByRole('combobox', { name: INPUT_LABEL });
+    const input = openSearch();
     fireEvent.change(input, { target: { value: 'فروش این ماه چطور بود؟' } });
     fireEvent.click(screen.getByRole('option', { name: /از بریس بپرس: «فروش این ماه چطور بود؟»/ }));
     expect(onAsk).toHaveBeenCalledWith('فروش این ماه چطور بود؟');
@@ -138,7 +143,7 @@ describe('Beris island — one bottom surface', () => {
   it('puts the ask row first for transaction/policy sentences and submits on Enter', () => {
     const onAsk = vi.fn();
     renderIsland({ onAsk });
-    const input = screen.getByRole('combobox', { name: INPUT_LABEL });
+    const input = openSearch();
     fireEvent.change(input, { target: { value: 'سقف تایید حسابدار را ۲۰ میلیون کن' } });
     const first = screen.getAllByRole('option')[0];
     expect(first.textContent).toContain('از بریس بپرس');
@@ -194,9 +199,9 @@ describe('Beris island — one bottom surface', () => {
     renderIsland({ approvalCount: 1 });
     const container = screen.getByTestId('beris-island');
     fireEvent.keyDown(document.body, { key: '/' });
-    fireEvent.click(screen.getByRole('tab', { name: 'ایجاد' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'ابزارها' }));
     expect(mode()).toBe('create');
-    fireEvent.click(screen.getByRole('tab', { name: 'گفتگو با بریس' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'تاریخچه و گفتگو' }));
     expect(mode()).toBe('conversation');
     expect(screen.getByTestId('beris-island')).toBe(container);
   });
@@ -241,9 +246,20 @@ describe('Beris island — one bottom surface', () => {
     expect(onCapsuleAction).toHaveBeenCalledWith(event, 'open_policy');
   });
 
-  it('hides "+" for a restricted role', () => {
+  it('asks Beris with the text typed at rest, without opening search first', () => {
+    const { props } = renderIsland();
+    const input = screen.getByRole('combobox', { name: INPUT_LABEL });
+    fireEvent.change(input, { target: { value: 'چک' } });
+    expect(mode()).toBe('idle');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(props.onAsk).toHaveBeenCalledWith('چک');
+  });
+
+  it('offers a restricted role search and pages in place of quick create', () => {
     renderIsland({ roleId: 'restricted', navPermissions: getPermissionsForRole('restricted'), canCreate: false });
     expect(screen.queryByRole('button', { name: 'ایجاد سریع' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'جست‌وجو و صفحه‌ها' }));
+    expect(mode()).toBe('open-search');
   });
 
   it('exposes its resting height as --island-clearance on the document root', async () => {

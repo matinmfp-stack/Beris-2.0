@@ -21,6 +21,8 @@ function renderIsland(overrides: Partial<BerisIslandProps>) {
   );
 }
 
+const openSearch = () => fireEvent.keyDown(document.body, { key: '/' });
+
 function pendingFetch() {
   return vi.fn((_url: unknown, init?: RequestInit) =>
     new Promise<Response>((_resolve, reject) => {
@@ -46,7 +48,7 @@ describe('Island search fixes', () => {
     vi.stubGlobal('fetch', fetchMock);
     renderIsland({ authToken: 'tok-a', businessId: 'b1', userId: 'u1' });
     const input = screen.getByRole('combobox', { name: LABEL });
-    fireEvent.focus(input);
+    openSearch();
     fireEvent.change(input, { target: { value: 'رضایی' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
@@ -67,6 +69,7 @@ describe('Island search fixes', () => {
     const onSearchQueryChange = vi.fn();
     renderIsland({ onSearchQueryChange, authToken: null });
     const input = screen.getByRole('combobox', { name: LABEL }) as HTMLInputElement;
+    openSearch();
     fireEvent.change(input, { target: { value: 'ab' } });
     fireEvent.change(input, { target: { value: 'abc' } });
     expect(input.value).toBe('abc');
@@ -88,7 +91,7 @@ describe('Island search fixes', () => {
     vi.stubGlobal('fetch', fetchMock);
     renderIsland({ authToken: 'tok-cache', businessId: 'b9', userId: 'u9' });
     const input = screen.getByRole('combobox', { name: LABEL });
-    fireEvent.focus(input);
+    openSearch();
     fireEvent.change(input, { target: { value: 'کش' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
@@ -96,7 +99,7 @@ describe('Island search fixes', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(input, { key: 'Escape' });
-    fireEvent.focus(input);
+    openSearch();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
@@ -131,6 +134,7 @@ describe('Island search fixes', () => {
     }) as unknown as Response));
     renderIsland({ authToken: 'tok-results', businessId: 'b2', userId: 'u2', onOpenSearchResult });
     const input = screen.getByRole('combobox', { name: LABEL });
+    openSearch();
     fireEvent.change(input, { target: { value: 'سینا' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);

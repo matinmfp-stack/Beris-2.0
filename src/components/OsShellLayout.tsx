@@ -1049,7 +1049,7 @@ export function OsShellLayout({
               {/* CENTER: Dynamic Island aligned inline on the exact same 40px horizontal row as header controls. */}
               <div className="flex-1 min-w-0 flex justify-center items-center h-10">
                 <div id={ISLAND_HEADER_SLOT_ID} className="beris-live-island-slot-inline hidden md:flex" />
-                <div id={ISLAND_MOBILE_CAPSULE_SLOT_ID} className="beris-live-island-slot-mobile md:hidden" />
+                <div id={ISLAND_MOBILE_CAPSULE_SLOT_ID} className="beris-live-island-slot-mobile flex md:hidden" />
               </div>
 
               {/* LEFT (RTL end): Quiet Utility Controls Pill + Notifications */}

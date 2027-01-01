@@ -1155,8 +1155,8 @@ describe('Spatial Future OS UX Components', () => {
       </OsShellLayout>
     );
 
-    fireEvent.focus(screen.getByRole('combobox', { name: 'جست‌وجو یا پرسش از بریس' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'گفتگو با بریس' }));
+    fireEvent.keyDown(document.body, { key: '/' });
+    fireEvent.click(screen.getByRole('tab', { name: 'تاریخچه و گفتگو' }));
     expect(onOpenAiConversation).toHaveBeenCalledTimes(1);
     // Ctrl+J also reaches the conversation (already open here, so no second call).
     fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
