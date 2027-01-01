@@ -12,6 +12,7 @@ import type { InvoiceLineInput, InvoiceRecord, InvoiceType, Party, PartyBalanceS
 import { useWorkspaceContext } from '../../contexts/WorkspaceContext.tsx';
 import { ConflictHttpError } from '../../lib/apiClient.ts';
 import { ageWords, copyStore, reviveCopy, type WorkingCopy } from '../../lib/invoiceCopies.ts';
+import { Sheet, SHEET_WORDS } from './InvoiceSheet.tsx';
 import { isAnswerLost } from '../../lib/retryKeys.ts';
 import { DateInput } from '../forms/DateInput.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
@@ -49,10 +50,10 @@ const KIND: Record<
   InvoiceType,
   { title: string; who: string; newWho: string; side: 'customer' | 'supplier'; /** The goods leave the warehouse. */ out: boolean; isReturn: boolean; list: string; warehouse: string; sheetWho: string; total: string; bought: string }
 > = {
-  sale: { title: 'فاکتور فروش', who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: true, isReturn: false, list: 'فاکتورهای فروش', warehouse: 'از انبار', sheetWho: 'خریدار', total: 'قابل پرداخت', bought: '' },
-  purchase: { title: 'فاکتور خرید', who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: false, isReturn: false, list: 'فاکتورهای خرید', warehouse: 'به انبار', sheetWho: 'فروشنده', total: 'قابل پرداخت', bought: '' },
-  sale_return: { title: 'برگشت از فروش', who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: false, isReturn: true, list: 'برگشت‌های فروش', warehouse: 'به انبار', sheetWho: 'برگشت‌دهنده', total: 'مبلغ برگشت', bought: 'فروخته' },
-  purchase_return: { title: 'برگشت از خرید', who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: true, isReturn: true, list: 'برگشت‌های خرید', warehouse: 'از انبار', sheetWho: 'تأمین‌کننده', total: 'مبلغ برگشت', bought: 'خریده' },
+  sale: { title: SHEET_WORDS.sale.title, who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: true, isReturn: false, list: 'فاکتورهای فروش', warehouse: 'از انبار', sheetWho: SHEET_WORDS.sale.who, total: SHEET_WORDS.sale.total, bought: '' },
+  purchase: { title: SHEET_WORDS.purchase.title, who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: false, isReturn: false, list: 'فاکتورهای خرید', warehouse: 'به انبار', sheetWho: SHEET_WORDS.purchase.who, total: SHEET_WORDS.purchase.total, bought: '' },
+  sale_return: { title: SHEET_WORDS.sale_return.title, who: 'مشتری', newWho: 'مشتری تازه', side: 'customer', out: false, isReturn: true, list: 'برگشت‌های فروش', warehouse: 'به انبار', sheetWho: SHEET_WORDS.sale_return.who, total: SHEET_WORDS.sale_return.total, bought: 'فروخته' },
+  purchase_return: { title: SHEET_WORDS.purchase_return.title, who: 'تأمین‌کننده', newWho: 'تأمین‌کنندهٔ تازه', side: 'supplier', out: true, isReturn: true, list: 'برگشت‌های خرید', warehouse: 'از انبار', sheetWho: SHEET_WORDS.purchase_return.who, total: SHEET_WORDS.purchase_return.total, bought: 'خریده' },
 };
 /** What the server may ask before it posts; each answer is sent with the same invoice again. */
 type Answer = { zeroPriceConfirmed?: true; separateFromReceipts?: true; separateFromReturns?: true; originalInvoiceId?: string; withoutOriginalInvoice?: true };
@@ -691,7 +692,7 @@ export function InvoiceEditor({
       </div>
     </div>
   );
-  const sheet = <Sheet title={kind.title} who={kind.sheetWho} total={kind.total} businessName={businessName} party={party} lines={lines} subtotalRial={subtotalRial} discountRial={discountRial ?? 0} payableRial={payableRial} dateLabel={jalaliDateLabel(today)} />;
+  const sheet = <Sheet title={kind.title} who={kind.sheetWho} total={kind.total} businessName={businessName} partyName={party?.name} lines={lines.map((l) => ({ key: l.key, name: l.product.name, qty: l.qty === null ? '—' : `${num(l.qty)} ${l.product.unit}`, amount: l.qty === null || l.unitPriceRial === null ? '—' : money(l.qty * l.unitPriceRial) }))} subtotalRial={subtotalRial} discountRial={discountRial ?? 0} payableRial={payableRial} dateLabel={jalaliDateLabel(today)} />;
   const empty = (
     <p className="py-10 text-center text-[13px] leading-7 text-[var(--text-secondary)]">
       دو حرف از نام کالا را بنویسید، یا بارکد بزنید.
@@ -1433,63 +1434,5 @@ function NewCustomer({
         </button>
       </div>
     </form>
-  );
-}
-
-/** The sheet as it will be printed, for reading only. */
-function Sheet({
-  title, who, total, businessName, party, lines, subtotalRial, discountRial, payableRial, dateLabel,
-}: {
-  title: string;
-  who: string;
-  total: string;
-  businessName: string;
-  party?: Party;
-  lines: Line[];
-  subtotalRial: number;
-  discountRial: number;
-  payableRial: number;
-  dateLabel: string;
-}) {
-  return (
-    <div className="rounded-2xl bg-[var(--bg-surface-solid)] p-6 text-[13px] leading-6">
-      <div className="flex items-start justify-between">
-        <div className="text-[18px] font-extrabold">{businessName}</div>
-        <div className="text-end text-[12px] text-[var(--text-secondary)]">
-          {title}
-          <br />
-          {dateLabel}
-        </div>
-      </div>
-      <div className="mt-4 text-[12px] text-[var(--text-secondary)]">{who}</div>
-      <div className="font-bold">{party?.name ?? '—'}</div>
-      <div className="mt-4 space-y-1">
-        {lines.map((l, i) => (
-          <div key={l.key} className="flex items-baseline gap-2 tabular-nums">
-            <span className="w-5 text-[var(--text-tertiary)]">{toPersianDigits(i + 1)}</span>
-            <span className="min-w-0 flex-1 truncate">{l.product.name}</span>
-            <span className="text-[var(--text-secondary)]">{l.qty === null ? '—' : `${num(l.qty)} ${l.product.unit}`}</span>
-            <span className="w-24 text-end font-semibold">{l.qty === null || l.unitPriceRial === null ? '—' : money(l.qty * l.unitPriceRial)}</span>
-          </div>
-        ))}
-        {lines.length === 0 && <div className="py-6 text-center text-[var(--text-tertiary)]">هنوز کالایی نیست</div>}
-      </div>
-      <div className="mt-4 space-y-1 border-t border-[var(--border-hairline)] pt-3 tabular-nums">
-        <div className="flex justify-between text-[var(--text-secondary)]">
-          <span>جمع</span>
-          <span>{money(subtotalRial)}</span>
-        </div>
-        {discountRial > 0 && (
-          <div className="flex justify-between text-[var(--text-secondary)]">
-            <span>تخفیف</span>
-            <span>{money(discountRial)}</span>
-          </div>
-        )}
-        <div className="flex justify-between text-[16px] font-extrabold">
-          <span>{total}</span>
-          <span>{`${money(payableRial)} تومان`}</span>
-        </div>
-      </div>
-    </div>
   );
 }

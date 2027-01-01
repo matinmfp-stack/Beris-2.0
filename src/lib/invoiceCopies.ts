@@ -90,6 +90,16 @@ export interface CopyStore {
   drop: (id: string) => void;
 }
 
+/** Said on the window whenever a half-written invoice is kept or dropped: a list that counts them listens. */
+export const COPIES_CHANGED = 'beris:invoice-copies';
+const changed = () => {
+  try {
+    window.dispatchEvent(new Event(COPIES_CHANGED));
+  } catch {
+    // no window (a test of the store alone, or the server): nobody listens
+  }
+};
+
 /** The half-written invoices of one person in one business. `null` when the app does not know who is writing. */
 export function copyStore(scope: { businessId?: string; userId?: string } | null | undefined, storage?: Storage): CopyStore | null {
   if (!scope?.businessId || !scope.userId) return null;
@@ -127,6 +137,7 @@ export function copyStore(scope: { businessId?: string; userId?: string } | null
     } catch {
       // nothing was kept, so there is nothing to forget
     }
+    changed();
   };
   return {
     list,
@@ -140,6 +151,7 @@ export function copyStore(scope: { businessId?: string; userId?: string } | null
         return false;
       }
       for (const old of list().filter((c) => c.id !== copy.id).slice(MOST - 1)) drop(old.id);
+      changed();
       return true;
     },
   };
