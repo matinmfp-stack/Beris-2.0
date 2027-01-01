@@ -20,6 +20,7 @@ import {
 import { loadBouncedByInvoice } from './bouncedCheques.ts';
 import { cancelLinkedChequesTx, insertPaymentChequeTx, requireChequeDetails } from './checkLedgerService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { partySplitLines, splitPartyMoney } from './partyAccounts.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -372,6 +373,8 @@ export function createMixedSettlementTx(
 
     // Validate invoice allocations
     const cleanAllocations: InvoiceAllocationInput[] = [];
+    // Sales and their returns are open on 1100, purchases and their returns on 2100.
+    const settledAccounts = { '1100': 0, '2100': 0 };
     let allocatedAmountRial = 0;
     const seenInv = new Set<string>();
 
@@ -417,6 +420,7 @@ export function createMixedSettlementTx(
         );
       }
       cleanAllocations.push({ invoiceId: al.invoiceId, amountRial });
+      settledAccounts[bal.type === 'sale' || bal.type === 'sale_return' ? '1100' : '2100'] += amountRial;
       allocatedAmountRial += amountRial;
     }
 
@@ -442,6 +446,13 @@ export function createMixedSettlementTx(
       instrumentBuckets.set(acc, (instrumentBuckets.get(acc) ?? 0) + inst.amountRial);
     }
 
+    const partySplit = splitPartyMoney(db, {
+      businessId: actor.businessId,
+      partyId: party.id,
+      direction: params.direction,
+      freeRial: unallocatedAmountRial,
+      decided: settledAccounts,
+    });
     const lines: JournalLine[] = [];
     if (params.direction === 'receive') {
       for (const [acc, amt] of instrumentBuckets.entries()) {
@@ -453,21 +464,9 @@ export function createMixedSettlementTx(
           creditRial: 0,
         });
       }
-      lines.push({
-        accountCode: '1100',
-        accountName: ACCOUNT_NAMES['1100'],
-        partyId: party.id,
-        debitRial: 0,
-        creditRial: totalAmountRial,
-      });
+      lines.push(...partySplitLines(party.id, partySplit, 'credit'));
     } else {
-      lines.push({
-        accountCode: '2100',
-        accountName: ACCOUNT_NAMES['2100'],
-        partyId: party.id,
-        debitRial: totalAmountRial,
-        creditRial: 0,
-      });
+      lines.push(...partySplitLines(party.id, partySplit, 'debit'));
       for (const [acc, amt] of instrumentBuckets.entries()) {
         lines.push({
           accountCode: acc,

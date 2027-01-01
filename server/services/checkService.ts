@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   assertPeriodNotLocked,
   generateJournalForCheckReceipt,
-  generateJournalForCheckStatusChange,
   validateSayadId,
 } from '../../src/engine/accounting.ts';
 import { formatToman } from '../../src/engine/money.ts';
@@ -10,8 +9,9 @@ import type { CheckRecord, CheckStatus } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { assertExpectedVersion } from '../middleware/security.ts';
 import { assertActorAmountLimit, resolveActorAuth } from './actorAuthorization.ts';
-import { postMissingRepresentationTx } from './checkLedgerService.ts';
+import { buildCheckStatusJournal, postMissingRepresentationTx } from './checkLedgerService.ts';
 import { getBusinessRecord, HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { partySplitLines, splitPartyMoney } from './partyAccounts.ts';
 import { resolveActionDateIso } from './periodLock.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -86,6 +86,16 @@ export function createCheckTx(db: DatabaseSync, s: LifecycleActor, input: Create
   );
 
   const journal = generateJournalForCheckReceipt(check, s.userId, nowIso);
+  // The receipt entry has two lines: the cheque and the party. The party's may belong to its other account.
+  const receivable = check.direction === 'receivable';
+  const partyLines = partySplitLines(
+    party.id,
+    splitPartyMoney(db, {
+      businessId: s.businessId, partyId: party.id, direction: receivable ? 'receive' : 'pay', freeRial: check.amountRial,
+    }),
+    receivable ? 'credit' : 'debit'
+  );
+  journal.lines = receivable ? [journal.lines[0], ...partyLines] : [...partyLines, journal.lines[1]];
   db.prepare(
     `INSERT INTO journal_entries (id, business_id, date_iso, reference_type, reference_id, description, lines_json, created_by, created_at, is_reversal, reverses_entry_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`
@@ -192,7 +202,8 @@ export function changeCheckStatusTx(db: DatabaseSync, s: LifecycleActor, p: Chan
 
   const nowIso = new Date().toISOString();
   postMissingRepresentationTx(db, check, actionDateIso, s.userId, nowIso);
-  const journal = generateJournalForCheckStatusChange(
+  const journal = buildCheckStatusJournal(
+    db,
     check,
     row.status,
     nextStatus as CheckStatus,

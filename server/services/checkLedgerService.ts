@@ -2,9 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { generateJournalForCheckStatusChange, validateSayadId } from '../../src/engine/accounting.ts';
 import { formatToman } from '../../src/engine/money.ts';
-import type { CheckRecord, CheckStatus, ChequeDetails, JournalEntry } from '../../src/engine/types.ts';
+import type { CheckRecord, CheckStatus, ChequeDetails, JournalEntry, JournalLine } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { partySplitLines, splitPartyMoney, type PartyAccount, type PartySplit } from './partyAccounts.ts';
 import { runInTransaction } from './transaction.ts';
 
 export function insertCheckJournalRow(db: DatabaseSync, journal: JournalEntry): void {
@@ -22,6 +23,106 @@ export function insertCheckJournalRow(db: DatabaseSync, journal: JournalEntry): 
     journal.createdBy,
     journal.createdAt
   );
+}
+
+/** What the lines of an entry put on the two accounts of a party, whichever side they are on. */
+function partySplitOf(linesJson: string | undefined, partyId: string): PartySplit {
+  const split: PartySplit = { '1100': 0, '2100': 0 };
+  for (const l of JSON.parse(linesJson ?? '[]') as JournalLine[]) {
+    if (l.partyId === partyId && (l.accountCode === '1100' || l.accountCode === '2100')) {
+      split[l.accountCode] += l.debitRial + l.creditRial;
+    }
+  }
+  return split;
+}
+
+/**
+ * The account a cheque settled. A cheque given back to a customer paid 1100, not 2100, so its bounce has
+ * to open 1100 again. After a bounce it is whatever that bounce posted.
+ */
+function chequeSettledAccounts(db: DatabaseSync, check: CheckRecord, previousStatus: CheckStatus): PartySplit {
+  const entry = (where: string, ...params: string[]) =>
+    (
+      db
+        .prepare(`SELECT lines_json FROM journal_entries WHERE business_id = ? AND ${where} ORDER BY rowid DESC LIMIT 1`)
+        .get(check.businessId, ...params) as { lines_json: string } | undefined
+    )?.lines_json;
+  if (previousStatus === 'bounced') {
+    const prefix = `jrn_chk_${check.id}_bounced_`;
+    return partySplitOf(entry('reference_id = ? AND substr(id, 1, ?) = ?', check.id, String(prefix.length), prefix), check.partyId);
+  }
+  const link = db.prepare('SELECT settlement_payment_id AS id FROM checks WHERE id = ? AND business_id = ?').get(check.id, check.businessId) as
+    | { id: string | null }
+    | undefined;
+  if (!link?.id) return partySplitOf(entry('id = ?', `jrn_chk_rcpt_${check.id}`), check.partyId);
+
+  const paid = partySplitOf(
+    entry('id = (SELECT journal_entry_id FROM settlement_payments WHERE id = ?)', link.id),
+    check.partyId
+  );
+  if (paid['1100'] === 0 || paid['2100'] === 0) return paid;
+  // One payment for both accounts: as in `loadBouncedByInvoice`, what was left over loses its cover
+  // first, then the invoices, the last one first. Each cheque of the payment stands for its own part.
+  const allocations = db
+    .prepare(
+      `SELECT i.type, a.allocated_amount_rial AS amount FROM settlement_allocations a JOIN invoices i ON i.id = a.invoice_id AND i.business_id = a.business_id
+       WHERE a.business_id = ? AND a.payment_id = ? AND a.status = 'active' ORDER BY a.rowid DESC`
+    )
+    .all(check.businessId, link.id) as Array<{ type: string; amount: number }>;
+  const parts = allocations.map((a) => ({
+    code: (a.type === 'sale' || a.type === 'sale_return' ? '1100' : '2100') as PartyAccount,
+    amount: Number(a.amount),
+  }));
+  for (const code of ['1100', '2100'] as const) {
+    const free = paid[code] - parts.filter((x) => x.code === code).reduce((s, x) => s + x.amount, 0);
+    if (free > 0) parts.unshift({ code, amount: free });
+  }
+  let skip = Number(
+    (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(amount_rial), 0) AS total FROM checks
+           WHERE business_id = ? AND settlement_payment_id = ? AND rowid < (SELECT rowid FROM checks WHERE id = ?)`
+        )
+        .get(check.businessId, link.id, check.id) as { total: number }
+    ).total
+  );
+  let left = check.amountRial;
+  const split: PartySplit = { '1100': 0, '2100': 0 };
+  for (const x of parts) {
+    const open = Math.max(0, x.amount - skip);
+    skip = Math.max(0, skip - x.amount);
+    const part = Math.min(open, left);
+    split[x.code] += part;
+    left -= part;
+  }
+  return split;
+}
+
+/** The entry of a cheque's next status, on the account of the party that the cheque really settled. */
+export function buildCheckStatusJournal(
+  db: DatabaseSync,
+  check: CheckRecord,
+  previousStatus: CheckStatus,
+  nextStatus: CheckStatus,
+  actionDateIso: string,
+  userId: string,
+  nowIso: string
+): JournalEntry | null {
+  const journal = generateJournalForCheckStatusChange(check, previousStatus, nextStatus, actionDateIso, userId, nowIso);
+  const endorsed = nextStatus === 'endorsed';
+  const partyId = endorsed ? check.endorsedToPartyId : check.partyId;
+  const own: PartyAccount = check.direction === 'receivable' && !endorsed ? '1100' : '2100';
+  const index = journal ? journal.lines.findIndex((l) => l.accountCode === own && l.partyId === partyId) : -1;
+  if (!journal || index < 0 || !partyId) return journal;
+  const split = endorsed
+    ? splitPartyMoney(db, { businessId: check.businessId, partyId, direction: 'pay', freeRial: check.amountRial })
+    : chequeSettledAccounts(db, check, previousStatus);
+  // Cheques older than their entries' present form say nothing about it; they keep the account of their direction.
+  if (split['1100'] + split['2100'] !== check.amountRial) return journal;
+  const lines = [...journal.lines];
+  lines.splice(index, 1, ...partySplitLines(partyId, split, lines[index].debitRial > 0 ? 'debit' : 'credit'));
+  return { ...journal, lines };
 }
 
 /**
@@ -46,7 +147,7 @@ export function postMissingRepresentationTx(
     )
     .get(check.businessId, check.id) as { id: string } | undefined;
   if (!last?.id.startsWith(`jrn_chk_${check.id}_bounced_`)) return null;
-  const journal = generateJournalForCheckStatusChange(check, 'bounced', 'deposited', actionDateIso, userId, nowIso);
+  const journal = buildCheckStatusJournal(db, check, 'bounced', 'deposited', actionDateIso, userId, nowIso);
   if (journal) insertCheckJournalRow(db, journal);
   return journal;
 }
@@ -167,7 +268,7 @@ export function cancelLinkedChequesTx(
     postMissingRepresentationTx(db, check, actionDateIso, actor.userId, nowIso);
     if (status === 'bounced') {
       // The bounce moved the amount to 1100/2100; put it back so the reversal clears 1120/2120.
-      const undo = generateJournalForCheckStatusChange(check, 'bounced', 'deposited', actionDateIso, actor.userId, nowIso);
+      const undo = buildCheckStatusJournal(db, check, 'bounced', 'deposited', actionDateIso, actor.userId, nowIso);
       if (undo) insertCheckJournalRow(db, undo);
     }
     db.prepare(
