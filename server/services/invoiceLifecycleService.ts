@@ -1298,6 +1298,8 @@ export interface CreateInvoiceTxParams {
   customerReturnId?: string;
   /** Sale return: a person confirmed that these goods are not the ones a warehouse return already took back. */
   separateFromReturns?: boolean;
+  /** Sale posted at once: a person said that the goods priced at zero are free. */
+  zeroPriceConfirmed?: boolean;
 }
 
 export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams): { invoice: InvoiceRecord } {
@@ -1366,6 +1368,14 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
 
     const lines = resolveLineProducts(db, actor.businessId, params.lines);
     assertPeriodNotLocked(issueDateIso, biz.settings.lockedUntilIso);
+    const free = type === 'sale' ? lines.filter((l) => l.unitPriceRial === 0).map((l) => l.description) : [];
+    if (finalConfirmNow && free.length > 0 && !params.zeroPriceConfirmed) {
+      throw new HttpServiceError(
+        409,
+        `فی واحد ${free.map((name) => `«${name}»`).join('، ')} صفر است. اگر رایگان نیست، مبلغ آن را بنویسید؛ اگر رایگان است، آن را تأیید کنید.`,
+        { zeroPriceLines: free }
+      );
+    }
     const id = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const effectiveTaxBps =
       typeof params.taxRateBps === 'number' ? params.taxRateBps : biz.settings.defaultTaxRateBps;
@@ -1499,7 +1509,7 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       action: finalConfirmNow ? 'ثبت قطعی فاکتور' : `ایجاد پیش‌نویس ${docKindLabelFa(cleanDocKind)}`,
       targetType: 'invoice',
       targetId: record.id,
-      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}`,
+      summary: `${record.number} برای ${record.partyName} به مبلغ ${formatToman(record.grandTotalRial)}${noEntryNote(record)}${finalConfirmNow && free.length > 0 ? '؛ رایگان بودن کالای بی‌قیمت تأیید شد' : ''}`,
       afterJson: JSON.stringify({
         id: record.id,
         number: record.number,

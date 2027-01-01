@@ -46,7 +46,7 @@ const amountBox = () => screen.getByLabelText('مبلغ (تومان)') as HTMLIn
 describe('the cheque form filled from a photo', () => {
   it('keeps a due date that has already passed, instead of turning it into today', async () => {
     const onSubmitCheck = open(readWell);
-    await waitFor(() => expect(amountBox().value).toBe('5000000'));
+    await waitFor(() => expect(amountBox().value).toBe('۵٬۰۰۰٬۰۰۰'));
     submit();
     await waitFor(() => expect(onSubmitCheck).toHaveBeenCalledTimes(1));
     expect(onSubmitCheck.mock.calls[0][0]).toMatchObject({ partyId: 'p2', amountRial: 50_000_000, dueDateIso: '2020-03-01' });
@@ -54,7 +54,7 @@ describe('the cheque form filled from a photo', () => {
 
   it('leaves the party empty when the name on the cheque matched nobody, and will not post without one', async () => {
     const onSubmitCheck = open({ ...readWell, partyId: '', partyName: 'حسین ناشناس' });
-    await waitFor(() => expect(amountBox().value).toBe('5000000'));
+    await waitFor(() => expect(amountBox().value).toBe('۵٬۰۰۰٬۰۰۰'));
     const partySelect = screen.getByLabelText('صادرکننده چک (مشتری)') as HTMLSelectElement;
     expect(partySelect.value).toBe('');
     expect(screen.getByText(/«حسین ناشناس» در طرف‌حساب‌های شما پیدا نشد/)).toBeTruthy();
@@ -74,7 +74,7 @@ describe('the cheque form filled from a photo', () => {
     await waitFor(() => expect(amountBox().value).toBe(''));
     submit();
     expect(await screen.findByText('مبلغ چک را وارد کنید.')).toBeTruthy();
-    fireEvent.change(amountBox(), { target: { value: '5000000' } });
+    fireEvent.change(amountBox(), { target: { value: '۵٬۰۰۰٬۰۰۰' } });
     submit();
     expect(await screen.findByText(/تاریخ سررسید چک خوانده نشد/)).toBeTruthy();
     expect(onSubmitCheck).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe('the cheque form filled from a photo', () => {
 
   it('will not post a part read with doubt until the person corrects it or says it matches the cheque', async () => {
     const onSubmitCheck = open({ ...readWell, amountConfidence: 0.6, sayadConfidence: 0.5 });
-    await waitFor(() => expect(amountBox().value).toBe('5000000'));
+    await waitFor(() => expect(amountBox().value).toBe('۵٬۰۰۰٬۰۰۰'));
     expect(screen.getByText(/با اطمینان کم خوانده شده/).textContent).toMatch(/شناسه صیاد.*مبلغ|مبلغ.*شناسه صیاد/);
     submit();
     expect(await screen.findByText(/با عکس چک مقایسه کنید/)).toBeTruthy();
@@ -100,7 +100,7 @@ describe('the cheque form filled from a photo', () => {
 
   it('counts a corrected part as checked', async () => {
     const onSubmitCheck = open({ ...readWell, amountConfidence: 0.6 });
-    await waitFor(() => expect(amountBox().value).toBe('5000000'));
+    await waitFor(() => expect(amountBox().value).toBe('۵٬۰۰۰٬۰۰۰'));
     fireEvent.change(amountBox(), { target: { value: '5500000' } });
     await waitFor(() => expect(screen.queryByText(/با اطمینان کم خوانده شده/)).toBeNull());
     submit();

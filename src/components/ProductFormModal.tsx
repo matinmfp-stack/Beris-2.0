@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { materialise } from '../lib/motion.ts';
 import { AlertCircle, Image as ImageIcon, Plus, Trash2, Upload, X } from 'lucide-react';
-import { rialToToman, tomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { tradeById, type TradeSettingsSlice } from '../engine/trades.ts';
 import type { Product, ProductTechnicalSpec, ProductVariant } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 
 interface ProductFormModalProps {
   open: boolean;
@@ -100,34 +102,6 @@ function TextField(props: {
   );
 }
 
-/** Empty is not zero: a figure nobody typed stays null. */
-function NumberField(props: { label: string; value: number | null; onChange: (value: number | null) => void; placeholder?: string }) {
-  return (
-    <label className={LABEL_CLASS}>
-      {props.label}
-      <input
-        type="number"
-        min={0}
-        value={props.value ?? ''}
-        onChange={(e) => props.onChange(e.target.value === '' ? null : Math.max(0, parseInt(e.target.value, 10)))}
-        placeholder={props.placeholder}
-        className={`${FIELD_CLASS} tabular-nums`}
-      />
-    </label>
-  );
-}
-
-function TomanField(props: { label: string; valueRial: number | null; onChange: (rial: number | null) => void; placeholder?: string }) {
-  return (
-    <NumberField
-      label={`${props.label} (تومان)`}
-      value={props.valueRial === null ? null : rialToToman(props.valueRial)}
-      onChange={(toman) => props.onChange(toman === null ? null : tomanToRial(toman))}
-      placeholder={props.placeholder}
-    />
-  );
-}
-
 export function ProductFormModal({
   open,
   product,
@@ -190,6 +164,7 @@ export function ProductFormModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const surface = materialise(useReducedMotion());
+  const formRef = useRef<HTMLFormElement>(null);
 
   // Reset the form only when the modal opens or the edited record changes, never on a mere
   // identity change of `product` (a workspace refetch must not wipe what the user typed).
@@ -278,6 +253,7 @@ export function ProductFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (goToUnreadNumber(formRef.current)) return;
     if (name.trim().length < 2) {
       setError('نام کالا حداقل باید ۲ کاراکتر باشد.');
       return;
@@ -361,6 +337,7 @@ export function ProductFormModal({
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div onClick={onClose} className="overlay-scrim scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs" />
       <motion.form
+        ref={formRef}
         onSubmit={handleSubmit}
         initial={surface.initial}
         animate={surface.animate}
@@ -405,7 +382,8 @@ export function ProductFormModal({
             <button
               key={t.id}
               type="button"
-              onClick={() => setFormTab(t.id)}
+              // A number that could not be read would be lost with its tab, so it is settled first.
+              onClick={() => goToUnreadNumber(formRef.current) || setFormTab(t.id)}
               className={`flex-1 px-2.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                 formTab === t.id
                   ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm font-semibold'
@@ -456,8 +434,8 @@ export function ProductFormModal({
               <TextField label="واحد پایه موجودی *" value={unit} onChange={setUnit} placeholder="عدد / بسته / کیلو" />
               <TextField label="واحد خرید (تأمین)" value={purchaseUnit} onChange={setPurchaseUnit} placeholder="مثلاً کارتن" />
               <TextField label="واحد فروش" value={saleUnit} onChange={setSaleUnit} placeholder="مثلاً بسته" />
-              <NumberField label="تعداد عدد در هر بسته/جعبه" value={unitsPerBox} onChange={setUnitsPerBox} />
-              <NumberField label="تعداد بسته در هر کارتن" value={boxesPerCarton} onChange={setBoxesPerCarton} />
+              <QuantityInput label="تعداد عدد در هر بسته/جعبه" value={unitsPerBox} onChange={setUnitsPerBox} />
+              <QuantityInput label="تعداد بسته در هر کارتن" value={boxesPerCarton} onChange={setBoxesPerCarton} />
               <TextField
                 label="نوع بسته‌بندی"
                 value={packagingType}
@@ -502,18 +480,18 @@ export function ProductFormModal({
         {formTab === 'pricing' && (
           <div className="space-y-3 text-xs sm:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <TomanField label="بهای خرید / تمام‌شده" valueRial={costPriceRial} onChange={setCostPriceRial} />
-              <TomanField label="قیمت فروش استاندارد" valueRial={unitPriceRial} onChange={setUnitPriceRial} />
-              <TomanField label="قیمت عمده / همکار" valueRial={wholesalePriceRial} onChange={setWholesalePriceRial} placeholder="اختیاری" />
-              <TomanField
+              <MoneyInput label="بهای خرید / تمام‌شده" valueRial={costPriceRial} onChange={setCostPriceRial} />
+              <MoneyInput label="قیمت فروش استاندارد" valueRial={unitPriceRial} onChange={setUnitPriceRial} />
+              <MoneyInput label="قیمت عمده / همکار" valueRial={wholesalePriceRial} onChange={setWholesalePriceRial} placeholder="اختیاری" />
+              <MoneyInput
                 label={medical ? 'قیمت بیمارستانی / سازمانی' : 'قیمت سازمانی'}
                 valueRial={institutionalPriceRial}
                 onChange={setInstitutionalPriceRial}
                 placeholder="اختیاری"
               />
-              <TomanField label="قیمت مشتری ویژه" valueRial={vipPriceRial} onChange={setVipPriceRial} placeholder="اختیاری" />
+              <MoneyInput label="قیمت مشتری ویژه" valueRial={vipPriceRial} onChange={setVipPriceRial} placeholder="اختیاری" />
               {!isEdit && (
-                <NumberField label="موجودی اولیه انبار" value={stockQty} onChange={setStockQty} placeholder="اگر اکنون موجودی ندارید، خالی بگذارید" />
+                <QuantityInput label="موجودی اولیه انبار" value={stockQty} onChange={setStockQty} placeholder="اگر اکنون موجودی ندارید، خالی بگذارید" />
               )}
             </div>
 
@@ -549,10 +527,10 @@ export function ProductFormModal({
             )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border-hairline)]">
-              <NumberField label="حداقل هشدار" value={minStockThreshold} onChange={setMinStockThreshold} />
-              <NumberField label="ذخیره احتیاطی" value={safetyStock} onChange={setSafetyStock} />
-              <NumberField label="نقطه سفارش مجدد" value={reorderPoint} onChange={setReorderPoint} />
-              <NumberField label="زمان تأمین (روز)" value={leadTimeDays} onChange={setLeadTimeDays} />
+              <QuantityInput label="حداقل هشدار" value={minStockThreshold} onChange={setMinStockThreshold} />
+              <QuantityInput label="ذخیره احتیاطی" value={safetyStock} onChange={setSafetyStock} />
+              <QuantityInput label="نقطه سفارش مجدد" value={reorderPoint} onChange={setReorderPoint} />
+              <QuantityInput label="زمان تأمین" unit="روز" value={leadTimeDays} onChange={setLeadTimeDays} />
             </div>
           </div>
         )}
@@ -703,19 +681,15 @@ export function ProductFormModal({
                     placeholder="سایز"
                     className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
-                  <input
-                    type="number"
-                    min={0}
-                    value={v.priceRial ? rialToToman(v.priceRial) : ''}
-                    onChange={(e) => {
-                      const next = [...variants];
-                      const tom = parseInt(e.target.value || '0', 10);
-                      next[idx] = { ...v, priceRial: tom > 0 ? tomanToRial(tom) : undefined };
-                      setVariants(next);
-                    }}
-                    placeholder="قیمت تفاوتی (تومان)"
-                    className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                  />
+                  <div>
+                    <MoneyInput
+                      ariaLabel="قیمت تفاوتی"
+                      valueRial={v.priceRial ?? null}
+                      onChange={(rial) => setVariants(variants.map((x, i) => (i === idx ? { ...x, priceRial: rial ?? undefined } : x)))}
+                      placeholder="قیمت تفاوتی (تومان)"
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => setVariants(variants.filter((_, i) => i !== idx))}

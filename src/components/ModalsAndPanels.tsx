@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ConflictHttpError } from '../lib/apiClient.ts';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { exitFast, materialise } from '../lib/motion.ts';
 import { AlertCircle, CheckCircle2, CreditCard, Info, Plus, Trash2, X } from 'lucide-react';
 import { computeInvoiceTotals, computePartyBalance, invoiceOpenBalanceRial, simulateInvoiceImpact, validateSayadId } from '../engine/accounting.ts';
 import { invoiceConfirmPermissions } from '../engine/authorization.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, rialToToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
@@ -608,16 +611,20 @@ export type QuickModalKind =
 interface QuickInvoiceLine {
   productId?: string;
   description: string;
-  qty: number;
+  /** null while nothing readable is typed; it is asked for, never assumed. */
+  qty: number | null;
   unit: string;
-  unitPriceToman: number;
+  unitPriceRial: number | null;
   lotNumber?: string;
   expiryDateIso?: string;
 }
 
+const LINE_FIELD_CLASS =
+  'w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]';
+
 /** A blank row: the user must pick a real product before the invoice can be submitted. */
 function emptyQuickInvoiceLine(): QuickInvoiceLine {
-  return { description: '', qty: 1, unit: 'عدد', unitPriceToman: 0 };
+  return { description: '', qty: 1, unit: 'عدد', unitPriceRial: null };
 }
 
 export function QuickActionModal({
@@ -656,9 +663,9 @@ export function QuickActionModal({
 }) {
   const today = todayIsoDate();
   const [partyId, setPartyId] = useState(initialPartyId || parties[0]?.id || '');
-  const [dueDays, setDueDays] = useState(30);
+  const [dueDays, setDueDays] = useState<number | null>(30);
   const [paymentMode, setPaymentMode] = useState<'credit' | 'cash' | 'bank' | 'check'>('credit');
-  const [discountToman, setDiscountToman] = useState(0);
+  const [discountRial, setDiscountRial] = useState<number | null>(null);
   const [lines, setLines] = useState<QuickInvoiceLine[]>([emptyQuickInvoiceLine()]);
   const { warehouses } = useWorkspaceContext();
   const [warehouseId, setWarehouseId] = useState('');
@@ -667,8 +674,8 @@ export function QuickActionModal({
   const [sayadId, setSayadId] = useState('');
   const [serialNumber, setSerialNumber] = useState('');
   const [bankName, setBankName] = useState('');
-  const [checkAmountToman, setCheckAmountToman] = useState(0);
-  const [checkDueDays, setCheckDueDays] = useState(30);
+  const [checkAmountRial, setCheckAmountRial] = useState<number | null>(null);
+  const [checkDueDays, setCheckDueDays] = useState<number | null>(30);
   // A cheque read from a photo keeps the date written on it; the person says it matches before it is posted.
   const [checkDueDateIso, setCheckDueDateIso] = useState('');
   const [checkComparedWithPhoto, setCheckComparedWithPhoto] = useState(false);
@@ -676,7 +683,7 @@ export function QuickActionModal({
   // Expense state
   const [expTitle, setExpTitle] = useState('');
   const [expCategory, setExpCategory] = useState('حمل‌ونقل');
-  const [expAmountToman, setExpAmountToman] = useState(0);
+  const [expAmountRial, setExpAmountRial] = useState<number | null>(null);
   const [expSource, setExpSource] = useState<'cash' | 'bank'>('cash');
 
   // Party state
@@ -687,7 +694,7 @@ export function QuickActionModal({
   // Settlement state
   const [settleDirection, setSettleDirection] = useState<'receive' | 'pay'>('receive');
   const [settleChannel, setSettleChannel] = useState<'cash' | 'bank'>('bank');
-  const [settleAmountToman, setSettleAmountToman] = useState(0);
+  const [settleAmountRial, setSettleAmountRial] = useState<number | null>(null);
   const [settleNotes, setSettleNotes] = useState('');
 
   // Product state
@@ -695,16 +702,20 @@ export function QuickActionModal({
   const [prodSku, setProdSku] = useState('');
   const [prodUnit, setProdUnit] = useState('عدد');
   // A new item starts with no figures: a price, a cost or an opening stock is whatever the person types.
-  const [prodPriceToman, setProdPriceToman] = useState(0);
-  const [prodCostToman, setProdCostToman] = useState(0);
-  const [prodStock, setProdStock] = useState(0);
-  const [prodMinStock, setProdMinStock] = useState(0);
+  const [prodPriceRial, setProdPriceRial] = useState<number | null>(null);
+  const [prodCostRial, setProdCostRial] = useState<number | null>(null);
+  const [prodStock, setProdStock] = useState<number | null>(null);
+  const [prodMinStock, setProdMinStock] = useState<number | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [receiptConflict, setReceiptConflict] = useState(false);
   const [returnConflict, setReturnConflict] = useState(false);
+  const [zeroPriceQuestion, setZeroPriceQuestion] = useState(false);
   // "It is another return" has to survive the next question (which sale it was), or the two would ask in turns for ever.
   const [returnsSeparate, setReturnsSeparate] = useState(false);
+  /** The goods a person said are free; another free row asks again. */
+  const [confirmedFree, setConfirmedFree] = useState('');
+  const panelRef = useRef<HTMLDivElement>(null);
   const [returnCandidates, setReturnCandidates] = useState<Array<{ id: string; number: string; issueDateIso: string }>>([]);
   const [busy, setBusy] = useState(false);
 
@@ -722,38 +733,40 @@ export function QuickActionModal({
     setError(null);
     setReceiptConflict(false);
     setReturnConflict(false);
+    setZeroPriceQuestion(false);
+    setConfirmedFree('');
     setReturnsSeparate(false);
     setReturnCandidates([]);
     setBusy(false);
     setDueDays(30);
     setPaymentMode('credit');
-    setDiscountToman(0);
+    setDiscountRial(null);
     setLines([emptyQuickInvoiceLine()]);
     setWarehouseId('');
     setSayadId('');
     setSerialNumber('');
     setBankName('');
-    setCheckAmountToman(0);
+    setCheckAmountRial(null);
     setCheckDueDays(30);
     setCheckDueDateIso('');
     setCheckComparedWithPhoto(false);
     setExpTitle('');
     setExpCategory('حمل‌ونقل');
-    setExpAmountToman(0);
+    setExpAmountRial(null);
     setExpSource('cash');
     setNewPartyName('');
     setNewPartyType('customer');
     setNewPartyPhone('');
     setSettleChannel('bank');
-    setSettleAmountToman(0);
+    setSettleAmountRial(null);
     setSettleNotes('');
     setProdName('');
     setProdSku('');
     setProdUnit('عدد');
-    setProdPriceToman(0);
-    setProdCostToman(0);
-    setProdStock(0);
-    setProdMinStock(0);
+    setProdPriceRial(null);
+    setProdCostRial(null);
+    setProdStock(null);
+    setProdMinStock(null);
     const known = partiesRef.current;
     const targetParty = initialPartyId ? known.find((p) => p.id === initialPartyId) : undefined;
     setPartyId(initialPartyId || (partyFromPhotoOnlyRef.current ? '' : known[0]?.id) || '');
@@ -772,7 +785,7 @@ export function QuickActionModal({
       if (prefillCheck.serialNumber) setSerialNumber(prefillCheck.serialNumber);
       if (prefillCheck.bankName) setBankName(prefillCheck.bankName);
       // What the photo did not give stays empty: no stand-in amount, no stand-in date.
-      setCheckAmountToman(prefillCheck.amountRial && prefillCheck.amountRial > 0 ? rialToToman(prefillCheck.amountRial) : 0);
+      setCheckAmountRial(prefillCheck.amountRial && prefillCheck.amountRial > 0 ? prefillCheck.amountRial : null);
       setCheckDueDateIso(prefillCheck.dueDateIso || '');
       setCheckComparedWithPhoto(false);
     }
@@ -782,7 +795,7 @@ export function QuickActionModal({
     if (modalType === 'expense' && prefillExpense) {
       setExpTitle(prefillExpense.title.slice(0, 120));
       const readRial = prefillExpense.amountRial;
-      setExpAmountToman(Number.isSafeInteger(readRial) && readRial > 0 ? rialToToman(readRial) : 0);
+      setExpAmountRial(Number.isSafeInteger(readRial) && readRial > 0 ? readRial : null);
       setExpSource(prefillExpense.paymentSource);
     }
   }, [modalType, prefillExpense]);
@@ -816,23 +829,24 @@ export function QuickActionModal({
   const { invPreview, impactSim } = useMemo(() => {
     let preview: ComputedInvoice | null = null;
     let sim: ReturnType<typeof simulateInvoiceImpact> | null = null;
-    if (isInvoiceModal && modalType) {
+    // A total is shown only for what was really typed: a missing quantity or price is not guessed.
+    if (isInvoiceModal && modalType && lines.every((l) => l.qty !== null && l.unitPriceRial !== null)) {
       try {
         const rialLines = lines.map((l) => ({
           productId: l.productId,
           description: l.description,
-          qty: Math.max(1, l.qty),
+          qty: l.qty ?? 0,
           unit: l.unit,
-          unitPriceRial: tomanToRial(Math.max(0, Math.trunc(l.unitPriceToman))),
+          unitPriceRial: l.unitPriceRial ?? 0,
         }));
         const rawSubtotal = rialLines.reduce((s, l) => s + l.qty * l.unitPriceRial, 0);
-        const discRial = Math.min(rawSubtotal, tomanToRial(Math.max(0, Math.trunc(discountToman))));
+        const discRial = Math.min(rawSubtotal, discountRial ?? 0);
         const netTotal = Math.max(0, rawSubtotal - discRial);
         preview = computeInvoiceTotals({
           type: modalType,
           partyId,
           issueDateIso: today,
-          dueDateIso: addDaysIso(today, dueDays),
+          dueDateIso: addDaysIso(today, dueDays ?? 0),
           lines: rialLines,
           invoiceDiscountRial: discRial,
           paidCashRial: paymentMode === 'cash' ? netTotal : 0,
@@ -845,7 +859,7 @@ export function QuickActionModal({
           products,
           discountRial: discRial,
           paymentMode,
-          dueDays,
+          dueDays: dueDays ?? 0,
           currentLiquidRial,
         });
       } catch {
@@ -854,7 +868,7 @@ export function QuickActionModal({
       }
     }
     return { invPreview: preview, impactSim: sim };
-  }, [isInvoiceModal, modalType, lines, discountToman, partyId, today, dueDays, paymentMode, products, currentLiquidRial]);
+  }, [isInvoiceModal, modalType, lines, discountRial, partyId, today, dueDays, paymentMode, products, currentLiquidRial]);
 
   const reducedMotion = useReducedMotion();
   const modalSurface = materialise(reducedMotion);
@@ -879,7 +893,7 @@ export function QuickActionModal({
     if (
       prefillCheck.amountRial &&
       prefillCheck.amountRial > 0 &&
-      checkAmountToman === rialToToman(prefillCheck.amountRial) &&
+      checkAmountRial === prefillCheck.amountRial &&
       doubt(prefillCheck.amountConfidence)
     ) {
       doubtfulChequeParts.push('مبلغ');
@@ -893,14 +907,37 @@ export function QuickActionModal({
     .filter(Boolean);
 
   const submitInvoice = async (
-    answer: { separateFromReceipts?: true; separateFromReturns?: true; originalInvoiceId?: string; withoutOriginalInvoice?: true } = {}
+    answer: { zeroPriceConfirmed?: true; separateFromReceipts?: true; separateFromReturns?: true; originalInvoiceId?: string; withoutOriginalInvoice?: true } = {}
   ) => {
     const keepReturnsSeparate = answer.separateFromReturns === true || (returnsSeparate && Object.keys(answer).length > 0);
     setReturnsSeparate(keepReturnsSeparate);
     setError(null);
     setReceiptConflict(false);
     setReturnConflict(false);
+    setZeroPriceQuestion(false);
     setReturnCandidates([]);
+    if (goToUnreadNumber(panelRef.current)) return;
+    const unfinished = lines.find((l) => l.qty === null || l.unitPriceRial === null);
+    if (unfinished) {
+      setError(`${unfinished.qty === null ? 'تعداد' : 'فی واحد'} «${unfinished.description}» را بنویسید.`);
+      return;
+    }
+    if (dueDays === null && (paymentMode === 'credit' || paymentMode === 'check')) {
+      setError('مهلت تسویه را به روز بنویسید.');
+      return;
+    }
+    if (!invPreview) {
+      setError('جمع این فاکتور حساب نشد؛ تعداد، فی و تخفیف را بازبینی کنید.');
+      return;
+    }
+    const free = lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.description}»`).join('، ');
+    const zeroPriceConfirmed = Boolean(free) && (answer.zeroPriceConfirmed === true || confirmedFree === free);
+    setConfirmedFree(zeroPriceConfirmed ? free : '');
+    if (free && !zeroPriceConfirmed) {
+      setError(`فی واحد ${free} صفر است. اگر رایگان نیست، مبلغ آن را بنویسید.`);
+      setZeroPriceQuestion(true);
+      return;
+    }
     const sayad = validateSayadId(sayadId);
     if (paymentMode === 'check' && (!sayad.valid || !serialNumber.trim() || !bankName.trim())) {
       setError(sayad.message ?? 'شماره سریال و نام بانک چک را وارد کنید.');
@@ -918,18 +955,18 @@ export function QuickActionModal({
         description: l.description,
         qty: l.qty,
         unit: l.unit,
-        unitPriceRial: tomanToRial(l.unitPriceToman),
+        unitPriceRial: l.unitPriceRial,
         ...(needsLot(l) ? { lotNumber: l.lotNumber?.trim(), expiryDateIso: l.expiryDateIso } : {}),
       }));
-      const totalRial = invPreview?.grandTotalRial ?? 0;
+      const totalRial = invPreview.grandTotalRial;
       const saved = await onSubmitInvoice({
         type: modalType,
         partyId,
         issueDateIso: today,
-        dueDateIso: addDaysIso(today, paymentMode === 'credit' || paymentMode === 'check' ? dueDays : 0),
+        dueDateIso: addDaysIso(today, paymentMode === 'credit' || paymentMode === 'check' ? dueDays ?? 0 : 0),
         lines: rialLines,
         ...(warehouseId ? { warehouseId } : {}),
-        invoiceDiscountRial: invPreview?.invoiceDiscountRial ?? 0,
+        invoiceDiscountRial: invPreview.invoiceDiscountRial,
         paidCashRial: paymentMode === 'cash' ? totalRial : 0,
         paidBankRial: paymentMode === 'bank' ? totalRial : 0,
         paidCheckRial: paymentMode === 'check' ? totalRial : 0,
@@ -939,12 +976,13 @@ export function QuickActionModal({
                 sayadId: sayad.normalized,
                 serialNumber: serialNumber.trim(),
                 bankName: bankName.trim(),
-                dueDateIso: addDaysIso(today, dueDays),
+                dueDateIso: addDaysIso(today, dueDays ?? 0),
               },
             }
           : {}),
         confirmNow: canPostInvoice,
         ...answer,
+        ...(zeroPriceConfirmed ? { zeroPriceConfirmed: true } : {}),
         ...(keepReturnsSeparate ? { separateFromReturns: true } : {}),
       }, { grandTotalRial: totalRial });
       if (saved === false) return;
@@ -952,6 +990,7 @@ export function QuickActionModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا');
       setReceiptConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.uninvoicedReceipts));
+      setZeroPriceQuestion(err instanceof ConflictHttpError && Array.isArray(err.payload?.zeroPriceLines));
       setReturnConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.uncreditedCustomerReturns));
       const candidates = err instanceof ConflictHttpError ? err.payload?.originalInvoiceCandidates : undefined;
       setReturnCandidates(Array.isArray(candidates) ? candidates : []);
@@ -959,6 +998,13 @@ export function QuickActionModal({
       setBusy(false);
     }
   };
+
+  const errorBox = error && (
+    <div role="alert" className="mb-3 p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
+      <AlertCircle className="w-4 h-4 shrink-0" />
+      <span>{error}</span>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
@@ -969,6 +1015,7 @@ export function QuickActionModal({
         className="scrim-blur fixed inset-0 bg-black/45 backdrop-blur-xs"
       />
       <motion.div
+        ref={panelRef}
         initial={modalSurface.initial}
         animate={modalSurface.animate}
         style={{ transformOrigin: '50% 100%', boxShadow: 'var(--edge-highlight), var(--shadow-floating)' }}
@@ -992,12 +1039,7 @@ export function QuickActionModal({
           </button>
         </div>
 
-        {error && (
-          <div className="mb-3 p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {!isInvoiceModal && errorBox}
 
         {isInvoiceModal && (
           <div className="space-y-4">
@@ -1029,9 +1071,9 @@ export function QuickActionModal({
                       onChange={(e) => setPaymentMode(e.target.value as 'credit' | 'cash' | 'bank' | 'check')}
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                     >
-                      <option value="credit">نسیه ({toPersianDigits(dueDays)} روزه)</option>
+                      <option value="credit">نسیه ({toPersianDigits(dueDays ?? '؟')} روزه)</option>
                       {(modalType === 'sale' || modalType === 'purchase') && (
-                        <option value="check">چک صیادی ({toPersianDigits(dueDays)} روزه)</option>
+                        <option value="check">چک صیادی ({toPersianDigits(dueDays ?? '؟')} روزه)</option>
                       )}
                       <option value="cash">نقدی (صندوق)</option>
                       <option value="bank">کارت‌خوان / انتقال بانکی</option>
@@ -1041,16 +1083,7 @@ export function QuickActionModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(paymentMode === 'credit' || paymentMode === 'check') && (
-                    <div>
-                      <label className="text-xs text-[var(--text-secondary)]">مهلت تسویه / سررسید چک (روز)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={dueDays}
-                        onChange={(e) => setDueDays(Math.max(1, parseInt(e.target.value || '30', 10)))}
-                        className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                      />
-                    </div>
+                    <QuantityInput label="مهلت تسویه / سررسید چک" unit="روز" min={1} value={dueDays} onChange={setDueDays} />
                   )}
                   {warehouses.length > 1 && (
                     <label className="block text-xs text-[var(--text-secondary)]">
@@ -1068,16 +1101,7 @@ export function QuickActionModal({
                       </select>
                     </label>
                   )}
-                  <div>
-                    <label className="text-xs text-[var(--text-secondary)]">تخفیف کل فاکتور (تومان)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={discountToman}
-                      onChange={(e) => setDiscountToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                      className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                    />
-                  </div>
+                  <MoneyInput label="تخفیف کل فاکتور" placeholder="اگر تخفیف ندارد، خالی بگذارید" valueRial={discountRial} onChange={setDiscountRial} />
                 </div>
 
                 {paymentMode === 'check' && (
@@ -1131,9 +1155,8 @@ export function QuickActionModal({
                                 productId: pr.id,
                                 description: pr.name,
                                 unit: pr.unit,
-                                unitPriceToman: rialToToman(
-                                  modalType === 'purchase' ? pr.costPriceRial : pr.unitPriceRial
-                                ),
+                                // A product without a price leaves the field empty: a zero is only ever typed.
+                                unitPriceRial: (modalType === 'purchase' ? pr.costPriceRial : pr.unitPriceRial) || null,
                               };
                               setLines(next);
                             }}
@@ -1181,34 +1204,22 @@ export function QuickActionModal({
                         )}
                       </div>
                       <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[12px] text-[var(--text-secondary)]">تعداد ({l.unit})</label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={l.qty}
-                            onChange={(e) => {
-                              const next = [...lines];
-                              next[idx] = { ...l, qty: Math.max(1, parseInt(e.target.value || '1', 10)) };
-                              setLines(next);
-                            }}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[12px] text-[var(--text-secondary)]">فی واحد (تومان)</label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={l.unitPriceToman}
-                            onChange={(e) => {
-                              const next = [...lines];
-                              next[idx] = { ...l, unitPriceToman: Math.max(0, parseInt(e.target.value || '0', 10)) };
-                              setLines(next);
-                            }}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                          />
-                        </div>
+                        <QuantityInput
+                          label="تعداد"
+                          unit={l.unit}
+                          min={1}
+                          value={l.qty}
+                          onChange={(qty) => setLines(lines.map((x, i) => (i === idx ? { ...x, qty } : x)))}
+                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                          className={LINE_FIELD_CLASS}
+                        />
+                        <MoneyInput
+                          label="فی واحد"
+                          valueRial={l.unitPriceRial}
+                          onChange={(unitPriceRial) => setLines(lines.map((x, i) => (i === idx ? { ...x, unitPriceRial } : x)))}
+                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                          className={LINE_FIELD_CLASS}
+                        />
                         {needsLot(l) && (
                           <>
                             <label className="text-[12px] text-[var(--text-secondary)]">
@@ -1300,15 +1311,27 @@ export function QuickActionModal({
                   </div>
                 )}
 
+                {/* Beside the buttons that answer it, where a long invoice on a phone still shows it. */}
+                {errorBox}
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={busy || !invPreview || hasUnpickedLine}
+                    disabled={busy || hasUnpickedLine}
                     onClick={() => void submitInvoice()}
                     className="flex-1 min-h-[44px] rounded-full bg-[var(--brand-primary)] text-white text-sm font-semibold cursor-pointer"
                   >
                     {busy ? 'در حال ثبت...' : canPostInvoice ? 'تأیید و ثبت قطعی' : 'ثبت پیش‌نویس برای تأیید'}
                   </button>
+                  {zeroPriceQuestion && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void submitInvoice({ zeroPriceConfirmed: true })}
+                      className="flex-1 min-h-[44px] rounded-full border border-[var(--border-hairline)] text-sm font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      رایگان است؛ ثبت شود
+                    </button>
+                  )}
                   {receiptConflict && (
                     <button
                       type="button"
@@ -1429,17 +1452,7 @@ export function QuickActionModal({
                   className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                 />
               </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">مبلغ (تومان)</label>
-                <input
-                  type="number"
-                  aria-label="مبلغ (تومان)"
-                  value={checkAmountToman || ''}
-                  placeholder="۰"
-                  onChange={(e) => setCheckAmountToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <MoneyInput label="مبلغ" valueRial={checkAmountRial} onChange={setCheckAmountRial} />
             </div>
             {prefillCheck ? (
               <div>
@@ -1460,16 +1473,7 @@ export function QuickActionModal({
                 )}
               </div>
             ) : (
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">تعداد روز تا سررسید</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={checkDueDays}
-                  onChange={(e) => setCheckDueDays(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <QuantityInput label="تعداد روز تا سررسید" value={checkDueDays} onChange={setCheckDueDays} />
             )}
             {doubtfulChequeParts.length > 0 && (
               <div className="p-3 rounded-xl border border-[var(--status-warning)] bg-[var(--brand-gold-soft)]/50 text-xs space-y-2">
@@ -1490,6 +1494,7 @@ export function QuickActionModal({
               disabled={busy}
               onClick={async () => {
                 setError(null);
+                if (goToUnreadNumber(panelRef.current)) return;
                 const sCheck = validateSayadId(sayadId);
                 if (!sCheck.valid) {
                   setError(sCheck.message ?? 'شناسه صیاد نامعتبر است.');
@@ -1507,12 +1512,16 @@ export function QuickActionModal({
                   setError('صادرکننده چک را انتخاب کنید.');
                   return;
                 }
-                if (checkAmountToman <= 0) {
+                if (!checkAmountRial) {
                   setError('مبلغ چک را وارد کنید.');
                   return;
                 }
                 if (prefillCheck && !checkDueDateIso) {
                   setError('تاریخ سررسید چک خوانده نشد؛ آن را از روی چک وارد کنید.');
+                  return;
+                }
+                if (!prefillCheck && checkDueDays === null) {
+                  setError('روز تا سررسید را بنویسید.');
                   return;
                 }
                 if (doubtfulChequeParts.length > 0 && !checkComparedWithPhoto) {
@@ -1527,9 +1536,9 @@ export function QuickActionModal({
                     sayadId: sCheck.normalized,
                     serialNumber: serialNumber.trim(),
                     bankName: bankName.trim(),
-                    amountRial: tomanToRial(checkAmountToman),
+                    amountRial: checkAmountRial,
                     issueDateIso: today,
-                    dueDateIso: prefillCheck ? checkDueDateIso : addDaysIso(today, checkDueDays),
+                    dueDateIso: prefillCheck ? checkDueDateIso : addDaysIso(today, checkDueDays ?? 0),
                   });
                   onClose();
                 } catch (err) {
@@ -1563,16 +1572,7 @@ export function QuickActionModal({
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">مبلغ (تومان)</label>
-                <input
-                  type="number"
-                  value={expAmountToman || ''}
-                  placeholder="۰"
-                  onChange={(e) => setExpAmountToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <MoneyInput label="مبلغ" valueRial={expAmountRial} onChange={setExpAmountRial} />
               <div>
                 <label className="text-xs text-[var(--text-secondary)]">پرداخت از</label>
                 <select
@@ -1587,7 +1587,7 @@ export function QuickActionModal({
             </div>
             <button
               type="button"
-              disabled={busy || !expTitle.trim() || expAmountToman <= 0}
+              disabled={busy || !expTitle.trim() || !expAmountRial}
               onClick={async () => {
                 setError(null);
                 setBusy(true);
@@ -1595,7 +1595,7 @@ export function QuickActionModal({
                   await onSubmitExpense({
                     title: expTitle.trim(),
                     category: expCategory,
-                    amountRial: tomanToRial(expAmountToman),
+                    amountRial: expAmountRial,
                     paymentSource: expSource,
                     dateIso: today,
                   });
@@ -1704,17 +1704,7 @@ export function QuickActionModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">مبلغ (تومان)</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={settleAmountToman || ''}
-                  placeholder="۰"
-                  onChange={(e) => setSettleAmountToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <MoneyInput label="مبلغ" valueRial={settleAmountRial} onChange={setSettleAmountRial} />
               <div>
                 <label className="text-xs text-[var(--text-secondary)]">حساب دریافت / پرداخت</label>
                 <select
@@ -1741,7 +1731,7 @@ export function QuickActionModal({
 
             <button
               type="button"
-              disabled={busy || !partyId || settleAmountToman <= 0 || !onSubmitSettlement}
+              disabled={busy || !partyId || !settleAmountRial || !onSubmitSettlement}
               onClick={async () => {
                 if (!onSubmitSettlement) return;
                 setError(null);
@@ -1751,7 +1741,7 @@ export function QuickActionModal({
                     partyId,
                     direction: settleDirection,
                     channel: settleChannel,
-                    amountRial: tomanToRial(settleAmountToman),
+                    amountRial: settleAmountRial,
                     dateIso: today,
                     notes: settleNotes.trim(),
                   });
@@ -1804,53 +1794,13 @@ export function QuickActionModal({
                   className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
                 />
               </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">فی فروش (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={prodPriceToman || ''}
-                  placeholder="۰"
-                  onChange={(e) => setProdPriceToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">فی خرید (تومان)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={prodCostToman || ''}
-                  placeholder="۰"
-                  onChange={(e) => setProdCostToman(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <MoneyInput label="فی فروش" valueRial={prodPriceRial} onChange={setProdPriceRial} />
+              <MoneyInput label="فی خرید" valueRial={prodCostRial} onChange={setProdCostRial} />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">موجودی اولیه</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={prodStock || ''}
-                  placeholder="۰"
-                  onChange={(e) => setProdStock(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-[var(--text-secondary)]">حداقل هشدار کسری</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={prodMinStock || ''}
-                  placeholder="۰"
-                  onChange={(e) => setProdMinStock(Math.max(0, parseInt(e.target.value || '0', 10)))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                />
-              </div>
+              <QuantityInput label="موجودی اولیه" value={prodStock} onChange={setProdStock} />
+              <QuantityInput label="حداقل هشدار کسری" value={prodMinStock} onChange={setProdMinStock} />
             </div>
 
             <button
@@ -1865,10 +1815,10 @@ export function QuickActionModal({
                     name: prodName.trim(),
                     sku: prodSku.trim(),
                     unit: prodUnit.trim() || 'عدد',
-                    unitPriceRial: tomanToRial(prodPriceToman),
-                    costPriceRial: tomanToRial(prodCostToman),
-                    stockQty: prodStock,
-                    minStockThreshold: prodMinStock,
+                    unitPriceRial: prodPriceRial ?? 0,
+                    costPriceRial: prodCostRial ?? 0,
+                    stockQty: prodStock ?? 0,
+                    minStockThreshold: prodMinStock ?? 0,
                   });
                   onClose();
                 } catch (err) {

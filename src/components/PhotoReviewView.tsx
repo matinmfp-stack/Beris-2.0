@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Camera, Check, CheckCircle2, Lock, Trash2, Upload } from 'lucide-react';
 import { computeInvoiceTotals } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { formatToman, rialToToman, tomanToRial } from '../engine/money.ts';
+import { formatToman } from '../engine/money.ts';
 import type { WorkPod } from '../engine/osContracts.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { buildOcrDocumentDraft, ocrFieldsChangedByReviewer } from '../engine/policies.ts';
 import type { OcrReviewItem, Party, Product, SourceTrace, UserAccount } from '../engine/types.ts';
 import { prepareUploadDocumentDataUrl } from '../lib/imageUpload.ts';
+import { MoneyInput } from './forms/MoneyInput.tsx';
+import { QuantityInput } from './forms/QuantityInput.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { ListPager, usePagedList } from './os/ListPager.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 
@@ -35,6 +38,9 @@ interface PhotoReviewViewProps {
 
 /** Photos in the queue strip at a time. */
 const QUEUE_PAGE_SIZE = 6;
+
+const LINE_FIELD_CLASS =
+  'w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]';
 
 /** A line the reader was unsure of, or one with no price: a person has to look at it. */
 const lineNeedsReview = (line: { confidence: number; unitPriceRial: number }): boolean =>
@@ -80,6 +86,7 @@ export function PhotoReviewView({
   const [editedPartyId, setEditedPartyId] = useState<string>('');
   const [editedIssueDateIso, setEditedIssueDateIso] = useState<string>('');
   const [editedLines, setEditedLines] = useState<OcrReviewItem['lines']>([]);
+  const lineRef = useRef<HTMLDivElement>(null);
   const [manualVerifiedMap, setManualVerifiedMap] = useState<Record<string, string[]>>({});
   const [handoffPodId, setHandoffPodId] = useState<string>('');
   const [handoffUserId, setHandoffUserId] = useState<string>('');
@@ -538,6 +545,7 @@ export function PhotoReviewView({
                           aria-label={`ردیف ${toPersianDigits(idx + 1)}${unsure ? '، نیاز به بررسی' : ''}`}
                           data-tone={unsure ? 'warning' : undefined}
                           onClick={() => {
+                            if (goToUnreadNumber(lineRef.current)) return;
                             setLineIndex(idx);
                             setFocusedFieldKey(`line_${idx}`);
                           }}
@@ -563,7 +571,8 @@ export function PhotoReviewView({
                 const isFocused = focusedFieldKey === fieldKey;
                 return (
                   <div
-                    key={idx}
+                    key={`${activeItem.id}_${idx}`}
+                    ref={lineRef}
                     onClick={() => setFocusedFieldKey(fieldKey)}
                     className={`p-3 rounded-xl border transition-colors ${
                       isFocused
@@ -644,39 +653,29 @@ export function PhotoReviewView({
                           )}
                         </div>
                       )}
-                      <div>
-                        <label className="text-[12px] text-[var(--text-secondary)]">تعداد ({line.unit})</label>
-                        <input
-                          type="number"
-                          min={1}
-                          aria-label={`تعداد (${line.unit})`}
-                          value={line.qty}
-                          disabled={activeItem.status !== 'pending'}
-                          onFocus={() => setFocusedFieldKey(fieldKey)}
-                          onChange={(e) => {
-                            const next = [...currentLines];
-                            next[idx] = { ...line, qty: Math.max(1, parseInt(e.target.value || '1', 10)) };
-                            setEditedLines(next);
-                          }}
-                          className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
-                        />
-                      </div>
+                      {/* A number that cannot be read leaves the line as it was and holds the save button back. */}
+                      <QuantityInput
+                        label="تعداد"
+                        unit={line.unit}
+                        min={1}
+                        required
+                        value={line.qty}
+                        disabled={activeItem.status !== 'pending'}
+                        onFocus={() => setFocusedFieldKey(fieldKey)}
+                        onChange={(qty) => qty !== null && setEditedLines(currentLines.map((l, i) => (i === idx ? { ...l, qty } : l)))}
+                        labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                        className={LINE_FIELD_CLASS}
+                      />
                       <div className="sm:col-span-2">
-                        <label className="text-[12px] text-[var(--text-secondary)]">فی واحد (تومان)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label="فی واحد (تومان)"
-                          value={rialToToman(line.unitPriceRial)}
+                        <MoneyInput
+                          label="فی واحد"
+                          required
+                          valueRial={line.unitPriceRial}
                           disabled={activeItem.status !== 'pending'}
                           onFocus={() => setFocusedFieldKey(fieldKey)}
-                          onChange={(e) => {
-                            const tomanVal = Math.max(0, parseInt(e.target.value || '0', 10));
-                            const next = [...currentLines];
-                            next[idx] = { ...line, unitPriceRial: tomanToRial(tomanVal) };
-                            setEditedLines(next);
-                          }}
-                          className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm tabular-nums"
+                          onChange={(rial) => rial !== null && setEditedLines(currentLines.map((l, i) => (i === idx ? { ...l, unitPriceRial: rial } : l)))}
+                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
+                          className={LINE_FIELD_CLASS}
                         />
                       </div>
                     </div>
@@ -731,7 +730,7 @@ export function PhotoReviewView({
                   type="button"
                   disabled={submitting || dateMissing || !currentPartyId || !deterministicPreview || Boolean(ocrDraft?.requiresManualLock) || !purchaseLinesMatched}
                   onClick={async () => {
-                    if (submitting) return;
+                    if (submitting || goToUnreadNumber(lineRef.current)) return;
                     setSubmitting(true);
                     setResolveError(null);
                     try {

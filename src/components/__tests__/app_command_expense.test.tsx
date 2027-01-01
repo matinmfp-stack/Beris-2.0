@@ -59,7 +59,7 @@ describe('an expense asked of the assistant', () => {
     await waitFor(() =>
       expect((screen.getByPlaceholderText(/کرایه بار، قبض برق/) as HTMLInputElement).value).toBe('کرایه بار')
     );
-    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('250000');
+    expect((screen.getByLabelText('مبلغ (تومان)') as HTMLInputElement).value).toBe('۲۵۰٬۰۰۰');
     expect(screen.getByText(/از دستور شما خوانده شد/)).toBeTruthy();
 
     fireEvent.click(confirm);
@@ -71,9 +71,9 @@ describe('an expense asked of the assistant', () => {
     const posts = start();
     fireEvent.click(await screen.findByRole('button', { name: 'command' }));
     await screen.findByRole('button', { name: 'تأیید و ثبت هزینه' });
-    await waitFor(() => expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('250000'));
+    await waitFor(() => expect((screen.getByLabelText('مبلغ (تومان)') as HTMLInputElement).value).toBe('۲۵۰٬۰۰۰'));
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '25000' } });
+    fireEvent.change(screen.getByLabelText('مبلغ (تومان)'), { target: { value: '25000' } });
     fireEvent.click(screen.getByRole('button', { name: 'تأیید و ثبت هزینه' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0].amountRial).toBe(250_000);

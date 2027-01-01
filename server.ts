@@ -761,6 +761,7 @@ app.post(
       originalInvoiceId,
       withoutOriginalInvoice,
       separateFromReturns,
+      zeroPriceConfirmed,
     } = req.body ?? {};
 
 
@@ -797,6 +798,7 @@ app.post(
             originalInvoiceId: originalInvoiceId ? String(originalInvoiceId) : undefined,
             withoutOriginalInvoice: withoutOriginalInvoice === true,
             separateFromReturns: separateFromReturns === true,
+            zeroPriceConfirmed: zeroPriceConfirmed === true,
           }),
         }),
       });
