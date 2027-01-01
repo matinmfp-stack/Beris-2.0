@@ -293,7 +293,7 @@ export function GlassSheet({
 
             </div>
 
-            <div className="scroll-edge-fade flex-1 overflow-y-auto px-5 py-4 space-y-4">{children}</div>
+            <div className={`scroll-edge-fade flex-1 overflow-y-auto px-5 pt-4 space-y-4 ${footer ? 'pb-4' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}>{children}</div>
 
             {footer && (
               <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 pb-safe">

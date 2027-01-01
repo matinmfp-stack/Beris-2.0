@@ -1241,8 +1241,10 @@ export function OsShellLayout({
         </header>
 
         {/* Scrollable Fluid Workspace Content (adapts cleanly from 1280px up to ultrawide 21:9) */}
-        {/* Bottom padding follows the island's measured resting height (--island-clearance), so nothing is covered. */}
-        <main className="relative z-0 flex-1 px-3.5 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 pt-3 sm:pt-4 max-w-[1920px] w-full mx-auto min-w-0 pb-[var(--island-clearance,8rem)]">
+        {/* Bottom padding follows the island's measured resting height (--island-clearance), so nothing is covered.
+            No z-index here: a layer of its own would keep every sheet opened from a page below the header (40)
+            and the dock (45), with its buttons out of reach. Panels are 48, sheets 50. */}
+        <main className="relative flex-1 px-3.5 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 pt-3 sm:pt-4 max-w-[1920px] w-full mx-auto min-w-0 pb-[var(--island-clearance,8rem)]">
           {children}
         </main>
 

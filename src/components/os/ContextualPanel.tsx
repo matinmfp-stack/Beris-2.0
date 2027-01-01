@@ -83,7 +83,7 @@ export function ContextualPanel({
       {open && (
         <div
           data-contextual-panel="true"
-          className="fixed inset-0 z-40 flex items-end sm:items-stretch sm:justify-end pointer-events-none"
+          className="fixed inset-0 z-[48] flex items-end sm:items-stretch sm:justify-end pointer-events-none"
         >
           {/* Subtle scrim keeping background page context recognizable */}
           <motion.div
@@ -148,7 +148,7 @@ export function ContextualPanel({
               </div>
             </div>
 
-            <div className="scroll-edge-fade flex-1 overflow-y-auto px-5 py-4 space-y-4">{children}</div>
+            <div className={`scroll-edge-fade flex-1 overflow-y-auto px-5 pt-4 space-y-4 ${footer ? 'pb-4' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'}`}>{children}</div>
 
             {footer && (
               <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/75 pb-safe">

@@ -85,7 +85,7 @@ export function DetailPanel({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, transition: exitFast }}
             onClick={onClose}
-            className="scrim-blur fixed inset-0 bg-black/35 backdrop-blur-xs z-40"
+            className="scrim-blur fixed inset-0 bg-black/35 backdrop-blur-xs z-50"
           />
 
           {/* Left-edge panel. It is drawn after the whole page, so it must stay fixed: in the page's flow it
