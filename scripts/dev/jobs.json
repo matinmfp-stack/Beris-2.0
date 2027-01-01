@@ -1,0 +1,15 @@
+{
+  "note": "One line per real job of a real role. Effort is what scripts/dev/jobs.cjs counts on the distributor company (500 goods, 300 parties). before = the app at the named commit; after = once the job is redesigned. null = not measured yet.",
+  "jobs": [
+    { "id": "sale-invoice", "role": "seller", "what": "An invoice of eight goods for one of their own customers", "before": { "at": "8452b49", "clicks": 36, "keys": 61, "fields": 17, "seconds": 87 }, "after": null },
+    { "id": "purchase-invoice", "role": "buyer", "what": "A supplier's invoice of twelve goods, two of them new", "before": null, "after": null },
+    { "id": "new-product", "role": "owner", "what": "One new product that can be sold at once", "before": null, "after": null },
+    { "id": "products-in-bulk", "role": "owner", "what": "Five hundred goods from a price list", "before": null, "after": null },
+    { "id": "new-customer", "role": "seller", "what": "A new customer, from inside an invoice", "before": null, "after": null },
+    { "id": "find-stock", "role": "keeper", "what": "How many of one product are free, and where", "before": null, "after": null },
+    { "id": "receive-money", "role": "accountant", "what": "Money received from a customer against open invoices", "before": null, "after": null },
+    { "id": "stock-count", "role": "keeper", "what": "Counting thirty goods and recording the differences", "before": null, "after": null },
+    { "id": "approve-draft", "role": "owner", "what": "Reading and approving a seller's draft", "before": null, "after": null },
+    { "id": "month-payroll", "role": "hr", "what": "The payroll list of one month, from making to paying", "before": null, "after": null }
+  ]
+}
