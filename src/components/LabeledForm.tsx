@@ -32,16 +32,27 @@ export function LabeledForm({
   className?: string;
   submitLabel: string;
   busy: boolean;
-  /** Returns what is wrong, or sends the request. */
+  /** Returns what is wrong, or sends the request; a refusal is shown beside the button. */
   onSubmit: () => string | Promise<void>;
   onCancel?: () => void;
   children: ReactNode;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
-  const submit = (e: FormEvent) => {
+  const [sending, setSending] = useState(false);
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (sending) return;
     const result = onSubmit();
     setProblem(typeof result === 'string' ? result : null);
+    if (typeof result === 'string') return;
+    setSending(true);
+    try {
+      await result;
+    } catch (err) {
+      setProblem(err instanceof Error && err.message ? err.message : 'انجام نشد. دوباره تلاش کنید.');
+    } finally {
+      setSending(false);
+    }
   };
   return (
     <form aria-label={name} onSubmit={submit} className={className}>
@@ -52,11 +63,11 @@ export function LabeledForm({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" disabled={busy} className={primaryButton}>
+        <button type="submit" disabled={busy || sending} className={primaryButton}>
           {submitLabel}
         </button>
         {onCancel && (
-          <button type="button" disabled={busy} onClick={onCancel} className={quietButton}>
+          <button type="button" disabled={busy || sending} onClick={onCancel} className={quietButton}>
             انصراف
           </button>
         )}

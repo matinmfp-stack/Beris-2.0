@@ -5,7 +5,7 @@ import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, parseTomanToRial } from '../engine/money.ts';
 import { humanizeAuditText } from '../engine/auditText.ts';
 import { toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
-import type { AccountCode } from '../engine/types.ts';
+import type { AccountCode, JournalEntry } from '../engine/types.ts';
 import { fetchApiJson, mutateApiJson } from '../lib/apiClient.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
@@ -14,6 +14,7 @@ import { LedgerGapNotice } from './LedgerGapNotice.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
 
 interface AccountantViewProps {
   workspace: WorkspaceSnapshot;
@@ -24,6 +25,7 @@ interface AccountantViewProps {
     description: string;
     lines: Array<{ accountCode: AccountCode; debitRial: number; creditRial: number }>;
   }) => Promise<void>;
+  onReverseEntry?: (entryId: string, reason: string) => Promise<void>;
 }
 
 
@@ -47,6 +49,7 @@ export function AccountantView({
   token,
   onUpdatePeriodLock,
   onCreateManualJournal,
+  onReverseEntry,
 }: AccountantViewProps) {
   const [tab, setTab] = useState<'journal' | 'trial' | 'ledger' | 'reconcile' | 'audit' | 'share'>('journal');
   const [selectedAccount, setSelectedAccount] = useState<AccountCode>('1010');
@@ -153,6 +156,17 @@ export function AccountantView({
   const journalPages = usePagedList(workspace.journalEntries, 4, 'journal');
   const ledgerPages = usePagedList(ledgerLines, 12, selectedAccount);
   const auditPages = usePagedList(workspace.auditLogs, LIST_PAGE_SIZE, 'audit');
+
+  /** Entries of other documents are taken back from the document itself. */
+  const canReverse = (entry: JournalEntry) =>
+    !entry.isReversal &&
+    !entry.reversedByEntryId &&
+    (entry.referenceType === 'manual' ||
+      (entry.referenceType === 'expense' && workspace.expenses.some((expense) => expense.id === entry.referenceId)));
+  const reversalNote = (reversalId: string) => {
+    const reversal = workspace.journalEntries.find((entry) => entry.id === reversalId);
+    return reversal ? `برگردانده شد در ${jalaliDateLabel(reversal.dateIso)}` : 'برگردانده شد';
+  };
 
   const openDrafts = workspace.invoices.filter((i) => i.status === 'draft').length;
   const bouncedChecks = workspace.checks.filter((c) => c.status === 'bounced').length;
@@ -531,6 +545,11 @@ export function AccountantView({
                       سند برگردان
                     </span>
                   )}
+                  {entry.reversedByEntryId && (
+                    <span className="text-[12px] px-2 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] tabular-nums">
+                      {reversalNote(entry.reversedByEntryId)}
+                    </span>
+                  )}
                 </div>
                 <span className="text-xs text-[var(--text-secondary)] tabular-nums">
                   {jalaliDateLabel(entry.dateIso)}
@@ -560,6 +579,11 @@ export function AccountantView({
                   ))}
                 </tbody>
               </table>
+              {onReverseEntry && canReverse(entry) && (
+                <div className="flex justify-end pt-2">
+                  <ReverseWithReason what={`سند «${entry.description}»`} onReverse={(reason) => onReverseEntry(entry.id, reason)} />
+                </div>
+              )}
             </div>
           ))}
           <ListPager paged={journalPages} />

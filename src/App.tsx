@@ -2592,6 +2592,10 @@ export default function App() {
                           onSendAgain={handleSendAgain}
                           onConvertToInvoice={handleConvertToInvoice}
                           onReverseInvoice={handleReverseInvoice}
+                          onReverseExpense={async (id, reason) => {
+                            await apiMutate(`/api/expenses/${id}/reverse`, 'POST', { reason }, 'برگرداندن هزینه');
+                            showToast(i18n.t('هزینه برگردانده شد ✓', 'Expense reversed ✓'));
+                          }}
                           onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                           onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                         />
@@ -2773,6 +2777,10 @@ export default function App() {
                         onCreateManualJournal={async (payload) => {
                           await apiMutate('/api/journal/manual', 'POST', payload, 'ثبت سند دستی حسابداری');
                           showToast(i18n.t('سند دستی تراز با موفقیت ثبت شد ✓', 'Balanced manual journal posted ✓'));
+                        }}
+                        onReverseEntry={async (entryId, reason) => {
+                          await apiMutate(`/api/journal/${entryId}/reverse`, 'POST', { reason }, 'برگرداندن سند');
+                          showToast(i18n.t('سند برگردانده شد ✓', 'Entry reversed ✓'));
                         }}
                       />
                     )}

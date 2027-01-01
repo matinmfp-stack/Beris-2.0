@@ -26,6 +26,7 @@ import { downloadBusinessExcelWorkbook, downloadCsvFile } from '../lib/excel.ts'
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ReverseWithReason } from './ReverseWithReason.tsx';
 import { ListPager, LIST_PAGE_SIZE, usePagedList } from './os/ListPager.tsx';
 
 
@@ -41,6 +42,7 @@ interface InvoicesViewProps {
   onSendAgain?: (id: string) => void;
   onConvertToInvoice?: (id: string) => void;
   onReverseInvoice: (id: string) => void;
+  onReverseExpense?: (id: string, reason: string) => Promise<void>;
   onSelectInvoice: (inv: InvoiceRecord) => void;
   onInspectTrace: (trace: SourceTrace) => void;
   /** Summaries that belong to this list but are not the list (stock readiness, the purchase chain). */
@@ -60,6 +62,7 @@ export function InvoicesListView({
   onSendAgain,
   onConvertToInvoice,
   onReverseInvoice,
+  onReverseExpense,
   onSelectInvoice,
   onInspectTrace,
   details,
@@ -233,7 +236,7 @@ export function InvoicesListView({
             </div>
           ) : (
             expensePages.items.map((exp) => (
-              <div key={exp.id} className="px-4 py-3 flex items-center justify-between gap-3">
+              <div key={exp.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold text-sm">{exp.title}</div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
@@ -241,9 +244,17 @@ export function InvoicesListView({
                     {jalaliDateLabel(exp.dateIso)}
                   </div>
                 </div>
-                <div className="font-bold text-sm text-[var(--status-danger)] tabular-nums">
-                  {formatToman(exp.amountRial)}
+                <div className="flex items-center gap-2">
+                  {exp.status === 'reversed' && <span className="text-xs text-[var(--text-secondary)]">برگردانده شد</span>}
+                  <span className={`font-bold text-sm tabular-nums ${exp.status === 'reversed' ? 'line-through text-[var(--text-secondary)]' : 'text-[var(--status-danger)]'}`}>
+                    {formatToman(exp.amountRial)}
+                  </span>
                 </div>
+                {onReverseExpense && exp.status === 'confirmed' && (
+                  <div className="basis-full flex justify-end">
+                    <ReverseWithReason what={`هزینه «${exp.title}»`} onReverse={(reason) => onReverseExpense(exp.id, reason)} />
+                  </div>
+                )}
               </div>
             ))
           )}

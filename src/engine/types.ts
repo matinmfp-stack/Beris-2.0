@@ -531,6 +531,8 @@ export interface JournalEntry {
   createdAt: string;
   isReversal?: boolean;
   reversesEntryId?: string;
+  /** The entry that took this one back. Read from the books, never stored. */
+  reversedByEntryId?: string;
 }
 
 export interface AccountBalanceRow {

@@ -1683,22 +1683,24 @@ export function getWorkspaceSnapshot(
     });
   };
 
-  const journalEntries = builtRows(
+  const journalRows = prepareCached(db, 'SELECT * FROM journal_entries WHERE business_id = ? ORDER BY date_iso DESC, created_at DESC')
+    .all(businessId) as Array<{
+    id: string;
+    business_id: string;
+    date_iso: string;
+    reference_type: JournalEntry['referenceType'];
+    reference_id: string;
+    description: string;
+    lines_json: string;
+    created_by: string;
+    created_at: string;
+    is_reversal: number;
+    reverses_entry_id: string | null;
+  }>;
+  const reversalOf = new Map(journalRows.map((r) => [r.reverses_entry_id, r.id]));
+  const journalEntries: JournalEntry[] = builtRows(
     `${businessId}|journal`,
-    prepareCached(db, 'SELECT * FROM journal_entries WHERE business_id = ? ORDER BY date_iso DESC, created_at DESC')
-      .all(businessId) as Array<{
-      id: string;
-      business_id: string;
-      date_iso: string;
-      reference_type: JournalEntry['referenceType'];
-      reference_id: string;
-      description: string;
-      lines_json: string;
-      created_by: string;
-      created_at: string;
-      is_reversal: number;
-      reverses_entry_id: string | null;
-    }>,
+    journalRows,
     (r) => ({
       id: r.id,
       businessId: r.business_id,
@@ -1711,8 +1713,9 @@ export function getWorkspaceSnapshot(
       createdAt: r.created_at,
       isReversal: r.is_reversal === 1,
       reversesEntryId: r.reverses_entry_id ?? undefined,
+      reversedByEntryId: reversalOf.get(r.id),
     }),
-    () => mergesText
+    (r) => `${reversalOf.get(r.id) ?? ''}|${mergesText}`
   );
 
   const reviewQueue = (

@@ -77,6 +77,7 @@ import {
 } from '../services/assetLoanService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
+import { reverseEntryTx } from '../services/journalReversalService.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
 import { recordAutomationMissionTx } from '../services/workCenterService.ts';
 import { getUserScopedWorkspaceSnapshot } from '../services/workspaceScopeService.ts';
@@ -1449,6 +1450,30 @@ export function registerExtensionRoutes(app: Express): void {
       }
     }
   );
+
+  // Takes back a manual entry or an expense with a mirror entry
+  for (const [path, target] of [
+    ['/api/journal/:id/reverse', (id: string) => ({ entryId: id })],
+    ['/api/expenses/:id/reverse', (id: string) => ({ expenseId: id })],
+  ] as const) {
+    app.post(path, requireAuth, requirePermission('finance.journal.reverse'), (req: AuthenticatedRequest, res) => {
+      const s = req.session!;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            body: reverseEntryTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, target(String(req.params.id)), req.body?.reason),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        res.status(err instanceof HttpServiceError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : 'برگرداندن سند انجام نشد.' });
+      }
+    });
+  }
 
   // Cheque payments posted by older versions without a cheque record, and recording their cheque
   app.get('/api/checks/missing', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
