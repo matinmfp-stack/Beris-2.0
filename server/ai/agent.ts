@@ -42,6 +42,7 @@ import type {
   AppLanguage,
   DocKind,
   InvoiceType,
+  Product,
   UserRole,
 } from '../../src/engine/types.ts';
 import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
@@ -495,17 +496,14 @@ function executeDeterministicTool(
     case 'search_parties': {
       if (!hasPermission('sales.customer.read', 'procurement.supplier.read', 'finance.reports.read')) return denied();
       const q = String(args.query ?? '').trim();
-      const balances = knownPartyBalances(
-        snapshot,
-        today,
-        ledgerFor(snapshot)
-      );
       const partyMatches = createPersianMatcher(q);
+      const balances = knownPartyBalances(snapshot, today, ledgerFor(snapshot));
       const filtered = q
         ? balances.filter((b) => partyMatches(b.partyName))
         : balances.slice(0, 10);
+      // Somebody without the journal still finds the party, with the balance marked as not known.
       const known = new Set(balances.map((b) => b.partyId));
-      const notShown = q ? snapshot.parties.filter((p) => !known.has(p.id) && partyMatches(p.name)) : [];
+      const withoutBalance = snapshot.parties.filter((p) => !known.has(p.id) && partyMatches(p.name)).slice(0, 10);
       if (filtered.length > 0) {
         addEvidence(state, [{
           kind: 'table',
@@ -521,9 +519,9 @@ function executeDeterministicTool(
         }]);
       }
       return {
-        count: filtered.length + notShown.length,
-        ...(notShown.length > 0
-          ? { balanceNotShown: notShown.map((p) => ({ id: p.id, name: p.name, type: p.type, noteFa: BALANCE_NOT_SHOWN_FA })) }
+        count: filtered.length + withoutBalance.length,
+        ...(withoutBalance.length > 0
+          ? { balanceUnavailable: withoutBalance.map((p) => ({ id: p.id, name: p.name, type: p.type, reason: BALANCE_NOT_SHOWN_FA })) }
           : {}),
         parties: filtered.map((b) => ({
           id: b.partyId,
@@ -1451,6 +1449,24 @@ const ASKS_FOR_A_FIGURE =
 /** Words that ask for something to be made or done; these are never answered with a report. */
 const GIVES_A_COMMAND =
   /(بزن|بساز|ثبت کن|صادر کن|آماده کن|ایجاد کن|پیش ?نویس|دوباره|تکرار|یادآوری|بفرست|ارسال کن|اگر|اگه|\b(?:create|draft|make|post|send|repeat|remind|what if)\b)/;
+/** Words that ask for a document, so a missing name is asked for instead of answering something else. */
+const ASKS_FOR_A_DOCUMENT = /(بزن|بساز|ثبت کن|صادر کن|آماده کن|ایجاد کن|بفروش|بخر|\b(?:create|draft|make|sell)\b)/;
+const ABOUT_MONEY = /(نقد(?!ی(?:$| ))|صندوق|بانک|سود|زیان|درآمد|(?:^| )مالی(?:$| )|\b(?:cash|bank|profit|loss|income|financial)\b)/;
+/** What may follow «موجودی» without being the name of goods. */
+const STOCK_IN_GENERAL = new Set(
+  'انبار انبارها انبارهای کالا کالاها کالاهای کل کلی همه هر فعلی الان امروز چقدر چند چه چی چیست چطور را رو ما من کم کمتر زیر در به است هست داریم دارم بگو بده اقلام محصولات محصول این آن'.split(' ')
+);
+
+/** Goods a sentence names: by the whole name, otherwise by its first word standing alone in the sentence. */
+function productsNamedIn(clean: string, products: Product[]): Product[] {
+  const whole = products.filter((p) => persianMatch(clean, p.name));
+  if (whole.length > 0) return whole;
+  const words = new Set(clean.split(/[ ؟?،.!]+/));
+  return products.filter((p) => {
+    const first = normalizePersianText(p.name).split(' ')[0] ?? '';
+    return first.length >= 2 && !STOCK_IN_GENERAL.has(first) && words.has(first);
+  });
+}
 
 export function runLocalDeterministicAgent(
   question: string,
@@ -1488,6 +1504,9 @@ function answerByRules(
     toolsUsed,
     suggestedActions: [{ label: lang === 'en' ? 'Go to Home' : 'نمای کلی امروز', targetSection: 'home' }],
   });
+
+  const permissions = (snapshot.authContext?.permissions ?? []) as string[];
+  const may = (...required: string[]) => required.some((permission) => permissions.includes(permission));
 
   // A draft that could not be made is explained; the question never falls through to some other answer.
   const noDraft = (result: unknown, isPurchase: boolean): BusinessAgentResponse => {
@@ -1596,8 +1615,8 @@ function answerByRules(
     };
   }
 
-  // App navigation help also works when no model is connected.
-  if (/(کجا|از کجا|چطور|راهنما|کدام بخش|کدوم بخش|مسیر|صفحه|منو)/.test(clean)) {
+  // App navigation help also works when no model is connected. «سود چطور است» asks for a figure, not the way.
+  if (/(کجا|از کجا|چطور(?! ?(?:است|هست|ه(?:$|[ ؟?])))|راهنما|کدام بخش|کدوم بخش|مسیر|صفحه|منو)/.test(clean)) {
     const guide = getApplicationGuide(question, snapshot.authContext?.permissions ?? []);
     if (guide.matched && guide.items[0]) {
       const first = guide.items[0];
@@ -1612,6 +1631,30 @@ function answerByRules(
         suggestedActions: [first],
       };
     }
+  }
+
+  // What the assistant never does is said with the right way, not answered with some figure.
+  const cannotDo = (reply: string, action: BusinessAgentResponse['suggestedActions'][number]): BusinessAgentResponse => ({
+    providerName: 'دستیار قطعی بومی (آفلاین)',
+    reply,
+    toolsUsed,
+    suggestedActions: [action],
+  });
+  if (/(?:حذف|پاک)(?:ش|شون)? ?(?:کن|بکن)(?!م)/.test(clean) || /\b(?:delete|remove)\b/.test(lower)) {
+    return cannotDo(
+      lang === 'en'
+        ? 'The assistant deletes nothing. A posted invoice is not deleted; it is reversed from its own page, with a written reason.'
+        : 'دستیار چیزی را حذف نمی‌کند. فاکتور ثبت‌شده هم حذف نمی‌شود؛ آن را از صفحهٔ خود فاکتور، با نوشتن علت، برگردانید.',
+      { label: lang === 'en' ? 'Sales' : 'فروش', targetSection: 'business', targetSubTab: 'sales' }
+    );
+  }
+  if (/(پیامک|پیام|ایمیل|واتس ?اپ|تلگرام|اس ام اس)/.test(clean) && /(بزن|بفرست|ارسال)/.test(clean)) {
+    return cannotDo(
+      lang === 'en'
+        ? 'The assistant sends no messages. Prepare the text on the parties page and send it yourself.'
+        : 'دستیار پیام نمی‌فرستد. متن پیگیری را در صفحهٔ طرف‌حساب‌ها آماده کنید و خودتان بفرستید.',
+      { label: lang === 'en' ? 'Parties' : 'طرف‌حساب‌ها', targetSection: 'business', targetSubTab: 'parties' }
+    );
   }
 
   // Reconciliation and analysis: each question goes to its own tool, a general one to the overview.
@@ -1917,6 +1960,26 @@ function answerByRules(
       }
       return noDraft(made, isPurchase);
     }
+    if (ASKS_FOR_A_DOCUMENT.test(clean + ' ' + lower)) {
+      const allowed = isPurchase
+        ? may('procurement.purchase_order.create', 'procurement.purchase_order.approve')
+        : may('sales.invoice.create', 'sales.quote.create');
+      if (!allowed) return noAccess();
+      const missing = [!matchedParty && 'طرف‌حساب', !matchedProd && 'کالا'].filter(Boolean).join(' و ');
+      const missingEn = [!matchedParty && 'party', !matchedProd && 'product'].filter(Boolean).join(' and ');
+      return {
+        providerName: 'دستیار قطعی بومی (آفلاین)',
+        reply:
+          lang === 'en'
+            ? `No draft was made: the ${missingEn} was not found. Write the name as it is in the list, or add it first.`
+            : `پیش‌نویسی ساخته نشد: ${missing} در فهرست پیدا نشد. نام را همان‌طور که در فهرست آمده بنویسید، یا اول آن را اضافه کنید.`,
+        toolsUsed,
+        suggestedActions: [
+          ...(!matchedProd ? [{ label: lang === 'en' ? 'Products' : 'فهرست کالا', targetSection: 'business' as const, targetSubTab: 'inventory' as const }] : []),
+          ...(!matchedParty ? [{ label: lang === 'en' ? 'Parties' : 'طرف‌حساب‌ها', targetSection: 'business' as const, targetSubTab: 'parties' as const }] : []),
+        ],
+      };
+    }
   }
 
   // Party lookup
@@ -1930,17 +1993,18 @@ function answerByRules(
     const rawRes = executeDeterministicTool('search_parties', { query: matchedParty.name }, snapshot, session, state);
     if (isDenied(rawRes)) return noAccess();
     const res = rawRes as {
-      parties: Array<{ name: string; netReceivableToman: number; maxOverdueDays: number; riskLevel: string }>;
+      parties: Array<{ id: string; name: string; netReceivableToman: number; maxOverdueDays: number; riskLevel: string }>;
+      balanceUnavailable?: Array<{ id: string }>;
     };
-    if (res.parties.length === 0) {
+    if (res.balanceUnavailable?.some((x) => x.id === matchedParty.id)) {
       return {
         providerName: 'دستیار قطعی بومی (آفلاین)',
-        reply: `«${matchedParty.name}»: ${BALANCE_NOT_SHOWN_FA}.`,
+        reply: lang === 'en' ? `The balance of ${matchedParty.name} is not available to your role. Ask the accountant or the manager.` : `«${matchedParty.name}»: ${BALANCE_NOT_SHOWN_FA}. آن را از حسابدار یا مدیر کسب‌وکار بپرسید.`,
         toolsUsed,
         suggestedActions: [{ label: lang === 'en' ? 'View Customers' : 'پروفایل طرف‌حساب‌ها', targetSection: 'business', targetSubTab: 'parties' }],
       };
     }
-    const p = res.parties[0];
+    const p = res.parties.find((x) => x.id === matchedParty.id) ?? res.parties[0];
     if (p) {
       const amount = formatToman(Math.abs(p.netReceivableToman) * 10);
       const balance =
@@ -1954,11 +2018,60 @@ function answerByRules(
     }
   }
 
-  // Inventory lookup
-  if (clean.includes('انبار') || clean.includes('موجودی') || clean.includes('کالا') || lower.includes('stock') || lower.includes('inventory')) {
+  // «موجودی نقد و بانک» is about money, although it has the word for stock.
+  const financialSummary = (): BusinessAgentResponse => {
+    toolsUsed.push('get_financial_snapshot');
+    const rawFin = executeDeterministicTool('get_financial_snapshot', { horizonDays: 30 }, snapshot, session, state);
+    if (isDenied(rawFin)) return noAccess();
+    const fin = rawFin as {
+      cashAndBankFormatted: string;
+      operatingProfitFormatted: string;
+      receivables7dFormatted: string;
+      payables7dFormatted: string;
+      forecastEndingLiquidFormatted: string;
+    };
+    return {
+      providerName: 'دستیار قطعی بومی (آفلاین)',
+      reply:
+        lang === 'en'
+          ? `Cash & bank: ${fin.cashAndBankFormatted}. Operating profit: ${fin.operatingProfitFormatted}. 30-day projected cash: ${fin.forecastEndingLiquidFormatted}.`
+          : `نقد و بانک فعلی ${fin.cashAndBankFormatted}، سود عملیاتی ${fin.operatingProfitFormatted} و نقدینگی پیش‌بینی‌شده پایان ۳۰ روز ${fin.forecastEndingLiquidFormatted} است.`,
+      toolsUsed,
+      suggestedActions: [
+        { label: lang === 'en' ? 'Financial Reports' : 'گزارش‌های مالی', targetSection: 'analytics', targetSubTab: 'reports' },
+        { label: lang === 'en' ? 'Digital Twin Simulator' : 'شبیه‌ساز What-If', targetSection: 'analytics', targetSubTab: 'simulator' },
+      ],
+    };
+  };
+  if (ABOUT_MONEY.test(clean + ' ' + lower)) return financialSummary();
+
+  // Inventory lookup: the goods that were named, or what runs low.
+  const named = productsNamedIn(clean, snapshot.products);
+  const stockWord = /موجودی (?:کالای |محصول )?([^ ؟?،.]+)/.exec(clean)?.[1];
+  const unknownGoods = named.length === 0 && stockWord && !STOCK_IN_GENERAL.has(stockWord) ? stockWord : undefined;
+  if (named.length > 0 || clean.includes('انبار') || clean.includes('موجودی') || clean.includes('کالا') || lower.includes('stock') || lower.includes('inventory')) {
     toolsUsed.push('search_products_and_stock');
     const rawRes = executeDeterministicTool('search_products_and_stock', { onlyLowStock: true }, snapshot, session, state);
     if (isDenied(rawRes)) return noAccess();
+    if (named.length > 0 || unknownGoods) {
+      return {
+        providerName: 'دستیار قطعی بومی (آفلاین)',
+        reply: unknownGoods
+          ? lang === 'en'
+            ? `No goods named “${unknownGoods}” were found. Write the name as it is in the product list.`
+            : `کالایی با نام «${unknownGoods}» پیدا نشد. نام را همان‌طور که در فهرست کالا آمده بنویسید.`
+          : named
+              .slice(0, 8)
+              .map((x) => {
+                if (lang === 'en') return isService(x) ? `${x.name}: a service, no stock.` : `${x.name}: ${x.stockQty} ${x.unit} in stock.`;
+                const price = x.unitPriceRial > 0 ? `قیمت فروش ${formatToman(x.unitPriceRial)}` : 'قیمت فروش ثبت نشده است';
+                return isService(x) ? `${x.name}: خدمت است و موجودی ندارد، ${price}.` : `${x.name}: موجودی ${toPersianDigits(x.stockQty)} ${x.unit}، ${price}.`;
+              })
+              .join('\n'),
+        toolsUsed,
+        suggestedActions: [{ label: lang === 'en' ? 'Open Inventory' : 'مدیریت انبار و بچ‌ها', targetSection: 'business', targetSubTab: 'inventory' }],
+      };
+    }
     const res = rawRes as {
       count: number;
       products: Array<{ name: string; stockQty: number | null; unit: string }>;
@@ -1974,27 +2087,34 @@ function answerByRules(
     };
   }
 
-  // Default: full financial snapshot
-  toolsUsed.push('get_financial_snapshot');
-  const rawFin = executeDeterministicTool('get_financial_snapshot', { horizonDays: 30 }, snapshot, session, state);
-  if (isDenied(rawFin)) return noAccess();
-  const fin = rawFin as {
-    cashAndBankFormatted: string;
-    operatingProfitFormatted: string;
-    receivables7dFormatted: string;
-    payables7dFormatted: string;
-    forecastEndingLiquidFormatted: string;
-  };
+  if (/(خلاصه|وضعیت|گزارش|اوضاع)/.test(clean) || /\b(?:summary|status|overview)\b/.test(lower)) return financialSummary();
+
+  // Nothing above recognised the sentence. Saying so, with questions this person gets an answer to, is the
+  // only true reply; a cash summary would look like the answer to what was asked.
+  const product = snapshot.products.find((x) => !isService(x));
+  const party = knownPartyBalances({ ...snapshot, parties: snapshot.parties.slice(0, 1) }, todayIsoDate())[0];
+  const page = getApplicationGuide('', permissions).items[0];
+  const examples = [
+    may('finance.reports.read') && 'خلاصه مالی را بگو',
+    may('inventory.item.read') && product && `موجودی ${product.name} چقدر است؟`,
+    may('sales.customer.read', 'procurement.supplier.read', 'finance.reports.read') && party && `حساب ${party.partyName} را بگو`,
+    'کارهای امروز من چیست؟',
+    'در حافظه من چیست؟',
+    page && `صفحهٔ ${page.label} کجاست؟`,
+  ].filter((x): x is string => typeof x === 'string').slice(0, 3);
+  const greeting = /^(?:سلام|درود|وقت بخیر|صبح بخیر|hi|hello)(?:$|[ !،.])/.test(clean);
   return {
     providerName: 'دستیار قطعی بومی (آفلاین)',
     reply:
-      lang === 'en'
-        ? `Cash & bank: ${fin.cashAndBankFormatted}. Operating profit: ${fin.operatingProfitFormatted}. 30-day projected cash: ${fin.forecastEndingLiquidFormatted}.`
-        : `نقد و بانک فعلی ${fin.cashAndBankFormatted}، سود عملیاتی ${fin.operatingProfitFormatted} و نقدینگی پیش‌بینی‌شده پایان ۳۰ روز ${fin.forecastEndingLiquidFormatted} است.`,
+      (lang === 'en'
+        ? greeting
+          ? 'Hello. You can ask, for example:'
+          : 'I did not understand what you need. You can ask, for example:'
+        : greeting
+          ? 'سلام. مثلاً می‌توانید بپرسید:'
+          : 'متوجه نشدم چه می‌خواهید. مثلاً می‌توانید بپرسید:') +
+      examples.map((x) => `\n• «${x}»`).join(''),
     toolsUsed,
-    suggestedActions: [
-      { label: lang === 'en' ? 'Financial Reports' : 'گزارش‌های مالی', targetSection: 'analytics', targetSubTab: 'reports' },
-      { label: lang === 'en' ? 'Digital Twin Simulator' : 'شبیه‌ساز What-If', targetSection: 'analytics', targetSubTab: 'simulator' },
-    ],
+    suggestedActions: [{ label: lang === 'en' ? 'Go to Home' : 'نمای کلی امروز', targetSection: 'home' }],
   };
 }
