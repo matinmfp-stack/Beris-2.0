@@ -1050,7 +1050,7 @@ app.post(
   }
 );
 
-// Log & dispatch reminder / message (SMS, Bale, Eitaa — zero WhatsApp)
+// Keeps the words of a reminder on the party's file. The channels are not connected yet, so the person sends it.
 app.post(
   '/api/messages',
   requireAuth,
@@ -1104,10 +1104,10 @@ app.post(
       userId: s.userId,
       userName: s.name,
       userRole: s.role,
-      action: 'ارسال یادآوری',
+      action: 'ثبت متن یادآوری',
       targetType: 'message',
       targetId: id,
-      summary: `ارسال پیام (${delivery.providerName} - ${tone} · کد ${delivery.externalMessageId})`,
+      summary: `متن یادآوری (${tone}) برای «${party.name}» ثبت شد؛ بریس آن را نفرستاده است`,
     });
 
     res.json({ id, createdAt, delivery });

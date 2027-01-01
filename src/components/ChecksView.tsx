@@ -407,7 +407,7 @@ export function ChecksView({
                         className="min-h-[38px] px-3 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium flex items-center gap-1 cursor-pointer"
                       >
                         <Bell className="w-3.5 h-3.5" />
-                        <span>ارسال یادآوری سررسید</span>
+                        <span>متن یادآوری سررسید</span>
                       </button>
                     )}
                     <ConfirmAction

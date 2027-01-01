@@ -1959,8 +1959,24 @@ export default function App() {
     showToast(toastMessage);
   };
 
+  /** No message service is connected, so the words are kept and copied, and the person sends them. */
+  const saveReminder = async (
+    partyId: string,
+    channel: 'sms' | 'bale' | 'eitaa',
+    tone: 'ملایم' | 'رسمی' | 'قاطع',
+    body: string
+  ) => {
+    await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت متن یادآوری');
+    const copied = await (navigator.clipboard?.writeText(body).then(() => true, () => false) ?? false);
+    showToast(
+      copied
+        ? i18n.t('متن یادآوری ثبت و کپی شد؛ حالا خودتان آن را بفرستید', 'Reminder saved and copied; now send it yourself')
+        : i18n.t('متن یادآوری در پرونده ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
+    );
+  };
+
   // Shared by Business > Parties and Finance > Receivables (identical props).
-  const renderPartiesView = (reminderToast: string) => (
+  const renderPartiesView = () => (
     <PartiesView
       parties={workspace.parties}
       partyBalances={workspace.partyBalances}
@@ -1986,10 +2002,7 @@ export default function App() {
         setInitialModalPartyId(pid);
         setQuickModal('settlement');
       }}
-      onSendMessage={async (partyId, channel, tone, body) => {
-        await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ارسال یادآوری');
-        showToast(reminderToast);
-      }}
+      onSendMessage={saveReminder}
       onMergeDuplicate={async (primaryId, duplicateId) => {
         await apiMutate('/api/parties/merge', 'POST', { primaryPartyId: primaryId, duplicatePartyId: duplicateId }, 'ادغام طرف‌حساب تکراری');
         showToast(i18n.t('پرونده‌های تکراری ادغام شدند ✓', 'Duplicate party merged ✓'));
@@ -2730,7 +2743,7 @@ export default function App() {
                     )}
 
                     {section === 'business' && workflowTab === 'parties' && (
-                      renderPartiesView(i18n.t('پیام یادآوری با موفقیت ثبت شد ✓', 'Reminder logged ✓'))
+                      renderPartiesView()
                     )}
 
                     {section === 'finance' && (
@@ -2754,10 +2767,7 @@ export default function App() {
                           setDetailItem(null);
                           showToast(i18n.t('وضعیت چک و سند حسابداری آن به‌روز شد ✓', 'Check status & journal updated ✓'));
                         }}
-                        onSendReminder={async (partyId, channel, tone, body) => {
-                          await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت یادآوری');
-                          showToast('یادآوری سررسید آماده و در پرونده ثبت شد ✓');
-                        }}
+                        onSendReminder={saveReminder}
                         onOpenNewCheck={() => {
                           setCheckPrefill(null);
                           setQuickModal('check');
@@ -2767,7 +2777,7 @@ export default function App() {
                     )}
 
                     {financeSubTab === 'receivables' && (
-                      renderPartiesView('پیام یادآوری با موفقیت ثبت شد ✓')
+                      renderPartiesView()
                     )}
 
                     {financeSubTab === 'accountant' && (
@@ -3116,10 +3126,7 @@ export default function App() {
             setDetailItem(null);
             showToast('وضعیت چک به‌روز شد ✓');
           }}
-          onSendReminder={async (partyId, channel, tone, body) => {
-            await apiMutate('/api/messages', 'POST', { partyId, channel, tone, body }, 'ثبت یادآوری');
-            showToast('یادآوری ثبت شد ✓');
-          }}
+          onSendReminder={saveReminder}
           onConfirmDraft={handleConfirmDraft}
           onSendAgain={handleSendAgain}
           onDiscardDraft={async (invoiceId) => {

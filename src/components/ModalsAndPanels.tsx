@@ -296,7 +296,7 @@ export function DetailPanel({
                       }
                       className="w-full min-h-[40px] rounded-full bg-[var(--brand-gold-soft)] text-[var(--brand-gold)] text-xs font-medium cursor-pointer"
                     >
-                      ارسال یادآوری سررسید (پیامک)
+                      ثبت و کپی متن یادآوری
                     </button>
                   )}
                 </div>

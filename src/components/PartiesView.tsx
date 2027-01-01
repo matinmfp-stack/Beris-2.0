@@ -11,7 +11,6 @@ import {
   Package,
   Phone,
   Plus,
-  Send,
   ShieldAlert,
   Sparkles,
   User,
@@ -35,6 +34,7 @@ import type {
   ProductSupplierLink,
   SourceTrace,
 } from '../engine/types.ts';
+import { DebtReminder } from './DebtReminder.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
 import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
@@ -142,9 +142,6 @@ export function PartiesView({
   const [profileTab, setProfileTab] = useState<
     'summary' | 'activities' | 'invoices' | 'checks' | 'promises' | 'messages'
   >('summary');
-  const [tone, setTone] = useState<'ملایم' | 'رسمی' | 'قاطع'>('رسمی');
-  const [channel, setChannel] = useState<'sms' | 'bale' | 'eitaa'>('sms');
-  const [customBody, setCustomBody] = useState<string>('');
   const [promiseDate, setPromiseDate] = useState(todayIsoDate());
   const [promiseAmountToman, setPromiseAmountToman] = useState('');
   const [promiseNotes, setPromiseNotes] = useState('');
@@ -221,17 +218,6 @@ export function PartiesView({
   const customerMetrics = activeParty && isCustomerProfile ? computeCustomerDossierMetrics(activeParty.id, invoices) : null;
   const supplierMetrics =
     activeParty && isSupplierProfile ? computeSupplierDossierMetrics(activeParty.id, invoices, productSuppliers) : null;
-
-  const buildToneTemplate = (p: Party, balanceRial: number, selectedTone: 'ملایم' | 'رسمی' | 'قاطع') => {
-    const amt = formatToman(Math.abs(balanceRial));
-    if (selectedTone === 'ملایم') {
-      return `${p.name} عزیز، سلام و وقت بخیر. خواستم یادآوری کنم مانده حساب شما مبلغ ${amt} است. هر زمان امکان داشت هماهنگ بفرمایید. ممنون.`;
-    }
-    if (selectedTone === 'قاطع') {
-      return `${p.name} محترم، با توجه به سررسید گذشته مانده حساب به مبلغ ${amt}، خواهشمند است حداکثر ظرف ۴۸ ساعت نسبت به تسویه یا اعلام وضعیت چک اقدام فرمایید.`;
-    }
-    return `${p.name} گرامی، با سلام. بدین‌وسیله یادآوری می‌گردد مانده حساب فعلی شما مبلغ ${amt} می‌باشد. لطفاً جهت هماهنگی تسویه اطلاع دهید.`;
-  };
 
   const partyInvoices = activeParty ? invoices.filter((i) => i.partyId === activeParty.id) : [];
   const partyChecks = activeParty ? checks.filter((c) => c.partyId === activeParty.id) : [];
@@ -361,7 +347,7 @@ export function PartiesView({
           </div>
         )}
         <p className="page-note">
-          تراز دقیق حساب، مصرف کالاها، سوابق تماس و پیگیری، شرایط تسویه تأمین‌کنندگان و ارسال یادآوری
+          تراز دقیق حساب، مصرف کالاها، سوابق تماس و پیگیری، شرایط تسویه تأمین‌کنندگان و متن یادآوری
         </p>
       </MoreDetails>
 
@@ -381,7 +367,6 @@ export function PartiesView({
                   type="button"
                   onClick={() => {
                     setSelectedPartyId(p.id);
-                    setCustomBody('');
                   }}
                   className={`w-full text-start px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                     isSelected ? 'bg-[var(--brand-primary-soft)]/50' : 'hover:bg-[var(--bg-canvas)]/50'
@@ -801,9 +786,9 @@ export function PartiesView({
                   <span>
                     <strong>راهنمای دستیار:</strong>{' '}
                     {activeSummary.bouncedChecksCount > 0
-                      ? `به دلیل ${toPersianDigits(activeSummary.bouncedChecksCount)} چک برگشتی، فروش نسیه جدید بدون تسویه قبلی توصیه نمی‌شود؛ یادآوری «قاطع» ارسال کنید.`
+                      ? `به دلیل ${toPersianDigits(activeSummary.bouncedChecksCount)} چک برگشتی، فروش نسیه جدید بدون تسویه قبلی توصیه نمی‌شود؛ یادآوری بفرستید.`
                       : activeSummary.maxOverdueDays > 7
-                        ? `فاکتور معوق با ${toPersianDigits(activeSummary.maxOverdueDays)} روز تأخیر وجود دارد؛ ارسال پیام یادآوری «رسمی» توصیه می‌شود.`
+                        ? `فاکتور معوق با ${toPersianDigits(activeSummary.maxOverdueDays)} روز تأخیر وجود دارد؛ یادآوری بدهی توصیه می‌شود.`
                         : activeSummary.netReceivableRial > 0
                           ? 'وضعیت خوش‌حسابی مناسب است؛ برای تسویه حساب می‌توانید دریافت وجه را ثبت کنید.'
                           : activeSummary.netReceivableRial < 0
@@ -849,75 +834,14 @@ export function PartiesView({
               )}
 
               {profileTab === 'summary' && activeSummary && (
-                <div className="space-y-3 pt-1">
-                  <div className="text-sm font-semibold">ارسال یادآوری بدهی یا سررسید</div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-[var(--text-secondary)]">لحن پیام:</span>
-                      {(['ملایم', 'رسمی', 'قاطع'] as const).map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => {
-                            setTone(t);
-                            setCustomBody(buildToneTemplate(activeParty, activeSummary.netReceivableRial, t));
-                          }}
-                          className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
-                            tone === t
-                              ? 'bg-[var(--brand-primary)] text-white border-[var(--brand-primary)]'
-                              : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-[var(--text-secondary)]">مسیر ارسال:</span>
-                      {[
-                        { id: 'sms' as const, label: 'پیامک' },
-                        { id: 'bale' as const, label: 'بله' },
-                        { id: 'eitaa' as const, label: 'ایتا' },
-                      ].map((ch) => (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          onClick={() => setChannel(ch.id)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
-                            channel === ch.id
-                              ? 'bg-[var(--brand-gold-soft)] text-[var(--brand-gold)] border-[var(--brand-gold)]'
-                              : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {ch.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <textarea
-                    rows={3}
-                    value={customBody || buildToneTemplate(activeParty, activeSummary.netReceivableRial, tone)}
-                    onChange={(e) => setCustomBody(e.target.value)}
-                    className="w-full p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const body =
-                        customBody || buildToneTemplate(activeParty, activeSummary.netReceivableRial, tone);
-                      await onSendMessage(activeParty.id, channel, tone, body);
-                      setCustomBody('');
-                      setProfileTab('messages');
-                    }}
-                    className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-medium cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>ثبت و ارسال یادآوری</span>
-                  </button>
-                </div>
+                <DebtReminder
+                  party={activeParty}
+                  balance={activeSummary}
+                  onSave={async (channel, tone, body) => {
+                    await onSendMessage(activeParty.id, channel, tone, body);
+                    setProfileTab('messages');
+                  }}
+                />
               )}
 
               {profileTab === 'activities' && (
