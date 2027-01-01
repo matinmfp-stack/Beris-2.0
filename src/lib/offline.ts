@@ -87,6 +87,9 @@ function stripLargeBinaryFields<T>(snapshot: T): T {
   } as T;
 }
 
+/** Workspaces this browser had no room for. Writing one out takes longer than loading it, so it is not tried after every save. */
+const noRoomFor = new Set<string>();
+
 /**
  * Persist a size-reduced copy of the workspace snapshot for one business + user.
  * Product/OCR images are stripped from the cached copy only. If the write fails
@@ -97,10 +100,12 @@ export function saveWorkspaceCache(scope: OfflineScope, snapshot: unknown): void
   if (!key) return;
   // Legacy per-business entries (shared by every user of the device) are dropped.
   removeStorageKey(LEGACY_CACHE_KEY_PREFIX + scope.businessId);
+  if (noRoomFor.has(key)) return;
   try {
     localStorage.setItem(key, JSON.stringify(stripLargeBinaryFields(snapshot)));
   } catch {
     removeStorageKey(key);
+    noRoomFor.add(key);
   }
 }
 
@@ -123,9 +128,12 @@ export function loadWorkspaceCache<T>(scope: OfflineScope): T | null {
 export function clearWorkspaceCache(scope?: OfflineScope): void {
   if (scope) {
     const key = workspaceCacheKey(scope);
-    if (key) removeStorageKey(key);
+    if (!key) return;
+    removeStorageKey(key);
+    noRoomFor.delete(key);
     return;
   }
+  noRoomFor.clear();
   try {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {

@@ -18,7 +18,10 @@ function snapshot() {
 }
 
 describe('workspace offline cache', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    clearWorkspaceCache();
+    localStorage.clear();
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
@@ -61,6 +64,25 @@ describe('workspace offline cache', () => {
     });
     saveWorkspaceCache(userA, { ...snapshot(), invoices: [{ id: 'inv_new' }] });
     expect(loadWorkspaceCache(userA)).toBeNull();
+  });
+
+  it('does not write out a workspace again and again that the browser has no room for', () => {
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    let read = 0;
+    const big = { ...snapshot(), get journalEntries() { read += 1; return []; } };
+    saveWorkspaceCache(userA, big);
+    const once = read;
+    for (let i = 0; i < 5; i += 1) saveWorkspaceCache(userA, big);
+    expect(read).toBe(once);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    // A new sign-in tries again.
+    write.mockRestore();
+    clearWorkspaceCache(userA);
+    saveWorkspaceCache(userA, big);
+    expect(loadWorkspaceCache(userA)).not.toBeNull();
   });
 
   it('clears one scope, or every cached snapshot (logout)', () => {
