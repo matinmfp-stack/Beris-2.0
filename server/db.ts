@@ -45,6 +45,7 @@ import {
 import { hashPassword, setSessionDatabase } from './auth.ts';
 import { loadBouncedByInvoice } from './services/bouncedCheques.ts';
 import { getRequestContext } from './services/requestContext.ts';
+import { builtRows, freezeAll } from './services/rowMemo.ts';
 import { runInTransaction } from './services/transaction.ts';
 
 import { runMigrations } from './migrations.ts';
@@ -1222,7 +1223,8 @@ export function getWorkspaceSnapshot(
   const business = getBusinessById(businessId);
   if (!business) return null;
 
-  const parties = (
+  const parties = builtRows(
+    `${businessId}|parties`,
     prepareCached(db, 'SELECT * FROM parties WHERE business_id = ? ORDER BY name ASC').all(businessId) as Array<{
       id: string;
       business_id: string;
@@ -1253,40 +1255,42 @@ export function getWorkspaceSnapshot(
       version?: number;
       updated_at?: string;
       created_at: string;
-    }>
-  ).map((r) => ({
-    id: r.id,
-    businessId: r.business_id,
-    name: r.name,
-    type: r.type,
-    phone: r.phone,
-    secondaryPhone: r.secondary_phone ?? undefined,
-    contactPerson: r.contact_person ?? undefined,
-    email: r.email ?? undefined,
-    address: r.address ?? undefined,
-    city: r.city ?? undefined,
-    postalCode: r.postal_code ?? undefined,
-    nationalOrEconomicId: r.national_or_economic_id,
-    creditLimitRial: r.credit_limit_rial,
-    paymentTermsDays: r.payment_terms_days ?? 30,
-    organizationType: r.organization_type ?? 'retail',
-    customerGroup: r.customer_group ?? undefined,
-    pricingTier: r.pricing_tier ?? 'standard',
-    contractDiscountBps: r.contract_discount_bps ?? 0,
-    assignedSalespersonId: r.assigned_salesperson_id ?? undefined,
-    assignedSalespersonName: r.assigned_salesperson_name ?? undefined,
-    suppliedCategories: r.supplied_categories_json ? JSON.parse(r.supplied_categories_json) : [],
-    suppliedBrands: r.supplied_brands_json ? JSON.parse(r.supplied_brands_json) : [],
-    lastContactIso: r.last_contact_iso ?? undefined,
-    nextFollowUpIso: r.next_follow_up_iso ?? undefined,
-    followUpNote: r.follow_up_note ?? undefined,
-    notes: r.notes,
-    version: r.version ?? 1,
-    updatedAt: r.updated_at ?? r.created_at,
-    createdAt: r.created_at,
-  }));
+    }>,
+    (r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      name: r.name,
+      type: r.type,
+      phone: r.phone,
+      secondaryPhone: r.secondary_phone ?? undefined,
+      contactPerson: r.contact_person ?? undefined,
+      email: r.email ?? undefined,
+      address: r.address ?? undefined,
+      city: r.city ?? undefined,
+      postalCode: r.postal_code ?? undefined,
+      nationalOrEconomicId: r.national_or_economic_id,
+      creditLimitRial: r.credit_limit_rial,
+      paymentTermsDays: r.payment_terms_days ?? 30,
+      organizationType: r.organization_type ?? 'retail',
+      customerGroup: r.customer_group ?? undefined,
+      pricingTier: r.pricing_tier ?? 'standard',
+      contractDiscountBps: r.contract_discount_bps ?? 0,
+      assignedSalespersonId: r.assigned_salesperson_id ?? undefined,
+      assignedSalespersonName: r.assigned_salesperson_name ?? undefined,
+      suppliedCategories: r.supplied_categories_json ? JSON.parse(r.supplied_categories_json) : [],
+      suppliedBrands: r.supplied_brands_json ? JSON.parse(r.supplied_brands_json) : [],
+      lastContactIso: r.last_contact_iso ?? undefined,
+      nextFollowUpIso: r.next_follow_up_iso ?? undefined,
+      followUpNote: r.follow_up_note ?? undefined,
+      notes: r.notes,
+      version: r.version ?? 1,
+      updatedAt: r.updated_at ?? r.created_at,
+      createdAt: r.created_at,
+    })
+  );
 
-  const products = (
+  const products = builtRows(
+    `${businessId}|products`,
     prepareCached(db, 'SELECT * FROM products WHERE business_id = ? ORDER BY name ASC').all(businessId) as Array<{
       id: string;
       business_id: string;
@@ -1326,47 +1330,48 @@ export function getWorkspaceSnapshot(
       kind?: string | null;
       version?: number;
       updated_at?: string | null;
-    }>
-  ).map((r) => ({
-    id: r.id,
-    businessId: r.business_id,
-    kind: (r.kind === 'service' ? 'service' : 'goods') as ProductKind,
-    sku: r.sku,
-    barcode: r.barcode ?? undefined,
-    name: r.name,
-    unit: r.unit,
-    purchaseUnit: r.purchase_unit ?? undefined,
-    saleUnit: r.sale_unit ?? undefined,
-    unitsPerBox: r.units_per_box ?? undefined,
-    boxesPerCarton: r.boxes_per_carton ?? undefined,
-    packagingType: r.packaging_type ?? undefined,
-    unitPriceRial: r.unit_price_rial,
-    wholesalePriceRial: r.wholesale_price_rial ?? undefined,
-    institutionalPriceRial: r.institutional_price_rial ?? undefined,
-    vipPriceRial: r.vip_price_rial ?? undefined,
-    costPriceRial: r.cost_price_rial,
-    stockQty: r.stock_qty,
-    minStockThreshold: r.min_stock_threshold,
-    safetyStock: r.safety_stock ?? undefined,
-    reorderPoint: r.reorder_point ?? r.min_stock_threshold,
-    leadTimeDays: r.lead_time_days ?? undefined,
-    brand: r.brand ?? undefined,
-    model: r.model ?? undefined,
-    sizeSpec: r.size_spec ?? undefined,
-    colorSpec: r.color_spec ?? undefined,
-    category: r.category ?? undefined,
-    subCategory: r.sub_category ?? undefined,
-    technicalSpecs: r.technical_specs_json ? JSON.parse(r.technical_specs_json) : undefined,
-    storageCondition: r.storage_condition ?? undefined,
-    storageLocation: r.storage_location ?? undefined,
-    imageDataUrl: r.image_data_url ?? undefined,
-    variants: r.variants_json ? JSON.parse(r.variants_json) : undefined,
-    similarProductIds: r.similar_product_ids_json ? JSON.parse(r.similar_product_ids_json) : undefined,
-    substituteProductIds: r.substitute_product_ids_json ? JSON.parse(r.substitute_product_ids_json) : undefined,
-    trackBatches: r.track_batches === 1,
-    version: r.version ?? 1,
-    updatedAt: r.updated_at ?? undefined,
-  }));
+    }>,
+    (r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      kind: (r.kind === 'service' ? 'service' : 'goods') as ProductKind,
+      sku: r.sku,
+      barcode: r.barcode ?? undefined,
+      name: r.name,
+      unit: r.unit,
+      purchaseUnit: r.purchase_unit ?? undefined,
+      saleUnit: r.sale_unit ?? undefined,
+      unitsPerBox: r.units_per_box ?? undefined,
+      boxesPerCarton: r.boxes_per_carton ?? undefined,
+      packagingType: r.packaging_type ?? undefined,
+      unitPriceRial: r.unit_price_rial,
+      wholesalePriceRial: r.wholesale_price_rial ?? undefined,
+      institutionalPriceRial: r.institutional_price_rial ?? undefined,
+      vipPriceRial: r.vip_price_rial ?? undefined,
+      costPriceRial: r.cost_price_rial,
+      stockQty: r.stock_qty,
+      minStockThreshold: r.min_stock_threshold,
+      safetyStock: r.safety_stock ?? undefined,
+      reorderPoint: r.reorder_point ?? r.min_stock_threshold,
+      leadTimeDays: r.lead_time_days ?? undefined,
+      brand: r.brand ?? undefined,
+      model: r.model ?? undefined,
+      sizeSpec: r.size_spec ?? undefined,
+      colorSpec: r.color_spec ?? undefined,
+      category: r.category ?? undefined,
+      subCategory: r.sub_category ?? undefined,
+      technicalSpecs: r.technical_specs_json ? JSON.parse(r.technical_specs_json) : undefined,
+      storageCondition: r.storage_condition ?? undefined,
+      storageLocation: r.storage_location ?? undefined,
+      imageDataUrl: r.image_data_url ?? undefined,
+      variants: r.variants_json ? JSON.parse(r.variants_json) : undefined,
+      similarProductIds: r.similar_product_ids_json ? JSON.parse(r.similar_product_ids_json) : undefined,
+      substituteProductIds: r.substitute_product_ids_json ? JSON.parse(r.substitute_product_ids_json) : undefined,
+      trackBatches: r.track_batches === 1,
+      version: r.version ?? 1,
+      updatedAt: r.updated_at ?? undefined,
+    })
+  );
 
   const productSuppliers = (
     prepareCached(db, 'SELECT * FROM product_suppliers WHERE business_id = ? ORDER BY is_primary DESC, updated_at DESC')
@@ -1558,25 +1563,28 @@ export function getWorkspaceSnapshot(
   );
   // A bounced cheque takes its payment back, so what it paid counts as not settled.
   for (const [id, rial] of loadBouncedByInvoice(db, businessId)) settledByInvoice.set(id, (settledByInvoice.get(id) ?? 0) - rial);
-  const invoices = (
-    prepareCached(db, 'SELECT data_json, version, doc_kind FROM invoices WHERE business_id = ? ORDER BY issue_date_iso DESC, created_at DESC')
-      .all(businessId) as Array<{ data_json: string; version?: number; doc_kind?: InvoiceRecord['docKind'] }>
-  ).map((r) => {
-    const parsed = JSON.parse(r.data_json) as InvoiceRecord;
-    parsed.version = r.version ?? parsed.version ?? 1;
-    parsed.docKind = parsed.docKind ?? r.doc_kind ?? 'invoice';
-    const settledRial = settledByInvoice.get(parsed.id) ?? 0;
-    if (settledRial !== 0) parsed.openBalanceRial = Math.max(0, parsed.remainingCreditRial - settledRial);
-    return parsed;
-  });
-  // A return credited against a sale lowers what that sale still owes.
-  const returnOffsets = computeReturnOffsets(invoices, (id) => settledByInvoice.get(id) ?? 0);
-  if (returnOffsets.size > 0) {
-    for (const inv of invoices) {
-      const offset = returnOffsets.get(inv.id);
-      if (offset) inv.openBalanceRial = Math.max(0, inv.remainingCreditRial - (settledByInvoice.get(inv.id) ?? 0) - offset);
+  const recorded = builtRows(
+    `${businessId}|invoices`,
+    prepareCached(db, 'SELECT id, data_json, version, doc_kind FROM invoices WHERE business_id = ? ORDER BY issue_date_iso DESC, created_at DESC')
+      .all(businessId) as Array<{ id: string; data_json: string; version?: number; doc_kind?: InvoiceRecord['docKind'] }>,
+    (r) => {
+      const parsed = JSON.parse(r.data_json) as InvoiceRecord;
+      parsed.version = r.version ?? parsed.version ?? 1;
+      parsed.docKind = parsed.docKind ?? r.doc_kind ?? 'invoice';
+      return parsed;
     }
-  }
+  );
+  // A return credited against a sale lowers what that sale still owes.
+  const returnOffsets = computeReturnOffsets(recorded, (id) => settledByInvoice.get(id) ?? 0);
+  const openBalances = recorded.map((invoice) => {
+    const settledRial = settledByInvoice.get(invoice.id) ?? 0;
+    const offsetRial = returnOffsets.get(invoice.id) ?? 0;
+    const openRial = settledRial !== 0 || offsetRial ? Math.max(0, invoice.remainingCreditRial - settledRial - offsetRial) : null;
+    return { id: invoice.id, invoice, openRial };
+  });
+  const invoices = builtRows(`${businessId}|open invoices`, openBalances, ({ invoice, openRial }) =>
+    openRial === null ? invoice : { ...invoice, openBalanceRial: openRial }
+  );
 
   const checks = (
     prepareCached(db, 'SELECT * FROM checks WHERE business_id = ? ORDER BY due_date_iso ASC')
@@ -1661,6 +1669,7 @@ export function getWorkspaceSnapshot(
       }>
     ).map((r) => [r.merged_party_id, r.primary_party_id])
   );
+  const mergesText = JSON.stringify([...mergedParties]);
   const parseJournalLines = (json: string): JournalEntry['lines'] => {
     const lines = JSON.parse(json) as JournalEntry['lines'];
     if (mergedParties.size === 0) return lines;
@@ -1670,7 +1679,8 @@ export function getWorkspaceSnapshot(
     });
   };
 
-  const journalEntries = (
+  const journalEntries = builtRows(
+    `${businessId}|journal`,
     prepareCached(db, 'SELECT * FROM journal_entries WHERE business_id = ? ORDER BY date_iso DESC, created_at DESC')
       .all(businessId) as Array<{
       id: string;
@@ -1684,20 +1694,22 @@ export function getWorkspaceSnapshot(
       created_at: string;
       is_reversal: number;
       reverses_entry_id: string | null;
-    }>
-  ).map((r) => ({
-    id: r.id,
-    businessId: r.business_id,
-    dateIso: r.date_iso,
-    referenceType: r.reference_type,
-    referenceId: r.reference_id,
-    description: r.description,
-    lines: parseJournalLines(r.lines_json),
-    createdBy: r.created_by,
-    createdAt: r.created_at,
-    isReversal: r.is_reversal === 1,
-    reversesEntryId: r.reverses_entry_id ?? undefined,
-  }));
+    }>,
+    (r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      dateIso: r.date_iso,
+      referenceType: r.reference_type,
+      referenceId: r.reference_id,
+      description: r.description,
+      lines: parseJournalLines(r.lines_json),
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      isReversal: r.is_reversal === 1,
+      reversesEntryId: r.reverses_entry_id ?? undefined,
+    }),
+    () => mergesText
+  );
 
   const reviewQueue = (
     prepareCached(db, 'SELECT data_json, status, verified_fields_json FROM review_queue WHERE business_id = ? ORDER BY created_at DESC')
@@ -1941,7 +1953,8 @@ export function getWorkspaceSnapshot(
     balanceRial: loanDebtOnBooks.get(r.id),
   }));
 
-  const stockValuationLayers: StockValuationLayer[] = (
+  const stockValuationLayers: StockValuationLayer[] = builtRows(
+    `${businessId}|layers`,
     prepareCached(db, 'SELECT * FROM stock_valuation_layers WHERE business_id = ? ORDER BY acquired_date_iso ASC, created_at ASC')
       .all(businessId) as Array<{
       id: string;
@@ -1956,21 +1969,22 @@ export function getWorkspaceSnapshot(
       remaining_qty: number;
       acquired_date_iso: string;
       created_at: string;
-    }>
-  ).map((r) => ({
-    id: r.id,
-    businessId: r.business_id,
-    productId: r.product_id,
-    warehouseId: r.warehouse_id ?? undefined,
-    batchId: r.batch_id ?? undefined,
-    sourceType: r.source_type,
-    sourceId: r.source_id ?? undefined,
-    unitCostRial: r.unit_cost_rial,
-    initialQty: r.initial_qty,
-    remainingQty: r.remaining_qty,
-    acquiredDateIso: r.acquired_date_iso,
-    createdAt: r.created_at,
-  }));
+    }>,
+    (r) => ({
+      id: r.id,
+      businessId: r.business_id,
+      productId: r.product_id,
+      warehouseId: r.warehouse_id ?? undefined,
+      batchId: r.batch_id ?? undefined,
+      sourceType: r.source_type,
+      sourceId: r.source_id ?? undefined,
+      unitCostRial: r.unit_cost_rial,
+      initialQty: r.initial_qty,
+      remainingQty: r.remaining_qty,
+      acquiredDateIso: r.acquired_date_iso,
+      createdAt: r.created_at,
+    })
+  );
 
   const userPolicies: UserPolicy[] = (
     prepareCached(db, 'SELECT * FROM user_policies WHERE business_id = ? ORDER BY full_name ASC')
@@ -2082,16 +2096,6 @@ export function getWorkspaceSnapshot(
     journalEntryId: r.journal_entry_id ?? undefined,
   }));
 
-  const activeUserPolicy = currentUser
-    ? userPolicies.find((p) => p.userId === currentUser.id) ?? null
-    : null;
-  const effectiveRoleId: RoleId = activeUserPolicy
-    ? activeUserPolicy.role
-    : currentUser
-      ? userRoleToRoleId(currentUser.role)
-      : 'admin';
-  const roleWorkspaceConfig = ROLE_WORKSPACE_CONFIGS[effectiveRoleId];
-
   return {
     business,
     // Scoped callers never expose other tenants and pass includeAllBusinesses: false.
@@ -2120,15 +2124,53 @@ export function getWorkspaceSnapshot(
     fixedAssets,
     loans,
     userPolicies,
-    activeUserPolicy,
-    roleWorkspaceConfig,
+    ...viewOf(userPolicies, currentUser),
     workPods,
     payrollRuns,
   };
 }
 
+/** What the snapshot says about the person who reads it. */
+function viewOf(userPolicies: UserPolicy[], currentUser?: { id: string; role: UserRole }) {
+  const activeUserPolicy = currentUser ? userPolicies.find((p) => p.userId === currentUser.id) ?? null : null;
+  const effectiveRoleId: RoleId = activeUserPolicy?.role ?? (currentUser ? userRoleToRoleId(currentUser.role) : 'admin');
+  return { activeUserPolicy, roleWorkspaceConfig: ROLE_WORKSPACE_CONFIGS[effectiveRoleId] };
+}
+
+type InternalSnapshot = NonNullable<ReturnType<typeof getWorkspaceSnapshot>>;
+const lastReads = new Map<string, { state: string; snapshot: InternalSnapshot }>();
+const BUSINESSES_KEPT = 4;
+
+/**
+ * Names the state of the database: SQLite counts every row this connection writes and notices every commit of
+ * another one, so the same name means not one row is different. Null inside a transaction, whose writes may
+ * still be taken back.
+ */
+function databaseState(): string | null {
+  if (db.isTransaction !== false) return null;
+  const { n } = prepareCached(db, 'SELECT total_changes() AS n').get() as { n: number };
+  const { data_version: others } = prepareCached(db, 'PRAGMA data_version').get() as { data_version: number };
+  return `${n}.${others}`;
+}
+
 /**
  * Trusted internal-only snapshot containing full business records.
  * NEVER return this directly from HTTP endpoints — use getUserScopedWorkspaceSnapshot instead.
+ *
+ * Colleagues who load after the same change share one reading of the database. The rows are read-only.
  */
-export const getInternalBusinessSnapshot = getWorkspaceSnapshot;
+export function internalSnapshotOf(businessId: string, currentUser: { id: string; role: UserRole }): InternalSnapshot | null {
+  const state = databaseState();
+  const last = lastReads.get(businessId);
+  let snapshot = last && state !== null && last.state === state ? last.snapshot : null;
+  if (!snapshot) {
+    snapshot = getWorkspaceSnapshot(businessId, undefined, { includeAllBusinesses: false });
+    if (!snapshot) return null;
+    freezeAll(snapshot);
+    lastReads.delete(businessId);
+    if (state !== null) lastReads.set(businessId, { state, snapshot });
+    if (lastReads.size > BUSINESSES_KEPT) lastReads.delete(lastReads.keys().next().value as string);
+  }
+  const lists = Object.entries(snapshot).map(([name, value]) => [name, Array.isArray(value) ? value.slice() : value]);
+  return { ...(Object.fromEntries(lists) as InternalSnapshot), ...viewOf(snapshot.userPolicies, currentUser) };
+}

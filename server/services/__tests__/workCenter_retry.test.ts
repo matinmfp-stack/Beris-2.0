@@ -7,7 +7,7 @@ vi.mock('../../db.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../db.ts')>();
   return {
     ...actual,
-    getInternalBusinessSnapshot: () => {
+    internalSnapshotOf: () => {
       seen.inTransaction.push(Boolean(seen.db?.isTransaction));
       const base: Record<string, unknown> = {
         business: { id: 'biz_1', name: 'Test', settings: {} },

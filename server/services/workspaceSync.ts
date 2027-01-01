@@ -14,8 +14,8 @@ interface Sent {
   sections: Map<string, Section>;
 }
 
-/** A person with several tabs open keeps one load for each of them. */
-const LOADS_PER_PERSON = 3;
+/** A person with several tabs or devices keeps one load for each. Equal rows are shared, so a load costs little. */
+const LOADS_PER_PERSON = 6;
 const PEOPLE = 40;
 const sent = new Map<string, Sent[]>();
 

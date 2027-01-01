@@ -17,7 +17,7 @@ import type {
   UserRole,
 } from '../../src/engine/types.ts';
 import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
-import { getInternalBusinessSnapshot, loadUserPolicyRow, prepareCached } from '../db.ts';
+import { internalSnapshotOf, loadUserPolicyRow, prepareCached } from '../db.ts';
 import { effectiveRoleOf } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
@@ -130,14 +130,7 @@ export function getUserScopedWorkspaceSnapshot(
   options: ScopedSnapshotOptions = {}
 ): WorkspaceSnapshot {
   const { effectiveRoleId, policy, userRole } = resolveUserAndPolicy(targetDb, actor);
-  const full = getInternalBusinessSnapshot(
-    actor.businessId,
-    {
-      id: actor.userId,
-      role: actor.role,
-    },
-    { includeAllBusinesses: false }
-  );
+  const full = internalSnapshotOf(actor.businessId, { id: actor.userId, role: actor.role });
 
   if (!full) {
     throw new HttpServiceError(404, 'کسب‌وکار یافت نشد.');
