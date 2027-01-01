@@ -22,6 +22,11 @@ export interface IslandPageFact {
   tone: KpiTone;
 }
 
+/** A figure is news only when it asks for attention: «۰ کالا رو به اتمام» and the day's sales are not. */
+export function isPageNews(fact: IslandPageFact | undefined): fact is IslandPageFact {
+  return fact?.tone === 'warning' || fact?.tone === 'danger';
+}
+
 export interface IslandPageAction {
   label: string;
   run: { type: 'create'; kind: CreateKind } | { type: 'scan' };

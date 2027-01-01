@@ -55,92 +55,11 @@ export function islandReducer(mode: IslandMode, action: IslandAction): IslandMod
   }
 }
 
-export type LiveActivityKind = 'recording' | 'thinking' | 'upload' | 'message' | 'offline';
-
-export interface IslandLiveActivity {
-  kind: LiveActivityKind;
-  text: string;
-  tone: 'neutral' | 'success' | 'error' | 'warning';
-  /** 0..1 from a real job only — never fabricated. */
-  progress?: number;
-  undoInvoiceId?: string;
-  /** `takeover` replaces the pill's placeholder; `chip` is a small status beside it. */
-  prominence: 'takeover' | 'chip';
-  /** Panel opened when the activity is tapped. */
-  target?: IslandOpenMode;
-  count?: number;
-}
-
-export interface LiveActivityInput {
-  isRecordingVoice: boolean;
-  commandBusy: boolean;
-  liveActivity: { message: string; undoInvoiceId?: string } | null;
-  backgroundTasks: CapsuleEvent[];
-  isOffline: boolean;
-  pendingQueueCount: number;
-  isEn: boolean;
-  fmtNum: (n: number) => string;
-}
-
 const ERROR_PATTERN = /(خطا|ناموفق|مجاز نیست|error|failed|denied|invalid)/i;
 
-export function messageTone(message: string): 'success' | 'error' | 'neutral' {
-  return message.includes('✓') ? 'success' : ERROR_PATTERN.test(message) ? 'error' : 'neutral';
-}
-
-/**
- * Derive the single live activity shown in the idle pill. Priority:
- * recording > assistant thinking > one-off message (with undo) > real background job > offline queue.
- */
-export function deriveLiveActivity(input: LiveActivityInput): IslandLiveActivity | null {
-  const tr = (fa: string, en: string) => (input.isEn ? en : fa);
-  if (input.isRecordingVoice) {
-    return { kind: 'recording', text: tr('در حال شنیدن…', 'Listening…'), tone: 'neutral', prominence: 'takeover' };
-  }
-  if (input.commandBusy) {
-    return {
-      kind: 'thinking',
-      text: tr('بریس در حال بررسی درخواست', 'Beris is working on it'),
-      tone: 'neutral',
-      prominence: 'takeover',
-      target: 'conversation',
-    };
-  }
-  if (input.liveActivity) {
-    const message = input.liveActivity.message;
-    return {
-      kind: 'message',
-      text: message,
-      tone: messageTone(message),
-      undoInvoiceId: input.liveActivity.undoInvoiceId,
-      prominence: 'takeover',
-    };
-  }
-  const job = input.backgroundTasks.find((task) => typeof task.progress === 'number');
-  if (job) {
-    return {
-      kind: 'upload',
-      text: job.title,
-      tone: 'neutral',
-      progress: Math.max(0, Math.min(1, job.progress ?? 0)),
-      prominence: 'takeover',
-      target: 'attention',
-    };
-  }
-  if (input.isOffline || input.pendingQueueCount > 0) {
-    return {
-      kind: 'offline',
-      text:
-        input.pendingQueueCount > 0
-          ? tr(`آفلاین · ${input.fmtNum(input.pendingQueueCount)} در صف`, `Offline · ${input.fmtNum(input.pendingQueueCount)} queued`)
-          : tr('آفلاین', 'Offline'),
-      tone: 'warning',
-      prominence: 'chip',
-      target: 'attention',
-      count: input.pendingQueueCount,
-    };
-  }
-  return null;
+/** The tone of a text that names none. */
+export function messageTone(message: string): 'success' | 'error' | 'info' {
+  return message.includes('✓') ? 'success' : ERROR_PATTERN.test(message) ? 'error' : 'info';
 }
 
 /** Badge count on the idle pill: approvals + unread notifications (incl. sync conflicts). */

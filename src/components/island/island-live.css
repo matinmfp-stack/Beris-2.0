@@ -1,0 +1,185 @@
+/* The living island. Size, place, corner, shadow and the fading of texts are written by islandStage.ts, frame by
+ * frame; here is only what stands still. The body is black in light and dark, as the design asks. */
+
+/* The header keeps its rhythm with 40 px controls. */
+.header-island-wrap { padding-top: 0.625rem; }
+
+/* The two places in the header: between its two groups on wide screens, between its buttons on a phone.
+ * No `display` here: the utility classes on the elements decide which one is there. */
+.beris-live-island-slot-inline,
+.beris-live-island-slot-mobile {
+  position: relative;
+  justify-content: center;
+  align-items: center;
+  height: 40px;
+  min-width: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+.beris-live-island-slot-inline { width: 100%; }
+.beris-live-island-slot-mobile { flex: 1 1 auto; }
+
+.isl {
+  --isl-text: #f7f8fa;
+  --isl-quiet: rgba(247, 248, 250, 0.74);
+  --isl-fill: rgba(255, 255, 255, 0.13);
+  --isl-fill-over: rgba(255, 255, 255, 0.2);
+  --isl-rim: 0.14;
+  --isl-rim-end: 0.35;
+  --isl-width: min(380px, calc(100vw - 24px));
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 0;
+  height: 0;
+  color: var(--isl-text);
+  font-size: 13.5px;
+  line-height: 22px;
+  pointer-events: auto;
+}
+/* On a dark page no shadow is seen: the rim alone sets the island apart, at 3:1 or more all the way round. */
+.dark .isl { --isl-rim: 0.56; --isl-rim-end: 0.72; }
+
+.isl-scale { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 18px; }
+.isl-shade { position: absolute; top: 0; left: 0; pointer-events: none; }
+.isl-ink { position: absolute; top: -20px; left: -300px; overflow: visible; pointer-events: none; }
+.isl-ink path { fill: #000; }
+.isl-ink .isl-rim { fill: none; stroke-width: 1; opacity: var(--isl-rim); }
+.isl-edge-top { stop-color: #fff; }
+.isl-edge-end { stop-color: #fff; stop-opacity: var(--isl-rim-end); }
+
+.isl-clip { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; contain: layout paint; }
+.isl-glyph { position: absolute; top: 0; inset-inline-start: 0; width: 32px; height: 32px; overflow: visible; }
+.isl-title-box, .isl-trail-box { position: absolute; top: 0; height: 24px; }
+.isl-title-box { inset-inline-start: 0; }
+.isl-trail-box { inset-inline-end: 0; }
+.isl-title, .isl-trail {
+  position: absolute;
+  top: 0;
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.isl-title { inset-inline-start: 0; }
+.isl-trail { inset-inline-end: 0; max-width: 150px; color: var(--isl-quiet); font-variant-numeric: tabular-nums; }
+.isl[data-tone="amber"] .isl-trail { color: #fbbf24; }
+.isl .isl-trail[data-undo] { color: var(--isl-text); }
+/* How long «برگردان» is still offered. */
+.isl-trail[data-undo]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: currentColor;
+  transform-origin: 100% 50%;
+  animation: isl-run-out 6s linear forwards;
+}
+.isl[dir="ltr"] .isl-trail[data-undo]::after { transform-origin: 0 50%; }
+@keyframes isl-run-out { to { transform: scaleX(0); } }
+
+/* Buttons without a look of their own, over what the stage draws. */
+.isl-hit {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  color: transparent;
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.isl-drop { visibility: hidden; touch-action: manipulation; }
+.isl-drop svg { display: block; }
+.isl button:focus-visible, .isl input:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
+.isl-clip button:focus-visible, .isl-clip input:focus-visible { outline-offset: -2px; }
+
+/* ---- the open body ---- */
+
+.isl-body {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--isl-width);
+  margin-left: calc(var(--isl-width) / -2);
+  padding: 0 20px 16px;
+  box-sizing: border-box;
+  transform-origin: 50% 0;
+  visibility: hidden;
+  pointer-events: auto;
+}
+.isl-stack { display: flex; flex-direction: column; gap: 14px; }
+.isl-row { display: flex; gap: 8px; margin: 0; }
+.isl-big { font-size: 27px; font-weight: 650; line-height: 38px; letter-spacing: -0.01em; color: #fff; }
+.isl-text { margin: 0; color: var(--isl-quiet); white-space: pre-line; text-wrap: pretty; overflow-wrap: anywhere; max-height: 176px; overflow-y: auto; }
+
+.isl-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 22px;
+  background: var(--isl-fill);
+  color: var(--isl-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms, transform 150ms;
+  touch-action: manipulation;
+}
+.isl-btn:hover { background: var(--isl-fill-over); }
+.isl-btn:active { transform: scale(0.97); }
+.isl-btn.isl-primary { background: var(--isl-text); color: #000; }
+.isl-btn.isl-primary:hover { background: #fff; }
+.isl-btn.isl-fit { flex: none; padding: 0 16px; }
+.isl-btn.isl-round { display: grid; place-items: center; flex: none; width: 44px; padding: 0; }
+.isl-btn.isl-stop { color: #ff9a94; }
+
+.isl-clockrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.isl-clock { color: #fff; font-size: 44px; font-weight: 500; line-height: 56px; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+
+.isl-rows { display: flex; flex-direction: column; }
+.isl-line { display: flex; justify-content: space-between; gap: 12px; width: 100%; line-height: 28px; text-align: start; }
+.isl-line-button { min-height: 44px; align-items: center; cursor: pointer; }
+.isl-cut { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.isl-value { flex: none; color: var(--isl-quiet); font-variant-numeric: tabular-nums; }
+
+.isl-tools { display: flex; justify-content: space-around; }
+.isl-tool { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 64px; color: var(--isl-quiet); font-size: 12px; font-weight: 500; line-height: 18px; cursor: pointer; }
+.isl-tool-disc { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 22px; background: var(--isl-fill); color: var(--isl-text); transition: background-color 150ms; }
+.isl-tool:hover .isl-tool-disc { background: var(--isl-fill-over); }
+
+.isl-plans { display: flex; flex-direction: column; max-height: 176px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.isl-plan { display: flex; align-items: center; flex: none; }
+.isl-plan-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 44px; text-align: start; font-size: 14px; cursor: pointer; }
+.isl-plan-main .isl-cut { flex: 1; }
+.isl-plan .isl-dot { flex: none; width: 11px; height: 11px; margin: 0 5px; box-sizing: border-box; border: 1.8px solid #fbbf24; border-radius: 2.4px; transform: rotate(45deg); }
+.isl-plan[data-done] { color: var(--isl-quiet); }
+.isl-plan[data-done] .isl-cut { text-decoration: line-through; }
+.isl-plan[data-done] .isl-dot { border-color: #2dd4bf; background: #2dd4bf; }
+.isl-plan-remove { display: grid; place-items: center; flex: none; width: 44px; height: 44px; color: var(--isl-quiet); cursor: pointer; }
+.isl-field { flex: 1; min-width: 0; height: 44px; padding: 0 16px; box-sizing: border-box; border: 0; border-radius: 22px; background: rgba(255, 255, 255, 0.1); color: #fff; font-size: 14px; }
+.isl-field::placeholder { color: rgba(247, 248, 250, 0.6); }
+
+.isl-levels { display: flex; padding: 3px; border-radius: 25px; background: rgba(255, 255, 255, 0.1); }
+.isl-levels button { flex: 1; height: 44px; border-radius: 22px; color: var(--isl-quiet); font-weight: 600; cursor: pointer; transition: background-color 200ms, color 200ms; }
+.isl-levels button[aria-pressed="true"] { background: var(--isl-text); color: #000; }
+.isl-switch { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; font-size: 14px; cursor: pointer; }
+.isl-switch-track { position: relative; flex: none; width: 46px; height: 28px; border-radius: 14px; background: rgba(255, 255, 255, 0.22); transition: background-color 200ms; }
+.isl-switch-track i { position: absolute; top: 3px; inset-inline-start: 3px; width: 22px; height: 22px; border-radius: 11px; background: #fff; transition: transform 280ms cubic-bezier(0.3, 1.25, 0.5, 1); }
+.isl-switch[aria-checked="true"] .isl-switch-track { background: #0f9f8f; }
+.isl-switch[aria-checked="true"] i { transform: translateX(-18px); }
+.isl[dir="ltr"] .isl-switch[aria-checked="true"] i { transform: translateX(18px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .isl-btn, .isl-tool-disc, .isl-levels button, .isl-switch-track, .isl-switch-track i { transition: none; }
+  .isl-trail[data-undo]::after { animation: none; }
+}
+@media print { .isl { display: none; } }

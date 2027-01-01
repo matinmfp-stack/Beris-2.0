@@ -9,7 +9,7 @@ export function ShellStub(props: {
   onSelectPillar: (pillar: string, subTarget?: string) => void;
   onToggleDarkMode: () => void;
   onSubmitCommand: (text: string) => void;
-  liveActivity?: { message: string } | null;
+  liveActivity?: { text: string } | null;
   children?: ReactNode;
 }) {
   const go = (pillar: string, subTarget?: string) => (
@@ -18,7 +18,7 @@ export function ShellStub(props: {
   return (
     <div>
       <div data-testid="place">{`${props.activePillar}/${props.activeSubTarget ?? ''}`}</div>
-      <div data-testid="toast">{props.liveActivity?.message ?? ''}</div>
+      <div data-testid="toast">{props.liveActivity?.text ?? ''}</div>
       {go('business_space', 'hr_assets')}
       {go('system_admin', 'enterprise')}
       {go('work_center', 'inbox')}

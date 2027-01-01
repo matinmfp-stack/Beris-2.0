@@ -72,7 +72,6 @@ describe('Assistant entry in the bottom island', () => {
     expect(screen.getByRole('combobox', { name: INPUT_LABEL })).toBeTruthy();
     rerender(<IslandHarness commandBusy />);
     expect(screen.getByRole('combobox', { name: INPUT_LABEL })).toBeTruthy();
-    expect(screen.getByTestId('beris-island').getAttribute('data-live-activity')).toBe('thinking');
     expect(screen.queryByTestId('ai-processing-fx')).toBeNull();
   });
 

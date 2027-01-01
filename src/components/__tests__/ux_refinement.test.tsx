@@ -209,9 +209,12 @@ describe('BERIS UX & Functionality Refinement UI', () => {
   });
 
   it('leaves showing one capsule slot per width to the utility classes', () => {
-    const css = readFileSync(join(process.cwd(), 'src/components/island/activity-capsule.css'), 'utf8');
+    const css = readFileSync(join(process.cwd(), 'src/components/island/island-live.css'), 'utf8');
     for (const slot of ['inline', 'mobile']) {
-      const rule = css.match(new RegExp(`\\.beris-live-island-slot-${slot} \\{([^}]*)\\}`))?.[1];
+      const rule = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+        .filter(([, selector]) => selector.includes(`.beris-live-island-slot-${slot}`))
+        .map(([, , body]) => body)
+        .join('');
       expect(rule).toBeTruthy();
       // A display here wins over hidden / md:hidden, and both slots then share the header on a phone.
       expect(rule).not.toMatch(/display:/);
@@ -538,7 +541,7 @@ describe('BERIS UX & Functionality Refinement UI', () => {
         <div>Workspace Content</div>
       </OsShellLayout>
     );
-    expect(screen.getByTestId('beris-activity-capsule').textContent).toContain('در حال شنیدن');
+    expect(screen.getByTestId('beris-activity-capsule').textContent).toContain('می‌شنوم');
     expect(screen.queryByTestId('ai-voice-waveform')).toBeNull();
 
     // Busy AI execution shows luminous processing effects
@@ -576,7 +579,7 @@ describe('BERIS UX & Functionality Refinement UI', () => {
         <div>Workspace Content</div>
       </OsShellLayout>
     );
-    expect(screen.getByTestId('beris-activity-capsule').textContent).toContain('در حال انجام');
+    expect(screen.getByTestId('beris-activity-capsule').textContent).toContain('در حال بررسی درخواست');
     expect(screen.queryByTestId('ai-processing-fx')).toBeNull();
   });
 });

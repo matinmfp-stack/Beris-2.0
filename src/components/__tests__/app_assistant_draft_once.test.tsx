@@ -18,10 +18,10 @@ const draft = (draftId?: string) => ({
 
 vi.mock('../AuthGate.tsx', async () => ({ AuthGate: (await import('./appTestKit.tsx')).AuthGateStub }));
 vi.mock('../OsShellLayout.tsx', () => ({
-  OsShellLayout: (props: { onOpenAiConversation: () => void; assistantThread?: ReactNode; liveActivity?: { message: string } | null; children?: ReactNode }) => (
+  OsShellLayout: (props: { onOpenAiConversation: () => void; assistantThread?: ReactNode; liveActivity?: { text: string } | null; children?: ReactNode }) => (
     <div>
       <button type="button" onClick={props.onOpenAiConversation}>open assistant</button>
-      <p>{props.liveActivity?.message}</p>
+      <p>{props.liveActivity?.text}</p>
       {props.assistantThread}
       {props.children}
     </div>

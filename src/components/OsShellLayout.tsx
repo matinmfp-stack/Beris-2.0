@@ -60,7 +60,8 @@ import {
 import { BerisDock } from './island/BerisDock.tsx';
 import { ISLAND_HEADER_SLOT_ID, type IslandAttentionQueue, type IslandNotification } from './island/BerisIsland.tsx';
 import { requestIslandOpen } from './island/islandModel.ts';
-import { BerisActivityCapsule } from './island/BerisActivityCapsule.tsx';
+import { BerisIslandLive } from './island/BerisIslandLive.tsx';
+import type { IslandMessage } from './island/islandSignals.ts';
 import { ISLAND_MOBILE_CAPSULE_SLOT_ID } from './island/slotIds.ts';
 import type { CommandIntent, GlobalSearchResultItem } from './island/searchTypes.ts';
 import { requestNewTask } from './workcenter/newTaskRequest.ts';
@@ -72,7 +73,7 @@ import { IdentityAvatar } from './os/IdentityAvatar.tsx';
 import { WorkspaceSwitcher } from './os/WorkspaceSwitcher.tsx';
 import { AccountSection } from './AccountSection.tsx';
 import { PersonalizeSheet } from './PersonalizeSheet.tsx';
-import { buildIslandPageContext, type IslandPageContext } from './island/pageContext.ts';
+import { buildIslandPageContext, isPageNews, type IslandPageContext } from './island/pageContext.ts';
 import { useActivePageSection } from './island/pageSection.ts';
 import { useExperienceData } from './simple/ExperienceData.tsx';
 import { usePrimaryActionVisible } from './simple/primaryVisibility.ts';
@@ -247,8 +248,14 @@ interface OsShellLayoutProps {
   searchQuery?: string;
   onSearchQueryChange?: (val: string) => void;
   commandBusy: boolean;
+  /** What was asked last, in the person's own words. */
+  commandHeard?: string;
   isRecordingVoice: boolean;
+  /** Loudness of the microphone in five bands while it records. */
+  voiceLevels?: (() => readonly number[]) | null;
   onToggleVoice: () => void;
+  /** Ends the recording without sending it. */
+  onCancelVoice?: () => void;
   onTriggerScanCamera: () => void;
   onTriggerUploadFile?: () => void;
   /** @deprecated The command palette is part of the island now (Ctrl+K); kept for older callers. */
@@ -261,7 +268,8 @@ interface OsShellLayoutProps {
   onGoBack?: () => void;
   authToken?: string | null;
   onOpenSearchResult?: (item: GlobalSearchResultItem) => void;
-  liveActivity?: { message: string; undoInvoiceId?: string } | null;
+  /** The last thing the app said; the island shows it. */
+  liveActivity?: IslandMessage | null;
   capsuleEvent?: CapsuleEvent | null;
   backgroundTasks?: CapsuleEvent[];
   grantedPermissions?: ReadonlySet<string> | null;
@@ -270,7 +278,6 @@ interface OsShellLayoutProps {
   onCancelCommand?: () => void;
   inlineConversationOpen?: boolean;
   onUndoInvoice?: (invoiceId: string) => void;
-  onDismissLiveActivity?: () => void;
   isLtr?: boolean;
   children: ReactNode;
   /** Simple mode: the section the person is in, whether its own screen is showing, and how to change it. */
@@ -324,8 +331,11 @@ export function OsShellLayout({
   onSubmitCommand,
   onSearchQueryChange,
   commandBusy,
+  commandHeard,
   isRecordingVoice,
+  voiceLevels = null,
   onToggleVoice,
+  onCancelVoice,
   onTriggerScanCamera,
   onTriggerUploadFile,
   canGoBack = false,
@@ -341,7 +351,6 @@ export function OsShellLayout({
   onCancelCommand,
   inlineConversationOpen = false,
   onUndoInvoice,
-  onDismissLiveActivity,
   isLtr = false,
   children,
   simpleTab = 'today',
@@ -594,6 +603,12 @@ export function OsShellLayout({
     if (!pageSection || isSimpleShell) return base;
     return base ? { ...base, section: pageSection } : { id: pageKey, section: pageSection };
   }, [isSimpleShell, simpleHubOpen, primaryActionVisible, simpleTab, hubInput, activePillar, activeSubTarget, experience, navPermissions, isEn, servicesOnlyCatalogue, catalogueShows, pageSection, pageKey]);
+
+  // Home and the work centre are themselves the list of what is waiting; the island does not repeat it there.
+  const pageNews =
+    pageContext?.fact && activePillar !== 'home' && activePillar !== 'work_center' && isPageNews(pageContext.fact)
+      ? { id: pageContext.id, label: pageContext.fact.label, value: pageContext.fact.value }
+      : null;
 
   const handleNavClick = (pillar: OsPillarId, subTarget?: string) => {
     // Map registry 'review' back to legacy App.tsx subTarget alias 'ocr' when in work_center
@@ -1226,46 +1241,34 @@ export function OsShellLayout({
           {children}
         </main>
 
-        {/* The assistant dock owns deliberate input; the activity capsule is a separate status surface in the header. */}
-        <BerisActivityCapsule
-          businessId={activeBusinessId}
-          userId={hasProvider ? (ctx.activeUser?.id ?? userName) : userName}
-          userName={userName}
-          activePillar={activePillar}
-          activeSubTarget={activeSubTarget}
-          pageTitle={pageTitle}
-          pendingApprovals={effectiveWorkBadge}
-          notificationCount={notificationCount}
-          idleLabel={isEn
-            ? ({
-                admin: 'Director desk',
-                accountant: 'Accountant desk',
-                buyer: 'Purchasing desk',
-                warehouse: 'Warehouse desk',
-                sales: 'Sales desk',
-                hr: 'People operations desk',
-                medical_plugin: 'Clinic workspace',
-                restricted: 'Limited workspace',
-              } as const)[activeRoleId]
-            : (ROLE_WORKSPACES[activeRoleId]?.titleFa ?? 'میز کار بریس')}
+        {/* The dock takes what the person says to Beris; the island in the header says what Beris has to say. */}
+        <BerisIslandLive
+          businessId={activeBusinessId ?? ''}
+          userId={(hasProvider && ctx.activeUser?.id) || userName}
           workspaceId={hasProvider ? ctx.activeWorkspaceId : null}
           warehouseId={hasProvider ? ctx.activeWarehouseId : null}
           isEn={isEn}
-          capsuleEvent={capsuleEvent}
-          backgroundTasks={backgroundTasks}
           grantedPermissions={grantedPermissions}
-          commandBusy={commandBusy}
           isRecordingVoice={isRecordingVoice}
-          onCancelCommand={onCancelCommand}
+          voiceLevels={voiceLevels}
+          commandBusy={commandBusy}
+          heard={commandHeard}
+          message={liveActivity}
           isOffline={isOffline}
           pendingQueueCount={pendingQueueCount}
-          liveActivity={liveActivity}
+          waitingCount={effectiveWorkBadge}
+          news={pageNews}
+          capsuleEvent={capsuleEvent}
+          backgroundTasks={backgroundTasks}
+          onFinishVoice={onToggleVoice}
+          onCancelVoice={onCancelVoice}
+          onCancelCommand={onCancelCommand}
+          onUndoInvoice={onUndoInvoice}
           onAction={onCapsuleAction}
           onDismiss={onDismissCapsuleEvent}
           onOpenTarget={openCapsuleTarget}
-          onUndoInvoice={onUndoInvoice}
-          onTriggerUploadFile={onTriggerUploadFile ?? onTriggerScanCamera}
-          onRunAiPrompt={onRunQuickAiPrompt ?? onSubmitCommand}
+          onOpenWaiting={() => requestIslandOpen('attention')}
+          onPickFile={onTriggerUploadFile ?? onTriggerScanCamera}
         />
         <BerisDock
           isEn={isEn}
@@ -1303,11 +1306,7 @@ export function OsShellLayout({
           onToggleVoice={onToggleVoice}
           onTriggerScanCamera={onTriggerScanCamera}
           onTriggerUploadFile={onTriggerUploadFile ?? onTriggerScanCamera}
-          liveActivity={liveActivity}
-          onUndoInvoice={onUndoInvoice}
-          onDismissLiveActivity={onDismissLiveActivity}
           capsuleEvent={capsuleEvent}
-          backgroundTasks={backgroundTasks}
           grantedPermissions={grantedPermissions}
           onCapsuleAction={onCapsuleAction}
           onDismissCapsuleEvent={onDismissCapsuleEvent}

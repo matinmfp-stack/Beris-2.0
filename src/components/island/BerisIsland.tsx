@@ -13,7 +13,6 @@ import {
 } from 'react';
 import { AnimatePresence, motion, useMotionValue, useReducedMotion } from 'motion/react';
 import {
-  AlertCircle,
   ArrowUp,
   Bell,
   CalendarDays,
@@ -29,7 +28,6 @@ import {
   MessageCircle,
   Mic,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   Square,
@@ -53,14 +51,13 @@ import {
   type ShellPillarId,
 } from '../../navigation/navigationRegistry.ts';
 import { useFocusTrap } from '../os/GlassPrimitives.tsx';
-import { getCapsuleAnnouncementFa, type CapsuleEvent } from '../os/capsuleTypes.ts';
+import type { CapsuleEvent } from '../os/capsuleTypes.ts';
 import type { IslandAttentionQueue, IslandNotification } from './IslandAttention.tsx';
 import { IslandEventCard } from './IslandEventCard.tsx';
 import {
   CAPTURE_ICONS,
   ISLAND_OPEN_EVENT,
   attentionCount,
-  deriveLiveActivity,
   getContextualPrompts,
   getSessionQuickTasks,
   islandReducer,
@@ -78,11 +75,6 @@ import { resolveDockSmartRoute } from './dockRouting.ts';
 import './island.css';
 
 const IslandAttention = lazy(() => import('./IslandAttention.tsx'));
-
-/** No live status is rendered in the dock; BerisActivityCapsule owns that presentation. */
-function getDockTakeover(): ReturnType<typeof deriveLiveActivity> {
-  return null;
-}
 
 export type { IslandAttentionQueue, IslandNotification } from './IslandAttention.tsx';
 
@@ -129,11 +121,7 @@ export interface BerisIslandProps {
   onTriggerUploadFile?: () => void;
 
   // Live activity & structured events
-  liveActivity?: { message: string; undoInvoiceId?: string } | null;
-  onUndoInvoice?: (invoiceId: string) => void;
-  onDismissLiveActivity?: () => void;
   capsuleEvent?: CapsuleEvent | null;
-  backgroundTasks?: CapsuleEvent[];
   grantedPermissions?: ReadonlySet<string> | null;
   onCapsuleAction?: (event: CapsuleEvent, actionId: string, answerOption?: string) => void;
   onDismissCapsuleEvent?: () => void;
@@ -208,14 +196,9 @@ function useSolidMaterial(): boolean {
   return reducedTransparency || weakDevice;
 }
 
-const WAVE_DELAYS = ['0ms', '120ms', '240ms', '80ms', '300ms'];
-/** The short waveform sits in the collapsed pill; the long one fills the row while recording. */
-const WAVE_SHORT = 5;
-const WAVE_LONG = 22;
-
 /**
  * The Beris assistant dock: deliberate search, text, voice, file and tool input.
- * Live activity status is rendered by BerisActivityCapsule in the independent header slot.
+ * What is going on is shown by BerisIslandLive, in its own place in the header.
  */
 /** The header element the island moves into on a desk screen. */
 export const ISLAND_HEADER_SLOT_ID = 'beris-island-slot';
@@ -250,11 +233,7 @@ export function BerisDock(props: BerisIslandProps) {
     onToggleVoice,
     onTriggerScanCamera,
     onTriggerUploadFile,
-    liveActivity = null,
-    onUndoInvoice,
-    onDismissLiveActivity,
     capsuleEvent = null,
-    backgroundTasks = [],
     grantedPermissions = null,
     onCapsuleAction,
     onDismissCapsuleEvent,
@@ -850,31 +829,6 @@ export function BerisDock(props: BerisIslandProps) {
   };
 
   // ---------------------------------------------------------------------------------------
-  // Live activity
-  // ---------------------------------------------------------------------------------------
-  const live = useMemo(
-    () =>
-      deriveLiveActivity({
-        isRecordingVoice,
-        commandBusy,
-        liveActivity,
-        backgroundTasks,
-        isOffline,
-        pendingQueueCount,
-        isEn,
-        fmtNum,
-      }),
-    [isRecordingVoice, commandBusy, liveActivity, backgroundTasks, isOffline, pendingQueueCount, isEn, fmtNum]
-  );
-  const takeover = getDockTakeover();
-
-  const announcement = live
-    ? live.text
-    : capsuleEvent
-      ? getCapsuleAnnouncementFa(capsuleEvent.draft ? 'draft' : capsuleEvent.items ? 'answer' : 'alert', capsuleEvent, isEn)
-      : '';
-
-  // ---------------------------------------------------------------------------------------
   // Mobile sheet drag
   // ---------------------------------------------------------------------------------------
   const dragY = useMotionValue(0);
@@ -918,7 +872,6 @@ export function BerisDock(props: BerisIslandProps) {
     mode,
     minimized,
     isTypingActive,
-    takeover?.kind ?? '',
     capsuleEvent?.id ?? '',
     isMobile,
     Boolean(mobileTabs),
@@ -1142,22 +1095,6 @@ export function BerisDock(props: BerisIslandProps) {
           ? tr('بنویس یا بپرس… (مثلاً فاکتور، گزارش، چک)', 'Type or ask… (invoice, report, cheque)')
           : tr('از بریس بپرس…', 'Ask Beris…');
 
-  const liveGlyph = (kind: string, bars = WAVE_SHORT) => {
-    if (kind === 'recording') {
-      return (
-        <span data-testid="ai-voice-waveform" aria-hidden="true" className="island-wave">
-          {Array.from({ length: bars }, (_, i) => (
-            <span key={i} style={{ animationDelay: WAVE_DELAYS[(i * 3) % WAVE_DELAYS.length] }} className="island-wave-bar" />
-          ))}
-        </span>
-      );
-    }
-    if (kind === 'thinking' || kind === 'upload') return <span className="island-loader" aria-hidden="true" />;
-    if (takeover?.tone === 'success') return <Check className="w-4 h-4 island-accent-text shrink-0" strokeWidth={2} />;
-    if (takeover?.tone === 'error') return <AlertCircle className="w-4 h-4 island-danger-text shrink-0" strokeWidth={1.75} />;
-    return <span className="w-1.5 h-1.5 rounded-full island-dot shrink-0" aria-hidden="true" />;
-  };
-
   const inboxInside = tabsShown;
   const openInbox = (event: ReactMouseEvent<HTMLButtonElement>) =>
     go({ type: 'toggle', mode: 'attention' }, { invoker: event.currentTarget });
@@ -1196,7 +1133,7 @@ export function BerisDock(props: BerisIslandProps) {
         ? 'typing'
         : 'idle';
 
-  const routeHint = (isTypingActive || mode === 'conversation') && !takeover && mode !== 'create' ? (
+  const routeHint = (isTypingActive || mode === 'conversation') && mode !== 'create' ? (
     <div
       className="island-route-hint"
       data-testid="dock-smart-route"
@@ -1221,135 +1158,94 @@ export function BerisDock(props: BerisIslandProps) {
       aria-label={tr('باز کردن داک هوشمند بریس', 'Open the Beris dock')}
       className="island-mini island-press"
     >
-      {takeover ? liveGlyph(takeover.kind) : <Sparkles className="w-[17px] h-[17px] island-ai-spark" strokeWidth={1.9} />}
-      {!takeover && <span className="text-[12.5px] font-medium whitespace-nowrap">{tr('بریس', 'Beris')}</span>}
+      <Sparkles className="w-[17px] h-[17px] island-ai-spark" strokeWidth={1.9} />
+      <span className="text-[12.5px] font-medium whitespace-nowrap">{tr('بریس', 'Beris')}</span>
     </button>
   ) : (
     <div className="island-row-main">
-      {takeover ? (
-        <div
-          data-testid={takeover.kind === 'thinking' ? 'ai-processing-fx' : 'island-live-activity'}
-          className="flex-1 min-w-0 flex items-center gap-2.5 ps-3"
-        >
-          {liveGlyph(takeover.kind, WAVE_LONG)}
-          <button
-            type="button"
-            disabled={!takeover.target}
-            onClick={() => takeover.target && go({ type: 'open', mode: takeover.target })}
-            className="flex-1 min-w-0 text-start min-h-[44px] flex flex-col justify-center disabled:cursor-default"
-          >
-            <span className="block text-[13px] font-medium truncate">{takeover.text}</span>
-            {typeof takeover.progress === 'number' && (
-              <span className="island-progress" aria-hidden="true">
-                <span style={{ transform: `scaleX(${takeover.progress})` }} />
-              </span>
-            )}
-          </button>
-          {takeover.kind === 'thinking' && onCancelCommand && (
-            <button type="button" onClick={onCancelCommand} className="island-text-btn island-press">
-              {tr('لغو', 'Cancel')}
-            </button>
-          )}
-          {takeover.undoInvoiceId && onUndoInvoice && (
-            <button type="button" onClick={() => onUndoInvoice(takeover.undoInvoiceId!)} className="island-chip island-press min-h-[36px] px-3 text-[12px] font-semibold inline-flex items-center gap-1">
-              <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span>{tr('برگردان', 'Undo')}</span>
-            </button>
-          )}
-          {takeover.kind === 'message' && onDismissLiveActivity && (
-            <button type="button" onClick={onDismissLiveActivity} aria-label={tr('بستن پیام', 'Dismiss message')} className="island-icon-btn island-press">
-              <X className="w-4 h-4" strokeWidth={1.75} />
-            </button>
-          )}
-          {takeover.undoInvoiceId && <span aria-hidden="true" className="island-undo-bar" />}
-        </div>
-      ) : (
-        <>
-          {isOpen && (
-            <Search className="w-[18px] h-[18px] island-text-muted shrink-0 ms-3" strokeWidth={1.75} aria-hidden="true" />
-          )}
-          {/* Minimal dock tools: voice, role-routed image/scan, history, and 4-square grid */}
-          {
-            <div className="island-tools" hidden={isOpen}>
-              {!isOpen && voiceButton}
-              {(onTriggerScanCamera || onTriggerUploadFile) && (
-                <button
-                  type="button"
-                  onClick={onTriggerScanCamera ?? onTriggerUploadFile}
-                  aria-label={tr('گرفتن عکس یا انتخاب تصویر', 'Take a photo or choose an image')}
-                  title={tr(
-                    `ارسال تصویر برای ${imageRoute.labelFa} (${imageRoute.scopeFa})`,
-                    `Send image to ${imageRoute.labelEn} (${imageRoute.scopeEn})`
-                  )}
-                  className="island-icon-btn island-press"
-                  data-testid="beris-dock-camera"
-                >
-                  <Camera className="w-[18px] h-[18px]" strokeWidth={1.75} />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={(event) => go({ type: 'toggle', mode: 'conversation' }, { invoker: event.currentTarget })}
-                aria-label={tr('تاریخچه گفتگوهای بریس', 'Beris conversation history')}
-                aria-pressed={mode === 'conversation'}
-                title={tr('تاریخچه گفتگوها (Ctrl+J)', 'Conversation history (Ctrl+J)')}
-                className={`island-icon-btn island-press ${mode === 'conversation' ? 'is-active' : ''}`}
-                data-testid="beris-dock-history"
-              >
-                <History className="w-[18px] h-[18px]" strokeWidth={1.75} />
-              </button>
-              <button
-                type="button"
-                onClick={(event) => go({ type: 'toggle', mode: hasCreateEntries ? 'create' : 'open-search' }, { invoker: event.currentTarget })}
-                aria-label={hasCreateEntries ? tr('ایجاد سریع', 'Quick create') : tr('جست‌وجو و صفحه‌ها', 'Search & pages')}
-                aria-pressed={mode === 'create' || mode === 'open-search'}
-                title={hasCreateEntries
-                  ? tr('همه ابزارها، صفحه‌ها و جست‌وجو (Ctrl+N)', 'All tools, pages and search (Ctrl+N)')
-                  : tr('جست‌وجو و صفحه‌ها (Ctrl+K)', 'Search & pages (Ctrl+K)')}
-                className={`island-icon-btn island-press ${mode === 'create' || mode === 'open-search' ? 'is-active' : ''}`}
-                data-testid="beris-dock-tools"
-              >
-                <LayoutGrid className="w-[18px] h-[18px]" strokeWidth={1.75} />
-              </button>
-              {inboxInside && inboxButton}
-            </div>
-          }
-          <input
-            ref={inputRef}
-            type="text"
-            role="combobox"
-            aria-expanded={mode === 'open-search' || mode === 'create'}
-            aria-controls={mode === 'open-search' || mode === 'create' ? listboxId : undefined}
-            aria-activedescendant={(mode === 'open-search' || mode === 'create') && safeActive >= 0 ? `${listboxId}-${safeActive}` : undefined}
-            aria-autocomplete="list"
-            aria-label={tr('جست‌وجو یا پرسش از بریس', 'Search or ask Beris')}
-            value={query}
-            placeholder={placeholder}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={onInputKeyDown}
-            className="island-input"
-          />
-          {query && mode !== 'conversation' && (
+      {isOpen && (
+        <Search className="w-[18px] h-[18px] island-text-muted shrink-0 ms-3" strokeWidth={1.75} aria-hidden="true" />
+      )}
+      {/* Minimal dock tools: voice, role-routed image/scan, history, and 4-square grid */}
+      {
+        <div className="island-tools" hidden={isOpen}>
+          {!isOpen && voiceButton}
+          {(onTriggerScanCamera || onTriggerUploadFile) && (
             <button
               type="button"
-              onClick={() => {
-                setQuery('');
-                notify('');
-                inputRef.current?.focus();
-              }}
-              aria-label={tr('پاک کردن عبارت', 'Clear')}
+              onClick={onTriggerScanCamera ?? onTriggerUploadFile}
+              aria-label={tr('گرفتن عکس یا انتخاب تصویر', 'Take a photo or choose an image')}
+              title={tr(
+                `ارسال تصویر برای ${imageRoute.labelFa} (${imageRoute.scopeFa})`,
+                `Send image to ${imageRoute.labelEn} (${imageRoute.scopeEn})`
+              )}
               className="island-icon-btn island-press"
+              data-testid="beris-dock-camera"
             >
-              <X className="w-4 h-4" strokeWidth={1.75} />
+              <Camera className="w-[18px] h-[18px]" strokeWidth={1.75} />
             </button>
           )}
-        </>
+          <button
+            type="button"
+            onClick={(event) => go({ type: 'toggle', mode: 'conversation' }, { invoker: event.currentTarget })}
+            aria-label={tr('تاریخچه گفتگوهای بریس', 'Beris conversation history')}
+            aria-pressed={mode === 'conversation'}
+            title={tr('تاریخچه گفتگوها (Ctrl+J)', 'Conversation history (Ctrl+J)')}
+            className={`island-icon-btn island-press ${mode === 'conversation' ? 'is-active' : ''}`}
+            data-testid="beris-dock-history"
+          >
+            <History className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            onClick={(event) => go({ type: 'toggle', mode: hasCreateEntries ? 'create' : 'open-search' }, { invoker: event.currentTarget })}
+            aria-label={hasCreateEntries ? tr('ایجاد سریع', 'Quick create') : tr('جست‌وجو و صفحه‌ها', 'Search & pages')}
+            aria-pressed={mode === 'create' || mode === 'open-search'}
+            title={hasCreateEntries
+              ? tr('همه ابزارها، صفحه‌ها و جست‌وجو (Ctrl+N)', 'All tools, pages and search (Ctrl+N)')
+              : tr('جست‌وجو و صفحه‌ها (Ctrl+K)', 'Search & pages (Ctrl+K)')}
+            className={`island-icon-btn island-press ${mode === 'create' || mode === 'open-search' ? 'is-active' : ''}`}
+            data-testid="beris-dock-tools"
+          >
+            <LayoutGrid className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          </button>
+          {inboxInside && inboxButton}
+        </div>
+      }
+      <input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-expanded={mode === 'open-search' || mode === 'create'}
+        aria-controls={mode === 'open-search' || mode === 'create' ? listboxId : undefined}
+        aria-activedescendant={(mode === 'open-search' || mode === 'create') && safeActive >= 0 ? `${listboxId}-${safeActive}` : undefined}
+        aria-autocomplete="list"
+        aria-label={tr('جست‌وجو یا پرسش از بریس', 'Search or ask Beris')}
+        value={query}
+        placeholder={placeholder}
+        onFocus={() => setInputFocused(true)}
+        onBlur={() => setInputFocused(false)}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={onInputKeyDown}
+        className="island-input"
+      />
+      {query && mode !== 'conversation' && (
+        <button
+          type="button"
+          onClick={() => {
+            setQuery('');
+            notify('');
+            inputRef.current?.focus();
+          }}
+          aria-label={tr('پاک کردن عبارت', 'Clear')}
+          className="island-icon-btn island-press"
+        >
+          <X className="w-4 h-4" strokeWidth={1.75} />
+        </button>
       )}
 
-      {(isOpen || takeover) && voiceButton}
-      {!takeover && mode !== 'create' && (
+      {isOpen && voiceButton}
+      {mode !== 'create' && (
         <button
           type="button"
           disabled={!q}
@@ -1364,7 +1260,7 @@ export function BerisDock(props: BerisIslandProps) {
           <ArrowUp className="w-[18px] h-[18px]" strokeWidth={2.25} />
         </button>
       )}
-      {canCollapse && !isOpen && !takeover && (
+      {canCollapse && !isOpen && (
         <button
           type="button"
           onClick={() => {
@@ -1394,9 +1290,6 @@ export function BerisDock(props: BerisIslandProps) {
         noRail ? 'island-anchor-no-rail' : sidebarCollapsed ? 'island-anchor-rail-collapsed' : 'island-anchor-rail-expanded'
       }`}
     >
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
       {isOpen && isMobile && <div className="island-scrim" aria-hidden="true" onMouseDown={close} />}
       <motion.div className="island-drag-layer" style={{ y: dragY }}>
         <motion.div
@@ -1412,7 +1305,6 @@ export function BerisDock(props: BerisIslandProps) {
           data-island-mode={mode}
           data-ai-state={aiState}
           data-minimized={minimized ? 'true' : 'false'}
-          data-live-activity={live?.kind ?? 'none'}
           onKeyDown={onContainerKeyDown}
           style={{ borderRadius: minimized ? 999 : isOpen || tabsShown ? 28 : 26 }}
           className={`island-surface ${solid ? 'island-solid' : ''} ${sizeClass}`}

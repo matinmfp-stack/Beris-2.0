@@ -1,6 +1,6 @@
 /*
  * Beris Dock — the persistent bottom composer for search, ask, voice, files, tools and history.
- * Live activity status is rendered independently in the top-center capsule (activity-capsule.css).
+ * What is going on is shown by the living island in the header (island-live.css).
  * Obsidian material, one floating shadow, a 1px inner highlight and accessible motion fallbacks.
  */
 
@@ -349,69 +349,6 @@
   cursor: pointer;
 }
 
-/* ---------- Live activity ---------- */
-.island-wave {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-}
-.island-wave-bar {
-  width: 3px;
-  height: 16px;
-  border-radius: 3px;
-  background: var(--island-accent);
-  transform-origin: center;
-  animation: islandWave 1s ease-in-out infinite;
-}
-@keyframes islandWave {
-  0%, 100% { transform: scaleY(0.2); opacity: 0.45; }
-  50% { transform: scaleY(1); opacity: 1; }
-}
-.island-loader {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid rgba(255, 255, 255, 0.24);
-  border-top-color: var(--island-fg);
-  border-radius: 50%;
-  animation: islandSpin 0.8s linear infinite;
-}
-@keyframes islandSpin { to { transform: rotate(360deg); } }
-.island-dot { background: var(--island-fg-muted); }
-.island-progress {
-  display: block;
-  margin-top: 4px;
-  height: 2px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--island-fill-active);
-}
-.island-progress > span {
-  display: block;
-  height: 100%;
-  background: var(--island-accent);
-  transform-origin: right center;
-  transition: transform 300ms var(--ease-out-soft, ease-out);
-}
-[dir="ltr"] .island-progress > span { transform-origin: left center; }
-.island-undo-bar {
-  position: absolute;
-  inset-inline: 18px;
-  bottom: 3px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--island-accent);
-  transform-origin: right center;
-  animation: islandUndoDrain 6000ms linear forwards;
-}
-[dir="ltr"] .island-undo-bar { transform-origin: left center; }
-@keyframes islandUndoDrain {
-  from { transform: scaleX(1); }
-  to { transform: scaleX(0); }
-}
-
 /* ---------- Open panel ---------- */
 .island-panel {
   flex: 1 1 auto;
@@ -723,12 +660,6 @@ button.island-row:hover:not(:disabled) { background: var(--island-fill); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .island-wave-bar,
-  .island-loader,
-  .island-undo-bar {
-    animation: none;
-  }
-  .island-undo-bar { visibility: hidden; }
   .island-press:active:not(:disabled) { transform: none; }
   .island-anchor { transition: none; }
   .island-surface { transition: none; }
@@ -1186,13 +1117,6 @@ button.island-row:hover:not(:disabled) { background: var(--island-fill); }
 .island-anchor[data-dock-testid="beris-dock"] .island-danger-inset {
   background: #fff1f2;
   color: #be123c;
-}
-.island-anchor[data-dock-testid="beris-dock"] .island-loader {
-  border-color: rgba(15, 23, 42, 0.14);
-  border-top-color: #2563eb;
-}
-.island-anchor[data-dock-testid="beris-dock"] .island-wave-bar {
-  background: #2563eb;
 }
 .island-anchor[data-dock-testid="beris-dock"] .island-surface .list-pager { color: #475569; }
 .island-anchor[data-dock-testid="beris-dock"] .island-surface .list-pager-btn {

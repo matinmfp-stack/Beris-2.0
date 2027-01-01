@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getPermissionsForRole } from '../../navigation/navigationRegistry.ts';
 import { BerisIsland, type BerisIslandProps } from '../island/BerisIsland.tsx';
-import { attentionCount, deriveLiveActivity, islandReducer } from '../island/islandModel.ts';
+import { attentionCount, islandReducer, messageTone } from '../island/islandModel.ts';
 import type { CapsuleEvent } from '../os/capsuleTypes.ts';
 import { detectCommandIntent, OsShellLayout } from '../OsShellLayout.tsx';
 
@@ -217,12 +217,6 @@ describe('Beris island — one bottom surface', () => {
     expect(screen.getByRole('button', { name: 'توقف ضبط صدا' })).toBeTruthy();
   });
 
-  it('keeps the composer separate from one-off live status and undo controls', () => {
-    renderIsland({ liveActivity: { message: 'فاکتور ثبت شد ✓', undoInvoiceId: 'inv_9' }, onUndoInvoice: vi.fn() });
-    expect(screen.getByRole('combobox', { name: INPUT_LABEL })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /برگردان/ })).toBeNull();
-  });
-
   it('shows a draft card with permission-gated confirm/cancel and never auto-confirms', () => {
     const onCapsuleAction = vi.fn();
     const event: CapsuleEvent = {
@@ -284,29 +278,11 @@ describe('Island state model', () => {
     expect(islandReducer('attention', { type: 'close' })).toBe('idle');
   });
 
-  it('derives one live activity by priority and counts attention once', () => {
-    const base = {
-      isRecordingVoice: false,
-      commandBusy: false,
-      liveActivity: null,
-      backgroundTasks: [],
-      isOffline: false,
-      pendingQueueCount: 0,
-      isEn: false,
-      fmtNum: String,
-    };
-    expect(deriveLiveActivity(base)).toBeNull();
-    expect(deriveLiveActivity({ ...base, isOffline: true, pendingQueueCount: 2 })?.prominence).toBe('chip');
-    expect(deriveLiveActivity({ ...base, commandBusy: true, isRecordingVoice: true })?.kind).toBe('recording');
-    expect(deriveLiveActivity({ ...base, commandBusy: true, liveActivity: { message: 'x' } })?.kind).toBe('thinking');
-    expect(deriveLiveActivity({ ...base, liveActivity: { message: 'خطا در ثبت' } })?.tone).toBe('error');
-    expect(
-      deriveLiveActivity({
-        ...base,
-        backgroundTasks: [{ id: 'ocr', kind: 'document', priority: 'background', title: 'خواندن فاکتور', progress: 0.5, actions: [] }],
-      })
-    ).toMatchObject({ kind: 'upload', progress: 0.5 });
+  it('counts attention once and reads the tone of a message that names none', () => {
     expect(attentionCount(2, 3)).toBe(5);
+    expect(messageTone('فاکتور ثبت شد ✓')).toBe('success');
+    expect(messageTone('خطا در ثبت')).toBe('error');
+    expect(messageTone('پیش‌نویس لغو شد.')).toBe('info');
   });
 });
 
@@ -350,8 +326,8 @@ describe('Shell with the island', () => {
   }
 
   it('keeps the composer at the bottom and reserves the header for activity status', () => {
-    const activity: CapsuleEvent = { id: 'activity-1', kind: 'document', priority: 'normal', title: 'در حال پردازش سند', actions: [] };
-    renderShell({ capsuleEvent: activity });
+    const activity: CapsuleEvent = { id: 'activity-1', kind: 'document', priority: 'normal', title: 'سند آماده است', tier: 1, own: true, privacy: 'summary', audience: { businessIds: ['b1'] }, permission: 'ai.assistant.use', actions: [] };
+    renderShell({ capsuleEvent: activity, grantedPermissions: new Set(['ai.assistant.use']) });
     const header = screen.getByRole('banner');
     expect(within(header).queryByRole('combobox', { name: INPUT_LABEL })).toBeNull();
     expect(screen.getByTestId('beris-island-anchor').getAttribute('data-island-dock')).toBe('bottom');
@@ -360,7 +336,7 @@ describe('Shell with the island', () => {
     expect(header.contains(dock)).toBe(false);
     expect(screen.getAllByRole('combobox', { name: INPUT_LABEL })).toHaveLength(1);
     expect(within(dock).getByRole('combobox', { name: INPUT_LABEL })).toBeTruthy();
-    expect(screen.getByTestId('beris-activity-capsule')).toBeTruthy();
+    expect(within(header).getByTestId('beris-activity-capsule').textContent).toContain('سند آماده است');
     expect(document.querySelector('main')?.className).toContain('pb-[var(--island-clearance');
   });
 

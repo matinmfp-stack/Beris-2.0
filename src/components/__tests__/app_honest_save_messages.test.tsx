@@ -7,8 +7,8 @@ import { appSnapshot, stubAppServer } from './appTestKit.tsx';
 const messages: string[] = [];
 vi.mock('../AuthGate.tsx', async () => ({ AuthGate: (await import('./appTestKit.tsx')).AuthGateStub }));
 vi.mock('../OsShellLayout.tsx', () => ({
-  OsShellLayout: (props: { onRunQuickAiPrompt: (text: string) => void; liveActivity?: { message: string } | null; children?: ReactNode }) => {
-    const shown = props.liveActivity?.message;
+  OsShellLayout: (props: { onRunQuickAiPrompt: (text: string) => void; liveActivity?: { text: string } | null; children?: ReactNode }) => {
+    const shown = props.liveActivity?.text;
     if (shown && messages.at(-1) !== shown) messages.push(shown);
     return (
       <div>
