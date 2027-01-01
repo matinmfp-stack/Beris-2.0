@@ -1929,6 +1929,23 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    // An order was invoiced once, after everything had arrived. Now each delivery says which invoice it is on,
+    // so what has arrived can be invoiced and the rest later. Existing invoices covered every delivery of their order.
+    id: 57,
+    name: '057_delivery_invoice_link',
+    run: (db) => {
+      addColumnIfMissing(db, 'delivery_orders', 'invoice_id', 'TEXT');
+      db.exec(`
+        UPDATE delivery_orders SET invoice_id = (
+          SELECT i.id FROM invoices i
+          WHERE i.business_id = delivery_orders.business_id AND i.sales_order_id = delivery_orders.sales_order_id)
+        WHERE invoice_id IS NULL AND sales_order_id IS NOT NULL AND status != 'returned';
+        DROP INDEX IF EXISTS idx_invoices_unique_sales_order;
+        CREATE INDEX IF NOT EXISTS idx_invoices_sales_order ON invoices(business_id, sales_order_id) WHERE sales_order_id IS NOT NULL;
+      `);
+    },
+  },
+  {
     id: 60,
     name: '060_free_bank_lines_of_reversed_settlements',
     run: (db) => {

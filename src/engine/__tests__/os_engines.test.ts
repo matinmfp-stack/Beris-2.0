@@ -383,6 +383,7 @@ describe('Security guards and idempotent database migrations', () => {
       '048_idempotency_owner',
       '049_recovered_staff_advances',
       '050_cheque_bounce_reason',
+      '057_delivery_invoice_link',
       '060_free_bank_lines_of_reversed_settlements',
     ]);
 
@@ -428,7 +429,9 @@ describe('Security guards and idempotent database migrations', () => {
     const invoiceIndexes = (
       db.prepare('PRAGMA index_list(invoices)').all() as Array<{ name: string; unique: number }>
     );
-    expect(invoiceIndexes.some((index) => index.name === 'idx_invoices_unique_sales_order' && index.unique === 1)).toBe(true);
+    // An order can have several invoices; each delivery is on one of them.
+    expect(invoiceIndexes.some((index) => index.name === 'idx_invoices_sales_order' && index.unique === 0)).toBe(true);
+    expect(deliveryColumns).toContain('invoice_id');
     db.close();
   });
 });

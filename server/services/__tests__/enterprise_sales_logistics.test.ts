@@ -9,8 +9,9 @@ import {
   reserveSalesOrderInventoryTx,
   updateDeliveryStatusTx,
 } from '../salesLogisticsService.ts';
+import { computeInventoryLedgerPosition } from '../inventoryAdjustmentService.ts';
 import { createQuarantineReturnTx } from '../supportDocsService.ts';
-import { confirmDraftInvoiceTx, createInvoiceTx, createSalesOrderInvoiceDraftTx, HttpServiceError } from '../invoiceLifecycleService.ts';
+import { confirmDraftInvoiceTx, createInvoiceTx, createSalesOrderInvoiceDraftTx, discardDraftInvoiceTx, HttpServiceError } from '../invoiceLifecycleService.ts';
 
 const owner = { userId: 'usr_owner', businessId: 'biz_test', name: 'مدیر', role: 'owner' as const };
 const seller = { userId: 'usr_sales', businessId: 'biz_test', name: 'فروشنده', role: 'salesperson' as const };
@@ -201,6 +202,89 @@ describe('partial and repeated deliveries', () => {
     runMigrations(db);
     expect([partial, again, open].map((o) => statusOf(db, o.id))).toEqual(['partially_delivered', 'delivered', 'partially_delivered']);
     expect((db.prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE id LIKE 'aud_mig029_%'").get() as { c: number }).c).toBe(2);
+  });
+});
+
+describe('SAL-04: what was delivered can be invoiced, whatever happened to the other deliveries', () => {
+  const order = (db: DatabaseSync) =>
+    createSalesOrderTx(db, owner, { partyId: 'pty_mine', warehouseId: 'wh_main', lines: [{ productId: 'prd_a', qty: 10, unitPriceRial: 900 }] });
+  const ship = (db: DatabaseSync, salesOrderId: string, qty: number) =>
+    dispatchDeliveryOrderTx(db, owner, { salesOrderId, lines: [{ productId: 'prd_a', qty }] }).id;
+  const deliver = (db: DatabaseSync, deliveryId: string) => updateDeliveryStatusTx(db, owner, { deliveryId, status: 'delivered' });
+  const comeBack = (db: DatabaseSync, deliveryId: string) => {
+    updateDeliveryStatusTx(db, owner, { deliveryId, status: 'failed', failureReason: 'نبود مشتری' });
+    updateDeliveryStatusTx(db, owner, { deliveryId, status: 'returned', failureReason: 'بازگشت به انبار' });
+  };
+  const seen = (db: DatabaseSync, id: string) => getSalesLogisticsOverview(db, owner).orders.find((o) => o.id === id)!;
+  const invoice = (db: DatabaseSync, id: string) =>
+    confirmDraftInvoiceTx(db, { actor: owner, invoiceId: createSalesOrderInvoiceDraftTx(db, owner, id).invoice.id }).invoice;
+
+  it('the button comes for an order that was delivered at the second try', () => {
+    const db = makeDb();
+    const so = order(db);
+    comeBack(db, ship(db, so.id, 10));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
+    deliver(db, ship(db, so.id, 10));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: true, toInvoiceQty: 10 });
+    expect(invoice(db, so.id).grandTotalRial).toBe(9000);
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
+  });
+
+  it('a partly delivered order is invoiced for what arrived, and the rest when it arrives, each unit once', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    comeBack(db, ship(db, so.id, 6));
+    expect(seen(db, so.id)).toMatchObject({ status: 'partially_delivered', invoiceReady: true, toInvoiceQty: 4 });
+    const first = invoice(db, so.id);
+    expect(first).toMatchObject({ grandTotalRial: 3600, cogsTotalRial: 2000, lines: [{ qty: 4 }] });
+    expect(() => createSalesOrderInvoiceDraftTx(db, owner, so.id)).toThrow(/قبلاً فاکتور/);
+
+    const onTheRoad = ship(db, so.id, 6);
+    expect(seen(db, so.id).invoiceReady).toBe(false);
+    deliver(db, onTheRoad);
+    const second = invoice(db, so.id);
+    expect(second).toMatchObject({ grandTotalRial: 5400, cogsTotalRial: 3000, lines: [{ qty: 6 }] });
+    expect(seen(db, so.id)).toMatchObject({ status: 'delivered', invoiceReady: false, invoiceNumber: `${first.number}، ${second.number}` });
+  });
+
+  it('a draft holds its deliveries; a later delivery does not change it, and deleting it frees them', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    const draft = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+    deliver(db, ship(db, so.id, 6));
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: true, toInvoiceQty: 6 });
+    expect(confirmDraftInvoiceTx(db, { actor: owner, invoiceId: draft.id }).invoice).toMatchObject({ cogsTotalRial: 2000, grandTotalRial: 3600 });
+    const rest = createSalesOrderInvoiceDraftTx(db, owner, so.id).invoice;
+    discardDraftInvoiceTx(db, owner, rest.id);
+    expect(seen(db, so.id).toInvoiceQty).toBe(6);
+  });
+
+  it('nothing delivered, nothing to invoice', () => {
+    const db = makeDb();
+    const so = order(db);
+    ship(db, so.id, 4);
+    expect(() => createSalesOrderInvoiceDraftTx(db, owner, so.id)).toThrow(/تحویل/);
+  });
+
+  it('the stock account says what is delivered and not invoiced, delivery by delivery', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 4));
+    invoice(db, so.id);
+    deliver(db, ship(db, so.id, 6));
+    expect(computeInventoryLedgerPosition(db, 'biz_test').pendingDeliveriesRial).toBe(3000);
+  });
+
+  it('orders invoiced before deliveries were linked are not offered again', () => {
+    const db = makeDb();
+    const so = order(db);
+    deliver(db, ship(db, so.id, 10));
+    invoice(db, so.id);
+    db.exec("UPDATE delivery_orders SET invoice_id = NULL; DELETE FROM schema_migrations WHERE name = '057_delivery_invoice_link'");
+    runMigrations(db);
+    expect(seen(db, so.id)).toMatchObject({ invoiceReady: false, toInvoiceQty: 0 });
   });
 });
 

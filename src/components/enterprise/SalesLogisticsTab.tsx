@@ -30,6 +30,8 @@ export interface SalesLogisticsOverview {
     createdAtIso: string;
     invoiceId: string | null;
     invoiceNumber: string | null;
+    /** Delivered units that are on no invoice yet. */
+    toInvoiceQty: number;
     invoiceReady: boolean;
   }>;
   reservations: Array<{
@@ -92,6 +94,9 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
   const isEn = lang === 'en';
   const fmtNum = (n: number) => (isEn ? String(n) : toPersianDigits(n));
 
+  const [onlyToInvoice, setOnlyToInvoice] = useState(false);
+  const toInvoiceOrders = (data?.orders ?? []).filter((so) => so.invoiceReady);
+  const shownOrders = onlyToInvoice && toInvoiceOrders.length > 0 ? toInvoiceOrders : data?.orders ?? [];
   const [partyId, setPartyId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
@@ -286,13 +291,25 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
               {t('سفارش‌های فروش و رزرو موجودی', 'Sales Orders & Reservations')} ({fmtNum(data?.orders.length ?? 0)})
             </span>
           </h3>
+          {toInvoiceOrders.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={onlyToInvoice}
+              onClick={() => setOnlyToInvoice((on) => !on)}
+              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                onlyToInvoice ? 'bg-[var(--brand-primary)] text-white' : 'bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+              }`}
+            >
+              {t('تحویل‌شدهٔ بدون فاکتور', 'Delivered, not invoiced')} ({fmtNum(toInvoiceOrders.length)})
+            </button>
+          )}
           {(data?.orders.length ?? 0) === 0 ? (
             <p className="text-xs text-[var(--text-secondary)]">
               {t('هنوز سفارش فروشی ثبت نشده است.', 'No sales orders yet.')}
             </p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)] text-xs">
-              <PagedItems items={data?.orders ?? []} pageSize={4}>{(so) => {
+              <PagedItems items={shownOrders} pageSize={4}>{(so) => {
                 const remainingLines = so.lines
                   .map((line) => ({
                     ...line,
@@ -396,7 +413,7 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
                               {t('لغو سفارش', 'Cancel order')}
                             </button>
                           ))}
-                        {so.invoiceReady && !so.invoiceId && data?.permissions.canCreateOrder && (
+                        {so.invoiceReady && data?.permissions.canCreateOrder && (
                           <button
                             type="button"
                             disabled={isBusy(`invoice:${so.id}`)}
@@ -423,7 +440,9 @@ export function SalesLogisticsTab({ data, workspace, authToken, onSuccess, onErr
                             }}
                             className="min-h-[30px] px-2.5 rounded-lg bg-[var(--status-success)]/15 text-[var(--status-success)] font-semibold cursor-pointer disabled:opacity-50"
                           >
-                            {t('ایجاد پیش‌نویس فاکتور', 'Create invoice draft')}
+                            {so.status === 'delivered' && !so.invoiceNumber
+                              ? t('ایجاد پیش‌نویس فاکتور', 'Create invoice draft')
+                              : t(`ایجاد پیش‌نویس فاکتور برای ${fmtNum(so.toInvoiceQty)} عدد تحویل‌شده`, `Create invoice draft for ${fmtNum(so.toInvoiceQty)} delivered`)}
                           </button>
                         )}
                       </div>

@@ -647,18 +647,21 @@ interface SalesOrderInvoiceSource {
   deliveryLines: Array<Record<string, unknown>>;
 }
 
+/**
+ * The deliveries an invoice of a sales order stands for: those already on `invoiceId`, or else the ones that
+ * arrived and are on no invoice yet. Deliveries on the road, failed or returned are not among them and do not wait.
+ * `orderLines` come back with the delivered quantity, at the price of the order.
+ */
 function loadSalesOrderInvoiceSource(
   db: DatabaseSync,
   businessId: string,
-  salesOrderId: string
+  salesOrderId: string,
+  invoiceId?: string
 ): SalesOrderInvoiceSource {
   const order = db.prepare(
     'SELECT id, number, status, party_id, warehouse_id, lines_json FROM sales_orders WHERE id = ? AND business_id = ?'
   ).get(salesOrderId, businessId) as SalesOrderInvoiceSource['order'] | undefined;
   if (!order) throw new HttpServiceError(404, 'سفارش فروش متصل به فاکتور یافت نشد.');
-  if (order.status !== 'delivered') {
-    throw new HttpServiceError(409, 'تا زمانی که تمام مقدار سفارش ارسال نشده باشد، صدور فاکتور از سفارش ممکن نیست.');
-  }
 
   let orderLines: SalesOrderInvoiceSource['orderLines'];
   try {
@@ -673,16 +676,20 @@ function loadSalesOrderInvoiceSource(
   if (new Set(orderProductIds).size !== orderProductIds.length) {
     throw new HttpServiceError(409, 'سفارش دارای کالای تکراری است؛ صدور فاکتور خودکار ممکن نیست.');
   }
-  if (orderLines.some((line) => !Number.isSafeInteger(line.qty) || line.qty <= 0 || (line.deliveredQty ?? 0) !== line.qty)) {
-    throw new HttpServiceError(409, 'مقدار تحویل‌شده با مقدار سفارش یکسان نیست.');
-  }
 
-  // A returned delivery is back in the warehouse; its replacement is the one that counts.
-  const deliveries = db.prepare(
-    "SELECT id, status, lines_json FROM delivery_orders WHERE business_id = ? AND sales_order_id = ? AND status != 'returned' ORDER BY created_at_iso ASC, id ASC"
-  ).all(businessId, salesOrderId) as SalesOrderInvoiceSource['deliveries'];
-  if (deliveries.length === 0 || deliveries.some((delivery) => delivery.status !== 'delivered')) {
-    throw new HttpServiceError(409, 'تمام حواله‌های سفارش باید دارای رسید تحویل قطعی باشند.');
+  const delivered = db.prepare(
+    `SELECT d.id, d.status, d.lines_json, i.id AS invoice_id FROM delivery_orders d
+     LEFT JOIN invoices i ON i.id = d.invoice_id AND i.business_id = d.business_id
+     WHERE d.business_id = ? AND d.sales_order_id = ? AND d.status = 'delivered' ORDER BY d.created_at_iso ASC, d.id ASC`
+  ).all(businessId, salesOrderId) as Array<SalesOrderInvoiceSource['deliveries'][number] & { invoice_id: string | null }>;
+  const deliveries = delivered.filter((d) => d.invoice_id === (invoiceId ?? null));
+  if (deliveries.length === 0) {
+    throw new HttpServiceError(
+      409,
+      delivered.length > 0 && !invoiceId
+        ? 'برای کالای تحویل‌شدهٔ این سفارش قبلاً فاکتور ایجاد شده است.'
+        : 'این سفارش هنوز حوالهٔ تحویل‌شده‌ای ندارد که فاکتور شود؛ نخست تحویل کالا را ثبت کنید.'
+    );
   }
 
   const deliveryLines: Array<Record<string, unknown>> = [];
@@ -733,19 +740,23 @@ function loadSalesOrderInvoiceSource(
     }
   }
 
-  for (const line of orderLines) {
-    if (dispatchedQtyByProduct.get(line.productId) !== line.qty) {
-      throw new HttpServiceError(409, `مقدار ارسال‌شده کالای «${line.productName}» با سفارش تطابق ندارد.`);
-    }
-  }
-  if (dispatchedQtyByProduct.size !== orderLines.length) {
+  const arrivedLines = orderLines
+    .filter((line) => dispatchedQtyByProduct.has(line.productId))
+    .map((line) => {
+      const qty = dispatchedQtyByProduct.get(line.productId)!;
+      if (!Number.isSafeInteger(line.qty) || qty > Math.min(line.qty, line.deliveredQty ?? 0)) {
+        throw new HttpServiceError(409, `مقدار ارسال‌شده کالای «${line.productName}» با سفارش تطابق ندارد.`);
+      }
+      return { ...line, qty, lineTotalRial: qty * line.unitPriceRial };
+    });
+  if (dispatchedQtyByProduct.size !== arrivedLines.length) {
     throw new HttpServiceError(409, 'اقلام حواله با اقلام سفارش فروش تطابق ندارند.');
   }
   if (valuationMethods.size !== 1) {
     throw new HttpServiceError(409, 'روش ارزش‌گذاری حواله‌ها یکسان نیست؛ فاکتور متصل قابل صدور نیست.');
   }
 
-  return { order, deliveries, orderLines, deliveryLines };
+  return { order, deliveries, orderLines: arrivedLines, deliveryLines };
 }
 
 function buildSalesOrderInvoiceInventoryEffects(
@@ -753,7 +764,7 @@ function buildSalesOrderInvoiceInventoryEffects(
   inv: InvoiceRecord
 ): Pick<InvoiceRecord, 'batchAllocations' | 'costAllocations' | 'cogsTotalRial' | 'deliveredCostRial' | 'valuationMethod'> {
   if (!inv.salesOrderId) throw new HttpServiceError(400, 'شناسه سفارش فروش برای این فاکتور ثبت نشده است.');
-  const source = loadSalesOrderInvoiceSource(db, inv.businessId, inv.salesOrderId);
+  const source = loadSalesOrderInvoiceSource(db, inv.businessId, inv.salesOrderId, inv.id);
   const costAllocations: CostAllocationRecord[] = [];
   const batchAllocations: BatchAllocationRecord[] = [];
   let cogsTotalRial = 0;
@@ -1363,12 +1374,6 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       if (params.warehouseId && linkedSalesOrder.order.warehouse_id !== String(params.warehouseId)) {
         throw new HttpServiceError(400, 'انبار فاکتور با انبار سفارش فروش تطابق ندارد.');
       }
-      const existingLinkedInvoice = db.prepare(
-        'SELECT id FROM invoices WHERE business_id = ? AND sales_order_id = ? LIMIT 1'
-      ).get(actor.businessId, params.salesOrderId);
-      if (existingLinkedInvoice) {
-        throw new HttpServiceError(409, 'برای این سفارش قبلاً فاکتور ایجاد شده است.');
-      }
       const inputLines = params.lines;
       if (inputLines.length !== linkedSalesOrder.orderLines.length) {
         throw new HttpServiceError(400, 'اقلام فاکتور با اقلام سفارش فروش تطابق ندارند.');
@@ -1535,6 +1540,9 @@ export function createInvoiceTx(db: DatabaseSync, params: CreateInvoiceTxParams)
       record.salesOrderId ?? null,
       nowIso
     );
+    // From here these deliveries belong to this invoice; discarding the draft frees them.
+    const putOnInvoice = db.prepare('UPDATE delivery_orders SET invoice_id = ? WHERE id = ? AND business_id = ?');
+    for (const delivery of linkedSalesOrder?.deliveries ?? []) putOnInvoice.run(record.id, delivery.id, actor.businessId);
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
@@ -1745,7 +1753,7 @@ export function confirmDraftInvoiceTx(
     }
 
     assertPeriodNotLocked(inv.issueDateIso, biz.settings.lockedUntilIso);
-    if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId);
+    if (inv.salesOrderId) loadSalesOrderInvoiceSource(db, actor.businessId, inv.salesOrderId, inv.id);
 
     const sodException = authorizeInvoicePosting(db, actor, {
       type: inv.type,

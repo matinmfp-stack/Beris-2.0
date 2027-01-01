@@ -24,7 +24,7 @@ function order(id: string, status: string, deliveredQty = 0) {
     id, number: id.toUpperCase(), partyId: 'p1', partyName: 'مشتری', warehouseId: 'w1', status,
     lines: [{ productId: 'pr1', productName: 'کالا', qty: 5, unitPriceRial: 1000, deliveredQty }],
     totalAmountRial: 5000, expectedDeliveryIso: null, notes: '', createdAtIso: '2026-12-21T08:00:00.000Z',
-    invoiceId: null, invoiceNumber: null, invoiceReady: false,
+    invoiceId: null, invoiceNumber: null, toInvoiceQty: 0, invoiceReady: false,
   };
 }
 

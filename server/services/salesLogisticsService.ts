@@ -163,29 +163,29 @@ export function getSalesLogisticsOverview(db: DatabaseSync, actor: LifecycleActo
     ? (db
         .prepare(
           `SELECT id, number, sales_order_id FROM invoices
-           WHERE business_id = ? AND sales_order_id IN (${idPlaceholders(visibleOrderIdList)})`
+           WHERE business_id = ? AND sales_order_id IN (${idPlaceholders(visibleOrderIdList)})
+           ORDER BY created_at, rowid`
         )
         .all(actor.businessId, ...visibleOrderIdList) as Array<{ id: string; number: string; sales_order_id: string }>)
     : [];
-  const invoiceByOrderId = new Map(linkedInvoices.map((invoice) => [invoice.sales_order_id, invoice]));
-  const deliveryRowsForVisibleOrders = visibleOrderIdList.length > 0
-    ? (db
-        .prepare(
-          `SELECT sales_order_id, status FROM delivery_orders
-           WHERE business_id = ? AND sales_order_id IN (${idPlaceholders(visibleOrderIdList)})`
-        )
-        .all(actor.businessId, ...visibleOrderIdList) as Array<{ sales_order_id: string; status: string }>)
-    : [];
-  const deliveriesByOrderId = new Map<string, string[]>();
-  for (const delivery of deliveryRowsForVisibleOrders) {
-    const current = deliveriesByOrderId.get(delivery.sales_order_id) ?? [];
-    current.push(delivery.status);
-    deliveriesByOrderId.set(delivery.sales_order_id, current);
-  }
+  // Arrived and on no invoice: this is what can be invoiced, whatever happened to the other deliveries.
+  const toInvoiceQtyByOrderId = new Map(
+    visibleOrderIdList.length > 0
+      ? (db
+          .prepare(
+            `SELECT d.sales_order_id, SUM(json_extract(line.value, '$.qty')) AS qty FROM delivery_orders d, json_each(d.lines_json) line
+             WHERE d.business_id = ? AND d.status = 'delivered' AND d.sales_order_id IN (${idPlaceholders(visibleOrderIdList)})
+               AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.id = d.invoice_id AND i.business_id = d.business_id)
+             GROUP BY d.sales_order_id`
+          )
+          .all(actor.businessId, ...visibleOrderIdList) as Array<{ sales_order_id: string; qty: number }>
+        ).map((r) => [r.sales_order_id, Number(r.qty)] as const)
+      : []
+  );
   const orders = visibleOrderRows.map((r) => {
     const orderId = String(r.id);
-    const deliveryStatuses = deliveriesByOrderId.get(orderId) ?? [];
-    const linkedInvoice = invoiceByOrderId.get(orderId);
+    const invoices = linkedInvoices.filter((invoice) => invoice.sales_order_id === orderId);
+    const toInvoiceQty = toInvoiceQtyByOrderId.get(orderId) ?? 0;
     return {
       id: orderId,
       number: String(r.number),
@@ -198,12 +198,10 @@ export function getSalesLogisticsOverview(db: DatabaseSync, actor: LifecycleActo
       expectedDeliveryIso: r.expected_delivery_iso ? String(r.expected_delivery_iso) : null,
       notes: String(r.notes ?? ''),
       createdAtIso: String(r.created_at_iso),
-      invoiceId: linkedInvoice?.id ?? null,
-      invoiceNumber: linkedInvoice?.number ?? null,
-      invoiceReady:
-        String(r.status) === 'delivered' &&
-        deliveryStatuses.length > 0 &&
-        deliveryStatuses.every((status) => status === 'delivered'),
+      invoiceId: invoices[0]?.id ?? null,
+      invoiceNumber: invoices.map((invoice) => invoice.number).join('، ') || null,
+      toInvoiceQty,
+      invoiceReady: toInvoiceQty > 0,
     };
   });
 

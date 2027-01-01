@@ -406,7 +406,7 @@ export function computeInventoryLedgerPosition(db: DatabaseSync, businessId: str
       `SELECT d.id, d.lines_json, d.customer_return_id FROM delivery_orders d
        WHERE d.business_id = ? AND d.status IN ('in_transit', 'delivered', 'failed', 'returned')
          AND (d.status = 'returned' OR NOT EXISTS (
-           SELECT 1 FROM invoices i WHERE i.business_id = d.business_id AND i.sales_order_id = d.sales_order_id AND i.status = 'confirmed'))`
+           SELECT 1 FROM invoices i WHERE i.business_id = d.business_id AND i.id = d.invoice_id AND i.status = 'confirmed'))`
     )
     .all(businessId) as Array<{ id: string; lines_json: string; customer_return_id: string | null }>;
   // Goods that came back leave this figure once quality control released or wrote them off.
