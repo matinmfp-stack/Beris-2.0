@@ -31,16 +31,16 @@ afterEach(async () => {
 });
 
 /** Runs server.ts as a person would on their own computer: no NODE_ENV and no HOST. */
-async function start(cwd: string, args: string[] = []): Promise<{ base: string; port: number }> {
+async function start(cwd: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}): Promise<{ base: string; port: number }> {
   const port = await freePort();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PORT: String(port),
     SESSION_SECRET: 'web-root-test-secret-0123456789',
     BERIS_DB_PATH: path.join(scratch, 'data', 'business.db'),
-    DISABLE_HMR: 'true',
   };
-  for (const name of ['NODE_ENV', 'HOST', 'BERIS_SERVE_BUILT_CLIENT', 'VITEST']) delete env[name];
+  for (const name of ['NODE_ENV', 'HOST', 'BERIS_SERVE_BUILT_CLIENT', 'VITEST', 'K_SERVICE', 'APP_URL', 'DISABLE_HMR']) delete env[name];
+  Object.assign(env, extra);
   let output = '';
   child = spawn(process.execPath, [path.join(ROOT, 'server.ts'), ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout?.on('data', (chunk) => { output += String(chunk); });
@@ -104,6 +104,24 @@ describe('what the web address gives away without signing in', () => {
     const { port } = await start(ROOT);
     const reachable = await fetch(`http://${outside}:${port}/api/health`).then(() => true, () => false);
     expect(reachable).toBe(false);
+  }, 60_000);
+
+  it.skipIf(!outside).each([
+    ['Cloud Run', { K_SERVICE: 'beris' }],
+    ['AI Studio, by its address', { APP_URL: 'https://example.run.app' }],
+    ['AI Studio, by its editing mode', { DISABLE_HMR: 'true' }],
+  ])('answers from outside the container on %s', async (_name, extra) => {
+    const { port } = await start(ROOT, [], extra);
+    expect((await fetch(`http://${outside}:${port}/api/health`)).status).toBe(200);
+  }, 60_000);
+
+  it('HOST still decides, and the placeholder address of .env.example opens nothing', async () => {
+    const closed = await start(ROOT, [], { K_SERVICE: 'beris', HOST: '127.0.0.1' });
+    expect(closed.port).toBeGreaterThan(0);
+    if (outside) expect(await fetch(`http://${outside}:${closed.port}/api/health`).then(() => true, () => false)).toBe(false);
+    child?.kill();
+    const placeholder = await start(ROOT, [], { APP_URL: 'MY_APP_URL' });
+    if (outside) expect(await fetch(`http://${outside}:${placeholder.port}/api/health`).then(() => true, () => false)).toBe(false);
   }, 60_000);
 
   it('npm start sends the built client, not the project folder', async () => {

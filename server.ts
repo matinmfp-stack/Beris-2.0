@@ -2274,10 +2274,17 @@ function clientSourcePaths(root: string): string[] {
     .map((target) => fs.realpathSync(target));
 }
 
+/** AI Studio and Cloud Run reach the app from outside its container, so there it must accept outside connections. */
+function runsInHostedContainer(): boolean {
+  return Boolean(
+    process.env.K_SERVICE || process.env.APP_URL?.startsWith('https://') || process.env.DISABLE_HMR === 'true'
+  );
+}
+
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   // Only this computer can reach the server unless HOST opens it (HOST=0.0.0.0 accepts the whole network).
-  const HOST = process.env.HOST || '127.0.0.1';
+  const HOST = process.env.HOST || (runsInHostedContainer() ? '0.0.0.0' : '127.0.0.1');
   // `npm start` (--built) and the Windows test build serve the built client without being a production deployment.
   const serveBuiltClient =
     process.env.NODE_ENV === 'production' ||
