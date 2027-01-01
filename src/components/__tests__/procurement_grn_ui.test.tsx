@@ -218,6 +218,31 @@ describe('procurement goods receipt UI', () => {
     expect(screen.getByRole('dialog', { name: 'ثبت رسید کالا برای PO-1001' })).toBeTruthy();
   });
 
+  it('STK-09: a refused release is brought into view, and the typed lot goes to the server', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/inspections/qc_1/resolve')) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return bodies.length === 1 ? mockResponse({ error: 'شماره لات را وارد کنید.' }, false, 400) : mockResponse({ ok: true });
+      }
+      return mockResponse({
+        ...procurement,
+        inspections: [{ id: 'qc_1', productName: 'شربت', quarantinedQty: 3, status: 'pending', needsLot: true }],
+      });
+    });
+    renderProcurement(fetchMock);
+    fireEvent.click(await screen.findByRole('button', { name: 'آزادسازی سالم' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('شماره لات را وارد کنید.');
+    expect(scrolled.mock.instances[0]).toBe(screen.getByRole('alert'));
+    fireEvent.change(screen.getByLabelText('شماره لات'), { target: { value: 'L-7' } });
+    fireEvent.change(screen.getByLabelText('تاریخ انقضا'), { target: { value: '2029-05-01' } });
+    fireEvent.click(screen.getByRole('button', { name: 'آزادسازی سالم' }));
+    await waitFor(() => expect(bodies[1]).toMatchObject({ acceptedQty: 3, lotNumber: 'L-7', expiryDateIso: '2029-05-01' }));
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
   it('ACC-06: asks whether it is another purchase when an invoice already put the goods in stock', async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

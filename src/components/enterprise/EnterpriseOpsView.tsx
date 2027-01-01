@@ -210,6 +210,11 @@ export function EnterpriseOpsView({
   const [tab, setTab] = useState<EnterpriseTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // The lists are long: a refusal at the top of the page is brought to the person who pressed a button further down.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (errorMsg) errorRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [errorMsg]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [salesData, setSalesData] = useState<SalesLogisticsOverview | null>(null);
@@ -746,6 +751,7 @@ export function EnterpriseOpsView({
 
       {errorMsg && (
         <div
+          ref={errorRef}
           role="alert"
           className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 text-[var(--status-danger)] px-3.5 py-2.5 text-xs flex items-center gap-2"
         >
@@ -1092,6 +1098,7 @@ export function EnterpriseOpsView({
                           type="button"
                           disabled={isBusy(`qc:release:${qc.id}`)}
                           onClick={async () => {
+                            setErrorMsg(null);
                             try {
                               await runAction(`qc:release:${qc.id}`, async (idempotencyKey) => {
                                 await mutateApiJson({

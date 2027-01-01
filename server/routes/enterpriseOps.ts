@@ -247,13 +247,21 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     requirePermission('procurement.request.approve'),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          decidePurchaseRequisitionTx(db, actorFrom(req), {
-            prId: String(req.params.id),
-            decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
-            reason: req.body?.reason,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: decidePurchaseRequisitionTx(db, actorFrom(req), {
+              prId: String(req.params.id),
+              decision: req.body?.decision === 'reject' ? 'reject' : 'approve',
+              reason: req.body?.reason,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در تصمیم‌گیری روی درخواست خرید.');
       }
@@ -319,14 +327,24 @@ export function registerEnterpriseOpsRoutes(app: Express): void {
     }),
     (req: AuthenticatedRequest, res) => {
       try {
-        res.json(
-          resolveQualityInspectionTx(db, actorFrom(req), {
-            inspectionId: String(req.params.id),
-            acceptedQty: Number(req.body?.acceptedQty ?? 0),
-            damagedQty: Number(req.body?.damagedQty ?? 0),
-            notes: req.body?.notes,
-          })
-        );
+        const result = executeIdempotentMutation(db, {
+          businessId: req.session!.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || req.body?.idempotencyKey,
+          method: req.method,
+          path: req.path,
+          execute: () => ({
+            statusCode: 200,
+            body: resolveQualityInspectionTx(db, actorFrom(req), {
+              inspectionId: String(req.params.id),
+              acceptedQty: Number(req.body?.acceptedQty ?? 0),
+              damagedQty: Number(req.body?.damagedQty ?? 0),
+              notes: req.body?.notes,
+              lotNumber: req.body?.lotNumber,
+              expiryDateIso: req.body?.expiryDateIso,
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         handleErr(res, err, 'خطا در ثبت نتیجه کنترل کیفیت.');
       }
