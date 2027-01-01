@@ -47,3 +47,53 @@ describe('the month of a payroll list', () => {
     expect(screen.getByText(/دوره hello/)).toBeTruthy();
   });
 });
+
+describe('FIN-32: overtime, commission and loan of each person', () => {
+  const other = { ...employee, id: 'e2', fullName: 'رضا کریمی' };
+  const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+  const type = (name: string, value: string) => { fireEvent.change(field(name), { target: { value } }); fireEvent.blur(field(name)); };
+  const create = () => fireEvent.click(screen.getByRole('button', { name: 'ایجاد لیست حقوق ماه' }));
+
+  it('a number typed for one person is not given to the others', async () => {
+    const onCreatePayrollRun = vi.fn(async (_period: string, _extras?: unknown) => {});
+    render(page({ employees: [employee, other] }, { onCreatePayrollRun }));
+    type('اضافه‌کار سارا احمدی (تومان)', '۲٬۵۰۰٬۰۰۰');
+    type('پورسانت رضا کریمی (تومان)', '۱٬۰۰۰٬۰۰۰');
+    type('کسر وام رضا کریمی (تومان)', '۵۰۰٬۰۰۰');
+    create();
+    await waitFor(() => expect(onCreatePayrollRun).toHaveBeenCalledTimes(1));
+    expect(onCreatePayrollRun.mock.calls[0][1]).toEqual({
+      e1: { overtimePayRial: 25_000_000, commissionRial: 0, loanDeductionRial: 0 },
+      e2: { overtimePayRial: 0, commissionRial: 10_000_000, loanDeductionRial: 5_000_000 },
+    });
+  });
+
+  it('makes no list while a number cannot be read', () => {
+    const onCreatePayrollRun = vi.fn(async () => {});
+    render(page({}, { onCreatePayrollRun }));
+    type('اضافه‌کار سارا احمدی (تومان)', '-5');
+    create();
+    expect(onCreatePayrollRun).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('منفی');
+  });
+
+  it('starts from the draft of the month, so correcting one person keeps the rest', async () => {
+    const onCreatePayrollRun = vi.fn(async (_period: string, _extras?: unknown) => {});
+    const now = toJalali(todayIsoDate());
+    const line = { employeeId: 'e1', employeeName: 'سارا احمدی', baseSalaryRial: 100_000_000, overtimePayRial: 30_000_000, commissionRial: 0, advanceDeductionRial: 0, loanDeductionRial: 7_000_000, taxAndInsuranceEstimateRial: 0, netPayableRial: 123_000_000 };
+    const draft = { ...run(`${now.jy}/${String(now.jm).padStart(2, '0')}`), lines: [line] };
+    render(page({ employees: [employee, other], payrollRuns: [draft] }, { onCreatePayrollRun }));
+    expect(field('اضافه‌کار سارا احمدی (تومان)').value).toBe('۳٬۰۰۰٬۰۰۰');
+    type('کسر وام سارا احمدی (تومان)', '');
+    type('اضافه‌کار رضا کریمی (تومان)', '۱٬۰۰۰٬۰۰۰');
+    create();
+    await waitFor(() => expect(onCreatePayrollRun).toHaveBeenCalledTimes(1));
+    expect(onCreatePayrollRun.mock.calls[0][1]).toMatchObject({
+      e1: { overtimePayRial: 30_000_000, loanDeductionRial: 0 },
+      e2: { overtimePayRial: 10_000_000 },
+    });
+    // Another month has its own numbers.
+    fireEvent.change(screen.getByLabelText('سال حقوق'), { target: { value: String(now.jy - 1) } });
+    expect(field('اضافه‌کار سارا احمدی (تومان)').value).toBe('');
+  });
+});

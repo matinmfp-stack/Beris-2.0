@@ -3,7 +3,7 @@ import { Building2, Calculator, CheckCircle2, Download, Users } from 'lucide-rea
 import { JALALI_MONTH_NAMES, toJalali, todayIsoDate } from '../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
-import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodLabel } from '../engine/policies.ts';
+import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodKey, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
 import type { PayrollRun } from '../engine/osContracts.ts';
 import { useI18n } from '../i18n/index.tsx';
@@ -11,9 +11,11 @@ import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/api
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { AssetsAndLoansPanel } from './AssetsAndLoansPanel.tsx';
 import { EmployeesPanel, isOnPayroll } from './EmployeesPanel.tsx';
+import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { amountProblem, optionalRial } from './LabeledForm.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { PagedItems } from './os/ListPager.tsx';
+import { payrollExtra, PayrollExtras, type TypedExtras } from './PayrollExtras.tsx';
 
 /**
  * Automatic commission base for ONE salesperson and ONE payroll period:
@@ -104,9 +106,10 @@ export function HrAndAssetsView({
   const [payrollMonth, setPayrollMonth] = useState(thisMonth.jm);
   const payrollPeriod = `${payrollYear}/${String(payrollMonth).padStart(2, '0')}`;
   const [payrollBusy, setPayrollBusy] = useState(false);
-  const [runOvertimeToman, setRunOvertimeToman] = useState('');
-  const [runCommissionToman, setRunCommissionToman] = useState('');
-  const [runLoanDeductionToman, setRunLoanDeductionToman] = useState('');
+  const payrollCard = useRef<HTMLDivElement>(null);
+  const [extras, setExtras] = useState<{ period: string; typed: TypedExtras }>({ period: '', typed: {} });
+  const typedExtras = extras.period === payrollPeriod ? extras.typed : {};
+  const monthDraft = (workspace.payrollRuns ?? []).find((r) => r.status === 'draft' && payrollPeriodKey(r.periodJalali) === payrollPeriod);
 
   const exportPayrollCsv = (run: PayrollRun) => {
     const csvEscape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
@@ -416,7 +419,7 @@ export function HrAndAssetsView({
           <EmployeesPanel employees={workspace.employees} busy={formBusy !== null} onSave={saveAndRefresh} />
 
           {/* PayrollRun Group Lifecycle */}
-          <div className="lg:col-span-12 soft-card p-5 space-y-4">
+          <div ref={payrollCard} className="lg:col-span-12 soft-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold">دوره‌های حقوق و دستمزد (محاسبه گروهی و ثبت سند تراز)</h2>
@@ -447,10 +450,7 @@ export function HrAndAssetsView({
                     type="button"
                     disabled={payrollBusy || onPayroll.length === 0}
                     onClick={async () => {
-                      const otRial = typedAmount(runOvertimeToman, t('اضافه‌کار', 'Overtime'));
-                      const commRial = typedAmount(runCommissionToman, t('پورسانت دستی', 'Commission'));
-                      const loanRial = typedAmount(runLoanDeductionToman, t('کسر وام ماهانه', 'Loan deduction'));
-                      if (otRial === null || commRial === null || loanRial === null) return;
+                      if (goToUnreadNumber(payrollCard.current)) return;
                       setPayrollBusy(true);
                       try {
                         const adjustments: PayrollAdjustmentsMap = {};
@@ -467,9 +467,9 @@ export function HrAndAssetsView({
                             ratePct: policy?.commissionRatePct,
                           });
                           adjustments[emp.id] = {
-                            overtimePayRial: otRial,
-                            commissionRial: commRial > 0 ? commRial : autoCommRial,
-                            loanDeductionRial: loanRial,
+                            overtimePayRial: payrollExtra(typedExtras, monthDraft, emp.id, 'overtimePayRial') ?? 0,
+                            commissionRial: payrollExtra(typedExtras, monthDraft, emp.id, 'commissionRial') ?? autoCommRial,
+                            loanDeductionRial: payrollExtra(typedExtras, monthDraft, emp.id, 'loanDeductionRial') ?? 0,
                           };
                         }
                         await onCreatePayrollRun(payrollPeriod, adjustments);
@@ -487,45 +487,13 @@ export function HrAndAssetsView({
               )}
             </div>
 
-            {onCreatePayrollRun && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                <label className="space-y-1">
-                  <span className="text-[var(--text-secondary)]">اضافه‌کار پیش‌فرض هر نفر (تومان)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="۰"
-                    value={runOvertimeToman}
-                    onChange={(e) => setRunOvertimeToman(e.target.value)}
-                    className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--text-secondary)]">پورسانت دستی هر نفر (تومان)</span>
-                  <span className="block text-[12px] text-[var(--status-warning)]">
-                    همکاری که به کاربر فروشنده متصل نیست پورسانت خودکار ندارد؛ پورسانت را دستی وارد کنید.
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="۰"
-                    value={runCommissionToman}
-                    onChange={(e) => setRunCommissionToman(e.target.value)}
-                    className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[var(--text-secondary)]">کسر وام ماهانه (تومان)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="۰"
-                    value={runLoanDeductionToman}
-                    onChange={(e) => setRunLoanDeductionToman(e.target.value)}
-                    className="w-full min-h-[36px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
-                  />
-                </label>
-              </div>
+            {onCreatePayrollRun && onPayroll.length > 0 && (
+              <PayrollExtras
+                employees={onPayroll}
+                draft={monthDraft}
+                typed={typedExtras}
+                onChange={(typed) => setExtras({ period: payrollPeriod, typed })}
+              />
             )}
 
             {withoutSalary.length > 0 && (
