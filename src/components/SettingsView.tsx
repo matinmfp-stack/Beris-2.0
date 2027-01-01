@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { BackupSection } from './BackupSection.tsx';
+import type { RestoredBusiness } from '../lib/backup.ts';
 import { parseQuickImport } from '../lib/quickImport.ts';
 import { Building2, FileSpreadsheet, KeyRound, Moon, Palette, Shield, Sun, Wifi, WifiOff } from 'lucide-react';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
@@ -51,6 +53,7 @@ interface SettingsViewProps {
     phoneOrEmail: string;
     password: string;
   }) => Promise<void>;
+  onRestored: (business: RestoredBusiness) => Promise<void>;
   onImportCsvRows: (kind: 'parties' | 'products', rows: Array<Record<string, unknown>>) => Promise<void>;
   onOpenImportWizard?: () => void;
   onSaveUserPolicy?: (userId: string, patch: Partial<UserPolicy>) => Promise<void>;
@@ -99,6 +102,7 @@ export function SettingsView({
   onSwitchRoleDemo,
   onClaimOwnerPassword,
   onCreateBusiness,
+  onRestored,
   onImportCsvRows,
   onOpenImportWizard,
   onSaveUserPolicy,
@@ -557,6 +561,8 @@ export function SettingsView({
             </button>
           </div>
         </section>
+
+        {currentRole === 'owner' && authToken && <BackupSection token={authToken} onRestored={onRestored} />}
       </div>
 
       <div

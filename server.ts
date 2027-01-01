@@ -65,6 +65,7 @@ import { assertCanEditParty } from './server/services/partyAccess.ts';
 import { canSeeReviewItem } from './server/services/recordVisibility.ts';
 import { createPartyTx } from './server/services/partyService.ts';
 import { createProductTx } from './server/services/productCatalogService.ts';
+import { createBackup, restoreBackupTx } from './server/services/backupService.ts';
 import { changeOwnPasswordTx, completeFirstSignInTx, normalizeLoginName } from './server/services/userManagementService.ts';
 import { getUserScopedWorkspaceSnapshot } from './server/services/workspaceScopeService.ts';
 import {
@@ -452,6 +453,56 @@ app.post('/api/auth/register-business', authLimiter, (req, res) => {
     },
   });
 });
+
+// Bring a backed-up business into this installation. Open to the same people who may register a business.
+app.post(
+  '/api/backup/restore',
+  authLimiter,
+  (req, res, next) => {
+    // Asked before the file is read, so a stranger cannot make the server take in a large one.
+    if (isRegistrationOpen(db) || readSession(req)?.role === 'owner') return next();
+    res.status(403).json({ error: 'بازگردانی پشتیبان فقط با مالکی است که وارد برنامه شده است.' });
+  },
+  express.raw({ type: 'multipart/form-data', limit: '100mb' }),
+  async (req, res) => {
+    try {
+      const form = Buffer.isBuffer(req.body)
+        ? await new Response(new Uint8Array(req.body), { headers: { 'Content-Type': String(req.header('content-type')) } }).formData().catch(() => null)
+        : null;
+      const file = form?.get('file');
+      if (!(file instanceof Blob)) {
+        res.status(400).json({ error: 'فایل پشتیبان را انتخاب کنید.' });
+        return;
+      }
+      const restored = restoreBackupTx(db, Buffer.from(await file.arrayBuffer()), { password: form?.get('password') });
+      const { token } = createPersistedSessionToken(
+        db,
+        { userId: restored.userId, businessId: restored.businessId, role: 'owner', name: restored.ownerName },
+        { deviceLabel: req.header('user-agent'), ipAddress: req.ip }
+      );
+      res.json({
+        token,
+        user: {
+          id: restored.userId,
+          businessId: restored.businessId,
+          name: restored.ownerName,
+          phoneOrEmail: restored.phoneOrEmail,
+          role: 'owner',
+        },
+        restored: {
+          businessName: restored.businessName,
+          backupCreatedAtIso: restored.backupCreatedAtIso,
+          counts: restored.counts,
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof HttpServiceError)) console.error('[backup] restore failed', err);
+      res
+        .status(err instanceof HttpServiceError ? err.statusCode : 500)
+        .json({ error: err instanceof HttpServiceError ? err.message : 'بازگردانی انجام نشد و چیزی وارد نشد.' });
+    }
+  }
+);
 
 // Session Management: Logout current, Logout all, List active sessions
 app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -2262,7 +2313,26 @@ app.post(
   }
 );
 
-// Full JSON Backup download for current business (scoped by role & explicit payroll permission)
+// Everything of the business in one file that /api/backup/restore can read. It holds payroll and every account.
+app.get('/api/backup/full', requireAuth, requireRole(['owner']), (req: AuthenticatedRequest, res) => {
+  const s = req.session!;
+  const file = createBackup(db, { businessId: s.businessId, userId: s.userId });
+  appendAuditLog({
+    businessId: s.businessId,
+    userId: s.userId,
+    userName: s.name,
+    userRole: s.role,
+    action: 'دریافت فایل پشتیبان',
+    targetType: 'backup',
+    targetId: s.businessId,
+    summary: 'دانلود نسخه پشتیبان کامل کسب‌وکار',
+  });
+  res.setHeader('Content-Type', 'application/gzip');
+  res.setHeader('Content-Disposition', `attachment; filename="beris-backup-${todayIsoDate()}.json.gz"`);
+  res.send(file);
+});
+
+// What this person can see on screen, as JSON (scoped by role & explicit payroll permission). Not a backup.
 app.get(
   '/api/backup/export',
   requireAuth,
@@ -2282,7 +2352,7 @@ app.get(
         res.status(err.statusCode).json({ error: err.message });
         return;
       }
-      res.status(500).json({ error: 'خطا در تهیه نسخه پشتیبان.' });
+      res.status(500).json({ error: 'خطا در تهیه خروجی اطلاعات.' });
       return;
     }
     appendAuditLog({
@@ -2290,16 +2360,13 @@ app.get(
       userId: s.userId,
       userName: s.name,
       userRole: s.role,
-      action: 'دریافت فایل پشتیبان',
+      action: 'دریافت خروجی اطلاعات',
       targetType: 'backup',
       targetId: s.businessId,
-      summary:
-        s.role === 'owner'
-          ? 'دانلود نسخه پشتیبان کامل کسب‌وکار'
-          : 'دانلود نسخه پشتیبان مطابق سطح دسترسی کاربر',
+      summary: 'دانلود اطلاعات قابل مشاهده مطابق سطح دسترسی کاربر',
     });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="backup-${s.businessId}-${todayIsoDate()}.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="beris-data-${s.businessId}-${todayIsoDate()}.json"`);
     res.send(JSON.stringify(snapshot, null, 2));
   }
 );

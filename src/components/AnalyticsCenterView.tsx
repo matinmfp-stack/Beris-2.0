@@ -37,6 +37,7 @@ interface AnalyticsCenterViewProps {
   token: string;
   activeSubTab: AnalyticsSubTab;
   onChangeSubTab: (tab: AnalyticsSubTab) => void;
+  fullBackup: boolean;
   onDownloadBackup: () => void;
   onInspectTrace: (trace: SourceTrace) => void;
   onRefreshWorkspace: () => Promise<void>;
@@ -51,6 +52,7 @@ export function AnalyticsCenterView({
   token,
   activeSubTab,
   onChangeSubTab,
+  fullBackup,
   onDownloadBackup,
   onInspectTrace,
   onRefreshWorkspace,
@@ -429,6 +431,7 @@ export function AnalyticsCenterView({
       {activeSubTab === 'reports' && (
         <ReportsView
           workspace={workspace}
+          fullBackup={fullBackup}
           onDownloadBackup={onDownloadBackup}
           onInspectTrace={onInspectTrace}
         />

@@ -347,10 +347,13 @@ export function InvoicesListView({
 
 export function ReportsView({
   workspace,
+  fullBackup,
   onDownloadBackup,
   onInspectTrace,
 }: {
   workspace: WorkspaceSnapshot;
+  /** Whether the file is the whole business or only what this person sees. */
+  fullBackup: boolean;
   onDownloadBackup: () => void;
   onInspectTrace: (trace: SourceTrace) => void;
 }) {
@@ -468,7 +471,7 @@ export function ReportsView({
             className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs sm:text-sm font-medium cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>نسخه پشتیبان کامل</span>
+            <span>{fullBackup ? 'نسخه پشتیبان کامل' : 'خروجی اطلاعات من'}</span>
           </button>
         </div>
       </div>

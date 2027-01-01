@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { safeReadJson } from '../lib/http.ts';
 import { useI18n } from '../i18n/index.tsx';
 import type { UserAccount } from '../engine/types.ts';
+import { restoredNotice } from '../lib/backup.ts';
+import { RestoreBackupForm } from './RestoreBackupForm.tsx';
 
 export interface GateBusiness {
   id: string;
@@ -26,8 +28,8 @@ interface AuthGateProps {
   selectedId?: string;
   /** Set when a business is already open behind the gate, so switching can be called off. */
   onBack?: { label: string; run: () => void };
-  /** `registered` is true when this sign-in created the business, so its first-run setup can follow. */
-  onSignedIn: (token: string, user: UserAccount, info?: { registered: boolean }) => Promise<void>;
+  /** `registered` is true when this sign-in created the business, so its first-run setup can follow. `notice` is shown after opening. */
+  onSignedIn: (token: string, user: UserAccount, info?: { registered: boolean; notice?: string }) => Promise<void>;
 }
 
 const FIELD =
@@ -48,6 +50,7 @@ export function AuthGate({
 }: AuthGateProps) {
   const { t } = useI18n();
   const [registering, setRegistering] = useState(!hasBusinesses);
+  const [restoring, setRestoring] = useState(false);
   // Set once the server says this phone and password open several businesses (409).
   const [choices, setChoices] = useState<GateBusiness[] | null>(null);
   const businesses = choices ?? listed;
@@ -112,6 +115,24 @@ export function AuthGate({
     </label>
   );
 
+  if (restoring) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)]">
+        <div className="soft-card w-full max-w-md p-6 space-y-4">
+          <h1 className="text-xl font-bold">{t('بازگردانی از پشتیبان', 'Restore from a backup')}</h1>
+          <RestoreBackupForm
+            onRestored={(business) =>
+              onSignedIn(business.token, business.user, { registered: false, notice: restoredNotice(business) })
+            }
+          />
+          <button type="button" onClick={() => setRestoring(false)} className={`w-full ${QUIET}`}>
+            {t('برگشت', 'Back')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)]">
       <form onSubmit={submit} className="soft-card w-full max-w-md p-6 space-y-4">
@@ -175,6 +196,15 @@ export function AuthGate({
           )}
         </div>
 
+        {registering && registrationOpen && (
+          <button
+            type="button"
+            onClick={() => setRestoring(true)}
+            className="w-full min-h-[44px] text-xs text-[var(--text-secondary)] cursor-pointer"
+          >
+            {t('بازگردانی از فایل پشتیبان', 'Restore from a backup file')}
+          </button>
+        )}
         {hasBusinesses && registrationOpen && (
           <button
             type="button"

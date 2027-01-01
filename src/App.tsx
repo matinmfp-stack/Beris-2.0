@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { downloadBackup, downloadFile, restoredNotice } from './lib/backup.ts';
 import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
 import { isHighValueDocument } from './engine/riskThresholds.ts';
@@ -1551,6 +1552,7 @@ export default function App() {
               showToast(err instanceof Error ? err.message : 'خطا در اتصال');
             }
             setAuthGate(null);
+            if (info?.notice) showToast(info.notice);
           }}
         />
       </I18nContext.Provider>
@@ -2701,17 +2703,13 @@ export default function App() {
                       onRefreshWorkspace={async () => {
                         await fetchWorkspace(token);
                       }}
+                      fullBackup={currentUser.role === 'owner'}
                       onDownloadBackup={() => {
-                        fetch('/api/backup/export', { headers: { Authorization: `Bearer ${token}` } })
-                          .then((r) => r.blob())
-                          .then((blob) => {
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `backup-${workspace.business.id}.json`;
-                            a.click();
-                            URL.revokeObjectURL(url);
-                          });
+                        // Only the owner may take everything; the accountant gets what their screens show.
+                        (currentUser.role === 'owner'
+                          ? downloadBackup(token)
+                          : downloadFile('/api/backup/export', token, 'beris-data.json')
+                        ).catch((err) => showToast(err instanceof Error ? err.message : 'فایل ساخته نشد.'));
                       }}
                     />
                   </div>
@@ -2888,6 +2886,12 @@ export default function App() {
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'خطا در ایجاد کسب‌وکار');
                           }
+                        }}
+                        onRestored={async (business) => {
+                          applySession(business.token, business.user);
+                          await fetchWorkspace(business.token);
+                          navigateTo('home');
+                          showToast(restoredNotice(business));
                         }}
                         onImportCsvRows={async (kind, rows) => {
                           if (isOffline) {

@@ -19,7 +19,7 @@ function addColumnIfMissing(db: DatabaseSync, table: string, column: string, def
   }
 }
 
-const MIGRATIONS: Migration[] = [
+export const MIGRATIONS: Migration[] = [
   {
     id: 1,
     name: '001_initial_tables',

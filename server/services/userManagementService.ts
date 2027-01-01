@@ -22,7 +22,7 @@ function assertOwner(db: DatabaseSync, actor: LifecycleActor): void {
   }
 }
 
-function assertPassword(password: unknown): string {
+export function assertPassword(password: unknown): string {
   const value = typeof password === 'string' ? password : '';
   if (value.length < MIN_PASSWORD_LENGTH) {
     throw new HttpServiceError(400, 'رمز عبور باید حداقل ۶ کاراکتر باشد.');
