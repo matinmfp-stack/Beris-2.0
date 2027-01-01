@@ -703,7 +703,7 @@ export function computeFourBucketStock(
 
   const rows: FourBucketStockRow[] = products.filter((p) => !isService(p)).map((p) => {
     const onHandQty = Math.max(0, stockByProduct ? (stockByProduct.get(p.id) ?? 0) : p.stockQty);
-    const unsellableQty = Math.min(onHandQty, unsellableByProduct.get(p.id) ?? 0);
+    const unsellableQty = unsellableByProduct.get(p.id) ?? 0;
     const reservedQty = reservedByProduct.get(p.id) ?? 0;
     const quarantinedQty = quarantinedByProduct.get(p.id) ?? 0;
     const inTransitQty = inTransitByProduct.get(p.id) ?? 0;

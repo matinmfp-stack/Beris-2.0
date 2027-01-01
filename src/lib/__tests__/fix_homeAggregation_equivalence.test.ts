@@ -80,6 +80,8 @@ function createFixture(): WorkspaceSnapshot {
       { id: 'b_4', businessId: 'biz_eq', productId: 'prd_3', warehouseId: 'wh_2', lotNumber: 'L-4', mfgDateIso: '2026-01-01', expiryDateIso: '2026-12-29', qtyOnHand: 9, costPriceRial: T(30_000), recallStatus: 'active', createdAt: '2026-01-01' },
     ],
     inventoryMovements: [],
+    // STK-10: what is reserved comes from the orders, as the server sends it; a draft invoice no longer counts.
+    stockClaims: [{ productId: 'prd_2', warehouseId: 'wh_1', reservedQty: 4, quarantinedQty: 0, onTheWayQty: 0 }],
     contracts: [],
     invoices: [
       invoice({ id: 'inv_d1', number: 'INV-101', type: 'sale', status: 'draft', partyId: 'p_1', partyName: 'کلینیک نور', issueDateIso: '2026-12-19', dueDateIso: '2026-12-25', warehouseId: 'wh_1', grandTotalRial: T(2_000_000), remainingCreditRial: T(2_000_000), lines: [{ productId: 'prd_2', description: 'دستکش', qty: 4, unit: 'جعبه', unitPriceRial: T(500_000), discountRial: 0, grossRial: T(2_000_000), netRial: T(2_000_000) }] }),
@@ -153,8 +155,8 @@ const WAREHOUSES = ['all', 'wh_1', 'wh_2'];
 
 /**
  * The golden file stays as it was written and is never committed again (see docs/HANDOFF.md), so wording
- * corrected since then is put back before comparing. The figure behind it is checked in
- * `homeAggregation_figures.test.ts` (SAL-08).
+ * corrected since then is put back before comparing. The figures behind it are checked in
+ * `homeAggregation_figures.test.ts` (SAL-08) and `stockBuckets.test.ts` (STK-10).
  */
 function asFirstWritten<T extends ReturnType<typeof buildHomeDataBundle>>(bundle: T): T {
   for (const insight of bundle.insights) {
@@ -162,6 +164,18 @@ function asFirstWritten<T extends ReturnType<typeof buildHomeDataBundle>>(bundle
       expect(insight.trace.formula).toBe('جمع بخش سررسیدگذشتهٔ مانده هر مشتری');
       insight.trace.formula = 'جمع مانده بدهکاری طرف‌حساب‌های دارای maxOverdueDays > 0';
     }
+  }
+  for (const kpi of bundle.kpis) {
+    if (kpi.id === 'kpi_available_stock' && kpi.trace) {
+      expect(kpi.trace.formula).toContain('موجودی انبار − رزرو سفارش‌ها − بچ‌های منقضی یا فراخوان‌شده');
+      kpi.formulaFa = 'موجودی فیزیکی − رزروشده − قرنطینه (محاسبه ۴گانه انبار)';
+      kpi.formulaEn = 'Physical stock - reserved - quarantined (4-bucket engine)';
+      kpi.dataSourcesFa = ['کاتالوگ کالا', 'بچ‌های انبار', 'پیش‌نویس/سفارش‌های باز'];
+      kpi.dataSourcesEn = ['Products catalog', 'Warehouse batches', 'Open orders'];
+      kpi.trace.label = 'موجودی قابل فروش ۴گانه';
+      kpi.trace.formula = 'جمع (موجودی فیزیکی − رزروشده − قرنطینه) روی تمام کالاهای مجاز';
+    }
+    if (kpi.trace?.details) kpi.trace.details = kpi.trace.details.map((d) => d.replace('منقضی، فراخوان یا در انتظار کنترل کیفیت:', 'موجودی قرنطینه‌شده فعلی:'));
   }
   return bundle;
 }

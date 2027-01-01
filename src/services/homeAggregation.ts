@@ -447,7 +447,7 @@ export function buildHomeDataBundle(
   if (isInventoryRole) {
     const fourBucketStock = stockBuckets(workspace, asOfIso, activeWarehouseId);
     const totalAvailableToSell = hasProducts ? fourBucketStock.totalAvailableToSellQty : null;
-    const totalQuarantinedQty = hasProducts ? fourBucketStock.totalQuarantinedQty : null;
+    const totalHeldBackQty = hasProducts ? fourBucketStock.totalUnsellableQty + fourBucketStock.totalQuarantinedQty : null;
     pushKpi({
       id: 'kpi_available_stock',
       domain: 'inventory',
@@ -558,7 +558,7 @@ export function buildHomeDataBundle(
         label: 'بچ‌های نزدیک انقضا',
         formula: 'پایش تاریخ انقضای بچ‌ها در افق ۶۰ روزه با اولویت خروج FEFO',
         documentIds: expiringBatches.slice(0, 5).map((e) => e.batch.lotNumber),
-        details: [`موجودی قرنطینه‌شده فعلی: ${countText(totalQuarantinedQty, 'fa')}`],
+        details: [`منقضی، فراخوان یا در انتظار کنترل کیفیت: ${countText(totalHeldBackQty, 'fa')}`],
         timestampIso: lastUpdatedIso,
       },
     });
