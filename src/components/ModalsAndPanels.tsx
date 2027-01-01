@@ -30,7 +30,7 @@ import { ChequeBounceForm, ChequeReturnForm, type ChequeBounce } from './ChequeB
 import { ReverseWithReason } from './ReverseWithReason.tsx';
 import { chequeClearedQuestion, chequeStatusLabel, chequeStepBackNote } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
-import { wasSentBack } from '../engine/approvals.ts';
+import { wasSentBack, type HeldDrafts } from '../engine/approvals.ts';
 import { invoiceStages } from '../engine/documentStages.ts';
 import { DocumentStages } from './os/DocumentStages.tsx';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
@@ -62,6 +62,7 @@ interface DetailPanelProps {
   products?: Product[];
   /** Names of who made and approved a document. */
   users?: Array<Pick<UserAccount, 'id' | 'name'>>;
+  heldDrafts?: HeldDrafts;
 }
 
 export function DetailPanel({
@@ -78,7 +79,9 @@ export function DetailPanel({
   onReverseInvoice,
   products,
   users,
+  heldDrafts,
 }: DetailPanelProps) {
+  const held = item?.kind === 'invoice' ? heldDrafts?.[item.invoice.id] : undefined;
   const [endorsePartyId, setEndorsePartyId] = useState(parties.find((p) => p.type === 'supplier')?.id ?? parties[0]?.id ?? '');
   const { run: runOnce, isBusy: isRunning } = useAsyncAction();
   const [chequeError, setChequeError] = useState<{ checkId: string; message: string } | null>(null);
@@ -419,7 +422,12 @@ export function DetailPanel({
                   </div>
                 )}
                 {item.invoice.status === 'draft' && <SaleCreditLine sale={{ invoiceId: item.invoice.id }} />}
-                {item.invoice.status === 'draft' && !wasSentBack(item.invoice) && (item.invoice.docKind ?? 'invoice') === 'invoice' && (
+                {held && (
+                  <p role="note" className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs leading-relaxed text-[var(--text-secondary)]">
+                    منتظر تأیید همکار: {held.reasonFa}
+                  </p>
+                )}
+                {item.invoice.status === 'draft' && !held && !wasSentBack(item.invoice) && (item.invoice.docKind ?? 'invoice') === 'invoice' && (
                   <button
                     type="button"
                     onClick={() => onConfirmDraft(item.invoice.id)}

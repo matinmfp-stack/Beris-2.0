@@ -340,7 +340,12 @@ export function InvoicesListView({
                       فرستادن دوباره برای تأیید
                     </button>
                   )}
-                  {inv.status === 'draft' && !wasSentBack(inv) && (
+                  {inv.status === 'draft' && workspace.heldDrafts?.[inv.id] && (
+                    <span className="text-xs text-[var(--text-secondary)]" title={workspace.heldDrafts[inv.id].reasonFa}>
+                      {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل با همکار مجاز' : 'منتظر تأیید همکار'}
+                    </span>
+                  )}
+                  {inv.status === 'draft' && !wasSentBack(inv) && !workspace.heldDrafts?.[inv.id] && (
                     <button
                       type="button"
                       onClick={(e) => {

@@ -23,6 +23,7 @@ import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
 import { listStockClaims } from './stockClaimsService.ts';
 import { withoutCost } from './costVisibility.ts';
+import { heldDraftsFor } from './heldDraftService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -397,6 +398,7 @@ export function getUserScopedWorkspaceSnapshot(
     stockClaims,
     contracts,
     invoices,
+    heldDrafts: heldDraftsFor(targetDb, actor, invoices, authContext),
     checks,
     expenses,
     journalEntries,

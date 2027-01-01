@@ -12,6 +12,14 @@ export function awaitsApproval(inv: Pick<InvoiceRecord, 'status' | 'docKind' | '
   );
 }
 
+/** Drafts this person sees but may not post, by id, with what the server would answer. */
+export type HeldDrafts = Record<string, { reasonFa: string; mayDiscard: boolean }>;
+
+/** A draft that waits for this very person, not for a colleague. */
+export function waitsForMe(inv: Pick<InvoiceRecord, 'id' | 'status' | 'docKind' | 'approval'>, held: HeldDrafts | undefined): boolean {
+  return awaitsApproval(inv) && !held?.[inv.id];
+}
+
 /** Returned or rejected: waits for its maker to send it again or drop it. */
 export function wasSentBack(inv: Pick<InvoiceRecord, 'status' | 'approval'>): boolean {
   return inv.status === 'rejected' || (inv.status === 'draft' && inv.approval?.status === 'returned');

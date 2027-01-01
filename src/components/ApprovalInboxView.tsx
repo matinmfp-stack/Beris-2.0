@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { invoiceStages } from '../engine/documentStages.ts';
-import { awaitsApproval } from '../engine/approvals.ts';
+import { awaitsApproval, type HeldDrafts } from '../engine/approvals.ts';
 import { computeLiquiditySummary, getCheckReminderStage } from '../engine/accounting.ts';
 import { INVOICE_TYPE_FA, invoiceEffect } from '../engine/invoiceEffect.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
@@ -37,7 +37,8 @@ export type ApprovalFilterId =
   | 'draft_invoice'
   | 'ocr_review'
   | 'pod_handoff'
-  | 'check_alert';
+  | 'check_alert'
+  | 'others';
 
 interface UnifiedApprovalItem {
   id: string;
@@ -51,6 +52,8 @@ interface UnifiedApprovalItem {
   stageLabel: string;
   trace: SourceTrace;
   invoice?: InvoiceRecord;
+  /** Somebody else has to post it: why, and whether this person may still drop it. */
+  held?: HeldDrafts[string];
   ocr?: OcrReviewItem;
   handoff?: PodHandoffItem;
   podName?: string;
@@ -115,13 +118,14 @@ export function ApprovalInboxView({
 
   const approvalLimitRial = workspace.activeUserPolicy?.approvalLimitRial ?? Number.MAX_SAFE_INTEGER;
 
-  const items = useMemo<UnifiedApprovalItem[]>(() => {
+  const everything = useMemo<UnifiedApprovalItem[]>(() => {
     const list: UnifiedApprovalItem[] = [];
 
     // 1. Draft invoices awaiting human confirmation
     for (const inv of workspace.invoices) {
       // Quotes, proformas and orders are converted from the invoices page; a returned draft is with its maker.
       if (!awaitsApproval(inv)) continue;
+      const held = workspace.heldDrafts?.[inv.id];
       const overPolicyLimit = inv.grandTotalRial > approvalLimitRial;
       const overLiquid = liquidNowRial !== null && -invoiceEffect(inv, null).cashDeltaRial > liquidNowRial;
       const highRisk = overPolicyLimit || overLiquid || isHighValueDocument(inv.grandTotalRial);
@@ -140,9 +144,10 @@ export function ApprovalInboxView({
         subtitle: `${inv.type === 'sale' ? t('پیش‌نویس فروش', 'Sale draft') : inv.type === 'purchase' ? t('پیش‌نویس خرید', 'Purchase draft') : t('پیش‌نویس مرجوعی', 'Return draft')} · ${jalaliDateLabel(inv.issueDateIso)}`,
         amountRial: inv.grandTotalRial,
         highRisk,
-        riskReason,
-        stageLabel: t('در انتظار تأیید', 'Pending Approval'),
+        riskReason: held ? undefined : riskReason,
+        stageLabel: held ? t('منتظر تأیید همکار', 'With a colleague') : t('در انتظار تأیید', 'Pending Approval'),
         invoice: inv,
+        held,
         trace: {
           label: `${t('پیش‌نویس فاکتور', 'Draft Invoice')} ${inv.number}`,
           formula: t(
@@ -309,6 +314,7 @@ export function ApprovalInboxView({
     return list.sort((a, b) => Number(b.highRisk) - Number(a.highRisk));
   }, [
     workspace.invoices,
+    workspace.heldDrafts,
     workspace.reviewQueue,
     workspace.workPods,
     workspace.checks,
@@ -320,6 +326,10 @@ export function ApprovalInboxView({
     t,
     fmtNum,
   ]);
+
+  // What waits for a colleague is kept apart: it can be followed here, but it is not this person's work.
+  const items = useMemo(() => everything.filter((i) => !i.held), [everything]);
+  const withOthers = useMemo(() => everything.filter((i) => i.held), [everything]);
 
   const counts = useMemo(
     () => ({
@@ -335,9 +345,10 @@ export function ApprovalInboxView({
 
   const visibleItems = useMemo(() => {
     if (filter === 'all') return items;
+    if (filter === 'others') return withOthers;
     if (filter === 'high_risk') return items.filter((i) => i.highRisk);
     return items.filter((i) => i.kind === filter);
-  }, [items, filter]);
+  }, [items, withOthers, filter]);
 
   const totalPages = Math.max(1, Math.ceil(visibleItems.length / APPROVAL_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -409,6 +420,7 @@ export function ApprovalInboxView({
     { id: 'ocr_review', label: t('اسناد OCR', 'OCR Reviews'), count: counts.ocr_review },
     { id: 'pod_handoff', label: t('تحویل‌های تیم', 'Team Handoffs'), count: counts.pod_handoff },
     { id: 'check_alert', label: t('چک‌ها', 'Checks'), count: counts.check_alert },
+    ...(withOthers.length > 0 ? [{ id: 'others' as const, label: t('منتظر همکار', 'With a colleague'), count: withOthers.length }] : []),
   ];
 
   const renderIcon = (kind: UnifiedApprovalItem['kind']) => {
@@ -549,6 +561,7 @@ export function ApprovalInboxView({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-secondary)] line-clamp-1">{item.subtitle}</p>
+                      {item.held && <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{item.held.reasonFa}</p>}
                       {item.riskReason && (
                         <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-warning)]">
                           {item.lockedManual ? (
@@ -576,6 +589,7 @@ export function ApprovalInboxView({
                   <div className="flex flex-wrap items-center gap-2">
                     {item.kind === 'draft_invoice' && item.invoice && (
                       <>
+                        {(!item.held || item.held.mayDiscard) && (
                         <ConfirmAction
                           disabled={isBusy}
                           question={t(`پیش‌نویس ${item.invoice.number} «${item.invoice.partyName}» حذف شود؟`, `Delete draft ${item.invoice.number}?`)}
@@ -586,6 +600,8 @@ export function ApprovalInboxView({
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{t('حذف', 'Discard')}</span>
                         </ConfirmAction>
+                        )}
+                        {!item.held && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -595,6 +611,7 @@ export function ApprovalInboxView({
                           <CheckCircle2 className="w-4 h-4" />
                           <span>{t('تأیید و ثبت', 'Approve & Post')}</span>
                         </button>
+                        )}
                       </>
                     )}
 

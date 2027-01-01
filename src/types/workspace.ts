@@ -1,4 +1,5 @@
 import type { EffectivePermissionContext } from '../engine/authorization.ts';
+import type { HeldDrafts } from '../engine/approvals.ts';
 import type {
   PayrollRun,
   RoleWorkspaceConfig,
@@ -56,6 +57,8 @@ export interface WorkspaceSnapshot {
   parties: Party[];
   /** Balances worked out by the server for somebody who does not see the journal; a party not listed has a balance that is not theirs to see. */
   partyBalances?: PartyBalanceSummary[];
+  /** Drafts on this person's screen that somebody else has to post; absent when there is none. */
+  heldDrafts?: HeldDrafts;
   partyActivities?: PartyActivity[];
   products: Product[];
   productSuppliers?: ProductSupplierLink[];

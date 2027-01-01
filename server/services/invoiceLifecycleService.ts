@@ -13,6 +13,7 @@ import {
   serviceSaleRial,
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
+import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
 import { freeOfChargeLines } from '../../src/engine/approvals.ts';
 import { overCreditFa, saleCredit, type SaleCredit } from '../../src/engine/saleCredit.ts';
 import { addDaysIso, todayIsoDate } from '../../src/engine/jalali.ts';
@@ -2759,6 +2760,20 @@ export function resolveReviewItemTx(
 }
 
 /** Drops a draft. Posted documents are never deleted; they are reversed. */
+/** Whoever keeps the journal drops any draft; a seller only their own sales and their own customers'. */
+export function mayDiscardDraft(
+  auth: EffectivePermissionContext,
+  userId: string,
+  draft: { type: InvoiceType; createdBy: string; seller: string | null }
+): boolean {
+  if (auth.permissions.includes('finance.journal.create')) return true;
+  return (
+    auth.permissions.includes('sales.invoice.create') &&
+    (draft.type === 'sale' || draft.type === 'sale_return') &&
+    (draft.createdBy === userId || draft.seller === userId)
+  );
+}
+
 export function discardDraftInvoiceTx(db: DatabaseSync, actor: LifecycleActor, invoiceId: string): { ok: true } {
   return runInTransaction(db, () => {
     const row = db
@@ -2774,10 +2789,7 @@ export function discardDraftInvoiceTx(db: DatabaseSync, actor: LifecycleActor, i
     const auth = assertActorPermission(
       db, actor, ['finance.journal.create', 'sales.invoice.create'], {}, 'نقش شما مجوز لغو پیش‌نویس را ندارد.'
     );
-    const isOwnSale =
-      (row.type === 'sale' || row.type === 'sale_return') &&
-      (row.created_by === actor.userId || row.seller === actor.userId);
-    if (!auth.permissions.includes('finance.journal.create') && !isOwnSale) {
+    if (!mayDiscardDraft(auth, actor.userId, { type: row.type, createdBy: row.created_by, seller: row.seller })) {
       throw new HttpServiceError(403, 'فقط پیش‌نویس فروش خودتان یا مشتری تخصیص‌یافته به شما قابل لغو است.');
     }
     if (row.status !== 'draft' && row.status !== 'rejected') {

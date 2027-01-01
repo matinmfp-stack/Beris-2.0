@@ -47,7 +47,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
-import { awaitsApproval } from './engine/approvals.ts';
+import { waitsForMe } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
@@ -1529,6 +1529,7 @@ export default function App() {
   const prefersReducedMotion = useReducedMotion();
   const wsJournalEntries = workspace?.journalEntries;
   const wsInvoices = workspace?.invoices;
+  const wsHeldDrafts = workspace?.heldDrafts;
   const wsChecks = workspace?.checks;
   const wsReviewQueue = workspace?.reviewQueue;
   const scannedId = capsuleEvent?.id.startsWith(SCANNED) ? capsuleEvent.id.slice(SCANNED.length) : null;
@@ -1576,7 +1577,7 @@ export default function App() {
       else if (c.status === 'bounced') bouncedChecks++;
     }
     let draftInvoices = 0;
-    for (const i of wsInvoices ?? []) if (awaitsApproval(i)) draftInvoices++;
+    for (const i of wsInvoices ?? []) if (waitsForMe(i, wsHeldDrafts)) draftInvoices++;
     let openApprovalHandoffs = 0;
     for (const pod of wsWorkPods ?? []) {
       for (const item of pod.items) {
@@ -1591,7 +1592,7 @@ export default function App() {
       }
     }
     return { pendingReviews, dueSoonChecks, bouncedChecks, draftInvoices, openApprovalHandoffs };
-  }, [wsReviewQueue, wsChecks, wsInvoices, wsWorkPods]);
+  }, [wsReviewQueue, wsChecks, wsInvoices, wsHeldDrafts, wsWorkPods]);
 
   const unreadNotificationCount = useMemo(
     () => workNotifications.filter((notification) => !notification.isRead).length,
@@ -3165,6 +3166,7 @@ export default function App() {
 
         {/* DETAIL PANEL (Checks & Invoices only; traces use SourceTraceTimelineSheet) */}
         <DetailPanel
+          heldDrafts={workspace.heldDrafts}
           item={detailItem?.kind === 'trace' ? null : detailItem}
           parties={workspace.parties}
           checks={workspace.checks}

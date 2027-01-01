@@ -90,7 +90,15 @@ export function assertActorPermission(
   target: ScopeCheckTarget = {},
   messageFa?: string
 ): EffectivePermissionContext {
-  const ctx = resolveActorAuth(db, actor);
+  return assertGranted(resolveActorAuth(db, actor), permissions, target, messageFa);
+}
+
+function assertGranted(
+  ctx: EffectivePermissionContext,
+  permissions: GranularPermission | readonly GranularPermission[],
+  target: ScopeCheckTarget = {},
+  messageFa?: string
+): EffectivePermissionContext {
   const list = typeof permissions === 'string' ? [permissions] : permissions;
   const decisions = list.map((p) => evaluateGranularPermission(ctx, p, target));
   if (!decisions.some((d) => d.allowed)) {
@@ -269,7 +277,8 @@ export function assertActorPolicy(
   db: DatabaseSync,
   actor: LifecycleActor,
   ctx: EffectivePermissionContext,
-  input: { amountRial?: number; warehouseId?: string; customerGroupId?: string; action: 'create_draft' | 'approve_posting' }
+  input: { amountRial?: number; warehouseId?: string; customerGroupId?: string; action: 'create_draft' | 'approve_posting' },
+  options: { atAnyHour?: boolean } = {}
 ): { requiresSecondApprover: boolean } {
   const policy = loadUserPolicyRow(db, actor.businessId, actor.userId);
   if (!policy) {
@@ -282,7 +291,7 @@ export function assertActorPolicy(
       ...policy,
       role: ctx.isOwnerOrAdmin ? 'admin' : ctx.activeRoles.includes('accountant') ? 'accountant' : policy.role,
       approvalLimitRial: ctx.limits.approvalLimitRial,
-      canOverrideAfterHours: ctx.limits.canOverrideAfterHours,
+      canOverrideAfterHours: options.atAnyHour === true || ctx.limits.canOverrideAfterHours,
     },
     ...input,
   });
@@ -303,21 +312,22 @@ export function assertActorPolicy(
 export function authorizeInvoicePosting(
   db: DatabaseSync,
   actor: LifecycleActor,
-  input: InvoiceAuthorizationInput & { creatorUserId: string }
+  input: InvoiceAuthorizationInput & { creatorUserId: string },
+  /** For telling beforehand, many at a time, who may post: rights already looked up, and the clock left out. */
+  asking: { ctx?: EffectivePermissionContext; atAnyHour?: boolean } = {}
 ): SodException | null {
-  const ctx = assertActorPermission(
-    db,
-    actor,
+  const ctx = assertGranted(
+    asking.ctx ?? resolveActorAuth(db, actor),
     invoiceConfirmPermissions(input.type),
     {},
-    'نقش شما مجوز ثبت قطعی این سند را ندارد؛ آن را به‌صورت پیش‌نویس ثبت کنید تا مالک یا حسابدار تأیید کند.'
+    'نقش شما مجوز ثبت قطعی این سند را ندارد؛ پیش‌نویس آن را مالک یا حسابدار تأیید و ثبت می‌کند.'
   );
   const { requiresSecondApprover } = assertActorPolicy(db, actor, ctx, {
     amountRial: input.amountRial,
     warehouseId: input.warehouseId,
     customerGroupId: input.type === 'sale' ? input.customerGroupId : undefined,
     action: 'approve_posting',
-  });
+  }, { atAnyHour: asking.atAnyHour });
   if (requiresSecondApprover && !ctx.isOwnerOrAdmin && input.creatorUserId === actor.userId) {
     throw new HttpServiceError(403, 'این مبلغ طبق سیاست دسترسی شما به تأیید نفر دوم نیاز دارد.', {
       requiresEscalation: true,

@@ -1380,6 +1380,9 @@ export function TodayPulseView({
                   </div>
                 </button>
                 <div className="flex items-center gap-2 shrink-0">
+                  {workspace.heldDrafts?.[inv.id] ? (
+                    <span className="text-xs text-[var(--text-secondary)]" title={workspace.heldDrafts[inv.id].reasonFa}>منتظر تأیید همکار</span>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmingInvoice(inv)}
@@ -1387,6 +1390,8 @@ export function TodayPulseView({
                   >
                     تأیید و ثبت
                   </button>
+                  )}
+                  {(workspace.heldDrafts?.[inv.id]?.mayDiscard ?? true) && (
                   <ConfirmAction
                     question={`پیش‌نویس ${inv.number} «${inv.partyName}» حذف شود؟`}
                     confirmLabel="بله، حذف شود"
@@ -1395,6 +1400,7 @@ export function TodayPulseView({
                   >
                     حذف
                   </ConfirmAction>
+                  )}
                 </div>
               </div>
             ) : (

@@ -405,7 +405,7 @@ export function buildHomeDataBundle(
   }
 
   const pendingReviews = workspace.reviewQueue.filter((r) => r.status === 'pending');
-  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft' && !wasSentBack(i));
+  const draftInvoices = scopedInvoices.filter((i) => i.status === 'draft' && !wasSentBack(i) && !workspace.heldDrafts?.[i.id]);
   const lowStockProducts = workspace.products.filter(isLowStock);
   const matchIssues = needsMatchIssues ? performThreeWayMatch(scopedInvoices, workspace.products) : [];
   const scopedBatches =
@@ -1734,16 +1734,19 @@ export function buildPersonalWorkspaceBundle(params: {
     if (inv.createdBy !== currentUserId) {
       continue;
     }
+    const held = workspace.heldDrafts?.[inv.id];
     tasks.push({
       id: `task_inv_${inv.id}`,
       source: 'draft_invoice',
       titleFa: sentBack
         ? `${inv.number} (${inv.partyName}) ${inv.status === 'rejected' ? 'رد شد' : 'برای اصلاح برگشت'}: ${inv.approval?.reason ?? ''}`
-        : `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
+        : held
+          ? `${inv.number} (${inv.partyName}) منتظر تأیید همکار است`
+          : `بازبینی پیش‌نویس ${inv.number} (${inv.partyName})`,
       metaFa: `${jalaliDateLabel(inv.issueDateIso)} · ${formatToman(inv.grandTotalRial)}`,
       dueDateIso: inv.dueDateIso,
-      severity: 'high',
-      bucket: diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
+      severity: held ? 'low' : 'high',
+      bucket: !held && diffDaysIso(inv.dueDateIso, asOfIso) > 0 ? 'overdue' : 'waiting',
       isCompleted: false,
       amountRial: inv.grandTotalRial,
       target: { pillar: 'workflow', subTarget: !sentBack ? 'approvals' : inv.type.startsWith('purchase') ? 'purchases' : 'sales' },
@@ -1822,7 +1825,8 @@ export function buildPersonalWorkspaceBundle(params: {
   };
 
   for (const inv of workspace.invoices.filter((i) => i.status === 'draft' && !wasSentBack(i)).slice(0, 5)) {
-    const auth = canUserApproveAmount(inv.grandTotalRial);
+    const held = workspace.heldDrafts?.[inv.id];
+    const auth = held ? { ok: false, reason: held.reasonFa } : canUserApproveAmount(inv.grandTotalRial);
     approvals.push({
       id: `app_inv_${inv.id}`,
       kind: 'draft_invoice',
