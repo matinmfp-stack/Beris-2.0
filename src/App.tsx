@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { downloadBackup, downloadFile, restoredNotice } from './lib/backup.ts';
 import { signOut } from './lib/signOut.ts';
 import { createRetryKeys, isAnswerLost } from './lib/retryKeys.ts';
@@ -94,6 +94,7 @@ import type { SimpleRun, SimpleTabId } from './components/simple/simpleHubModel.
 import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
 import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
+import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
@@ -108,89 +109,89 @@ import type {
 import { roleLabelFa } from './engine/auditText';
 import { SetupWizard } from './components/setup/SetupWizard.tsx';
 
-const AccountantView = lazy(() =>
+const AccountantView = lazyScreen(() =>
   import('./components/AccountantView.tsx').then((m) => ({ default: m.AccountantView }))
 );
-const ApprovalInboxView = lazy(() =>
+const ApprovalInboxView = lazyScreen(() =>
   import('./components/ApprovalInboxView.tsx').then((m) => ({ default: m.ApprovalInboxView }))
 );
-const AnalyticsCenterView = lazy(() =>
+const AnalyticsCenterView = lazyScreen(() =>
   import('./components/AnalyticsCenterView.tsx').then((m) => ({ default: m.AnalyticsCenterView }))
 );
-const AssistantWorkspaceView = lazy(() =>
+const AssistantWorkspaceView = lazyScreen(() =>
   import('./components/AssistantWorkspaceView.tsx').then((m) => ({ default: m.AssistantWorkspaceView }))
 );
-const ChecksView = lazy(() =>
+const ChecksView = lazyScreen(() =>
   import('./components/ChecksView.tsx').then((m) => ({ default: m.ChecksView }))
 );
-const CommandModulesBrowser = lazy(() =>
+const CommandModulesBrowser = lazyScreen(() =>
   import('./components/CommandModulesBrowser.tsx').then((m) => ({ default: m.CommandModulesBrowser }))
 );
-const EnterpriseOpsView = lazy(() =>
+const EnterpriseOpsView = lazyScreen(() =>
   import('./components/enterprise/EnterpriseOpsView.tsx').then((m) => ({ default: m.EnterpriseOpsView }))
 );
-const AiInlineConversationPanel = lazy(() =>
+const AiInlineConversationPanel = lazyScreen(() =>
   import('./components/os/AiInlineConversationPanel.tsx').then((m) => ({ default: m.AiInlineConversationPanel }))
 );
-const MyDeskView = lazy(() =>
+const MyDeskView = lazyScreen(() =>
   import('./components/MyDeskView.tsx').then((m) => ({ default: m.MyDeskView }))
 );
-const OperationsStockAndMatchPanel = lazy(() =>
+const OperationsStockAndMatchPanel = lazyScreen(() =>
   import('./components/OperationsStockAndMatchPanel.tsx').then((m) => ({ default: m.OperationsStockAndMatchPanel }))
 );
-const GovernanceIntelligencePanel = lazy(() =>
+const GovernanceIntelligencePanel = lazyScreen(() =>
   import('./components/GovernanceIntelligencePanel.tsx').then((m) => ({ default: m.GovernanceIntelligencePanel }))
 );
-const HrAndAssetsView = lazy(() =>
+const HrAndAssetsView = lazyScreen(() =>
   import('./components/HrAndAssetsView.tsx').then((m) => ({ default: m.HrAndAssetsView }))
 );
-const ImportWizardModal = lazy(() =>
-  import('./components/ImportWizardModal.tsx').then((m) => ({ default: m.ImportWizardModal }))
+const ImportWizardModal = lazyScreen(() =>
+  import('./components/ImportWizardModal.tsx').then((m) => ({ default: m.ImportWizardModal })), { dialog: true }
 );
-const HistoricalDocumentIntakeModal = lazy(() =>
-  import('./components/HistoricalDocumentIntakeModal.tsx').then((m) => ({ default: m.HistoricalDocumentIntakeModal }))
+const HistoricalDocumentIntakeModal = lazyScreen(() =>
+  import('./components/HistoricalDocumentIntakeModal.tsx').then((m) => ({ default: m.HistoricalDocumentIntakeModal })), { dialog: true }
 );
-const WorkbookIntelligenceModal = lazy(() =>
-  import('./components/WorkbookIntelligenceModal.tsx').then((m) => ({ default: m.WorkbookIntelligenceModal }))
+const WorkbookIntelligenceModal = lazyScreen(() =>
+  import('./components/WorkbookIntelligenceModal.tsx').then((m) => ({ default: m.WorkbookIntelligenceModal })), { dialog: true }
 );
-const InvoicesListView = lazy(() =>
+const InvoicesListView = lazyScreen(() =>
   import('./components/InvoicesAndInventoryView.tsx').then((m) => ({ default: m.InvoicesListView }))
 );
-const PartiesView = lazy(() =>
+const PartiesView = lazyScreen(() =>
   import('./components/PartiesView.tsx').then((m) => ({ default: m.PartiesView }))
 );
-const RecordedSettlements = lazy(() =>
+const RecordedSettlements = lazyScreen(() =>
   import('./components/SettlementList.tsx').then((m) => ({ default: m.RecordedSettlements }))
 );
-const PhotoReviewView = lazy(() =>
+const PhotoReviewView = lazyScreen(() =>
   import('./components/PhotoReviewView.tsx').then((m) => ({ default: m.PhotoReviewView }))
 );
-const PolicyManagerView = lazy(() =>
+const PolicyManagerView = lazyScreen(() =>
   import('./components/PolicyManagerView.tsx').then((m) => ({ default: m.PolicyManagerView }))
 );
-const PartyFormModal = lazy(() =>
-  import('./components/PartyFormModal.tsx').then((m) => ({ default: m.PartyFormModal }))
+const PartyFormModal = lazyScreen(() =>
+  import('./components/PartyFormModal.tsx').then((m) => ({ default: m.PartyFormModal })), { dialog: true }
 );
-const ProductFormModal = lazy(() =>
-  import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal }))
+const ProductFormModal = lazyScreen(() =>
+  import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal })), { dialog: true }
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyScreen(() =>
   import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
 );
-const SharedAccountantView = lazy(() =>
+const SharedAccountantView = lazyScreen(() =>
   import('./components/SharedAccountantView.tsx').then((m) => ({ default: m.SharedAccountantView }))
 );
-const WarehouseAndMedicalView = lazy(() =>
+const WarehouseAndMedicalView = lazyScreen(() =>
   import('./components/WarehouseAndMedicalView.tsx').then((m) => ({ default: m.WarehouseAndMedicalView }))
 );
-const WorkPodBoardView = lazy(() =>
+const WorkPodBoardView = lazyScreen(() =>
   import('./components/WorkPodBoardView.tsx').then((m) => ({ default: m.WorkPodBoardView }))
 );
-const WorkCenterView = lazy(() =>
+const WorkCenterView = lazyScreen(() =>
   import('./components/workcenter/WorkCenterView.tsx').then((m) => ({ default: m.WorkCenterView }))
 );
-const DailyClosingSheet = lazy(() =>
-  import('./components/experience/DailyClosingSheet.tsx').then((m) => ({ default: m.DailyClosingSheet }))
+const DailyClosingSheet = lazyScreen(() =>
+  import('./components/experience/DailyClosingSheet.tsx').then((m) => ({ default: m.DailyClosingSheet })), { dialog: true }
 );
 
 function ViewFallbackSkeleton() {
@@ -1574,6 +1575,13 @@ export default function App() {
         : null,
     [orgId, orgName, orgTradeSegment, orgDemoUnlocked]
   );
+  // Once the first page is up, the others are fetched quietly: a page opened later works without the internet (DSN-06).
+  // Only in the built app: in development every page would be compiled at once.
+  useEffect(() => {
+    if (!orgId || !import.meta.env.PROD || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const timer = window.setTimeout(() => void loadScreensAhead(), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [orgId]);
   const enabledModules = workspace?.business.settings.enabledModules ?? EMPTY_ENABLED_MODULES;
   const tradeWithoutGoods = workspace?.business.settings.trade?.withoutGoods === true;
   // What the menus are filtered by: the modules, plus a mark when the business keeps no goods.
@@ -2267,6 +2275,7 @@ export default function App() {
                 }
                 transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: 'easeOut' }}
               >
+                <ScreenBoundary>
                 {/* 1. HUB: HOME (Today Pulse) */}
                 {activePillar === 'home' && (
                   <TodayPulseView
@@ -3093,6 +3102,7 @@ export default function App() {
                     )}
                   </div>
                 )}
+                </ScreenBoundary>
               </motion.div>
             </AnimatePresence>
           </Suspense>
