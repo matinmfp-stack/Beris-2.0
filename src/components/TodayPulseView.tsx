@@ -40,6 +40,7 @@ import type { PodHandoffItem, RoleId } from '../engine/osContracts.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { isWithinShiftWindow, ROLE_WORKSPACES } from '../engine/policies.ts';
 import type { InvoiceRecord, SourceTrace } from '../engine/types.ts';
+import { INVOICE_TYPE_FA, invoiceEffect } from '../engine/invoiceEffect.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import {
@@ -1696,11 +1697,7 @@ export function TodayPulseView({
         }
       >
         {confirmingInvoice && (() => {
-          const isSale = confirmingInvoice.type === 'sale';
-          const cashPortion = confirmingInvoice.paidCashRial + confirmingInvoice.paidBankRial;
-          const liquidDelta =
-            cashPortion > 0 ? (isSale ? cashPortion : -cashPortion) : 0;
-          const totalUnits = confirmingInvoice.lines.reduce((s, l) => s + l.qty, 0);
+          const effect = invoiceEffect(confirmingInvoice, workspace.partyBalances ? null : liquidity?.totalLiquidRial ?? null);
           return (
             <div className="space-y-4">
               <div className="text-2xl font-bold tabular-nums text-[var(--brand-primary)]">
@@ -1709,14 +1706,10 @@ export function TodayPulseView({
 
               <InlineDecisionTwin
                 summary={{
-                  directionLabelFa: isSale ? 'فاکتور فروش' : 'فاکتور خرید',
-                  liquidDeltaRial: liquidDelta,
-                  projectedLiquidAfterRial: (liquidity?.totalLiquidRial ?? 0) + liquidDelta,
-                  inventoryDeltaLabelFa: `${isSale ? 'کاهش' : 'افزایش'} ${toPersianDigits(totalUnits)} واحد در انبار`,
-                  warningFa:
-                    liquidDelta === 0
-                      ? 'این سند به‌صورت نسیه یا چک ثبت می‌شود و فعلاً تغییر لحظه‌ای در موجودی نقد ایجاد نمی‌کند.'
-                      : undefined,
+                  directionLabelFa: INVOICE_TYPE_FA[confirmingInvoice.type],
+                  liquidDeltaRial: effect.cashDeltaRial,
+                  projectedLiquidAfterRial: effect.cashAfterRial,
+                  inventoryDeltaLabelFa: effect.stockFa,
                 }}
               />
 

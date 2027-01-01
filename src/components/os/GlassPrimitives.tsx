@@ -304,7 +304,8 @@ export function GlassSheet({
 
 export interface DecisionTwinSummary {
   liquidDeltaRial: number;
-  projectedLiquidAfterRial: number;
+  /** Null when this person does not see the books. */
+  projectedLiquidAfterRial: number | null;
   inventoryDeltaLabelFa?: string;
   warningFa?: string;
   directionLabelFa: string;
@@ -325,40 +326,41 @@ export function InlineDecisionTwin({ summary }: { summary: DecisionTwinSummary }
         <span className="text-[var(--text-secondary)]">{summary.directionLabelFa}</span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs tabular-nums">
+      <div className="grid grid-cols-1 gap-2 text-xs tabular-nums">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--text-secondary)] flex items-center gap-1">
-            {isPositive ? (
-              <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
-            ) : (
-              <ArrowUpRight className="w-3.5 h-3.5 text-[var(--status-danger)] shrink-0" />
-            )}
+            {summary.liquidDeltaRial !== 0 &&
+              (isPositive ? (
+                <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
+              ) : (
+                <ArrowUpRight className="w-3.5 h-3.5 text-[var(--status-danger)] shrink-0" />
+              ))}
             <span>تغییر نقدینگی</span>
           </span>
-          <span
-            className={`font-bold ${
-              isPositive ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'
-            }`}
-          >
-            {isPositive ? '+' : ''}
-            {formatToman(summary.liquidDeltaRial)}
-          </span>
+          {summary.liquidDeltaRial === 0 ? (
+            <span className="font-semibold text-end">نسیه یا چک؛ فعلاً پولی جابه‌جا نمی‌شود</span>
+          ) : (
+            <span className={`font-bold ${isPositive ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'}`}>
+              {isPositive ? '+' : ''}
+              {formatToman(summary.liquidDeltaRial)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--text-secondary)]">نقدینگی پس از ثبت</span>
-          <span className="font-bold text-[var(--text-primary)]">
-            {formatToman(summary.projectedLiquidAfterRial)}
+          <span className="font-bold text-[var(--text-primary)] text-end">
+            {summary.projectedLiquidAfterRial === null ? 'برای نقش شما نمایش داده نمی‌شود' : formatToman(summary.projectedLiquidAfterRial)}
           </span>
         </div>
 
         {summary.inventoryDeltaLabelFa && (
-          <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
             <span className="text-[var(--text-secondary)] flex items-center gap-1">
               <Package className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
               <span>اثر روی موجودی انبار</span>
             </span>
-            <span className="font-semibold text-[var(--text-primary)]">{summary.inventoryDeltaLabelFa}</span>
+            <span className="font-semibold text-[var(--text-primary)] text-end">{summary.inventoryDeltaLabelFa}</span>
           </div>
         )}
       </div>

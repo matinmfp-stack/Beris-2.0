@@ -1022,6 +1022,29 @@ describe('Spatial Future OS UX Components', () => {
     });
   });
 
+  it('SHL-14: the review says what is really paid, and no balance to someone without the books', () => {
+    const fixture = createSpatialFixture();
+    const sale = { ...fixture.invoices.find((inv) => inv.id === 'inv_draft_1')!, type: 'sale' as const, grandTotalRial: 60_000_000, paidCashRial: 0, paidBankRial: 0 };
+    const open = (ws: typeof fixture) => {
+      render(
+        <ApprovalInboxView
+          workspace={ws} activeRoleId="admin" recentApprovalTimestampsMs={[]} onConfirmDraft={vi.fn()} onDiscardDraft={vi.fn()} onTransitionHandoff={vi.fn()}
+          onOpenOcrReview={vi.fn()} onOpenPods={vi.fn()} onOpenChecks={vi.fn()} onInspectTrace={vi.fn()}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /تأیید و ثبت/ }));
+      return within(screen.getByRole('dialog'));
+    };
+    const onCredit = open({ ...fixture, invoices: [sale] });
+    expect(onCredit.getByText('تغییر نقدینگی').closest('div')!.textContent).toContain('نسیه یا چک؛ فعلاً پولی جابه‌جا نمی‌شود');
+    expect(onCredit.queryByText(/\+/)).toBeNull();
+    expect(onCredit.queryByText(/draft|posted/)).toBeNull();
+    cleanup();
+    const limited = open({ ...fixture, journalEntries: [], partyBalances: [], invoices: [{ ...sale, type: 'purchase', paidBankRial: 60_000_000 }] });
+    expect(limited.getByText('نقدینگی پس از ثبت').closest('div')!.textContent).toContain('برای نقش شما نمایش داده نمی‌شود');
+    expect(limited.queryByText(/منفی می‌شود/)).toBeNull();
+  });
+
   it('MyDeskView shows shift window, approval limit, assigned task handoff, and advances stage', async () => {
     const ws = createSpatialFixture();
     ws.workPods![0].items = [

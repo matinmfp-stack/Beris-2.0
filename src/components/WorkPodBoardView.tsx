@@ -10,7 +10,6 @@ import {
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { computeLiquiditySummary } from '../engine/accounting.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type {
@@ -24,7 +23,7 @@ import { buildOcrDocumentDraft } from '../engine/policies.ts';
 import type { OcrReviewItem, SourceTrace, UserAccount } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
-import { GlassCard, GlassSheet, InlineDecisionTwin } from './os/GlassPrimitives.tsx';
+import { GlassCard, GlassSheet } from './os/GlassPrimitives.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
@@ -123,16 +122,6 @@ export function WorkPodBoardView({
   ) : null;
 
   const activePod: WorkPod | null = pods.find((p) => p.id === selectedPodId) ?? pods[0] ?? null;
-  // Liquidity is only shown inside the confirm sheet, so compute it only while one is open.
-  const confirmOpen = confirmItem !== null;
-  const liquidity = useMemo(
-    () =>
-      confirmOpen
-        ? computeLiquiditySummary(workspace.journalEntries, workspace.invoices, workspace.checks, todayIsoDate())
-        : null,
-    [confirmOpen, workspace.journalEntries, workspace.invoices, workspace.checks]
-  );
-
   const ocrDraft = useMemo(() => (activeOcr ? buildOcrDocumentDraft(activeOcr) : null), [activeOcr]);
   const usersById = useMemo(() => new Map(workspace.users.map((u) => [u.id, u] as const)), [workspace.users]);
   const warehouseUser = useMemo(
@@ -639,20 +628,10 @@ export function WorkPodBoardView({
         }
       >
         {confirmItem && (
-          <InlineDecisionTwin
-            summary={{
-              directionLabelFa: KIND_LABEL[confirmItem.kind],
-              liquidDeltaRial:
-                confirmItem.kind === 'purchase_invoice' ? -(confirmItem.amountRial ?? 0) : 0,
-              projectedLiquidAfterRial:
-                (liquidity?.totalLiquidRial ?? 0) -
-                (confirmItem.kind === 'purchase_invoice' ? confirmItem.amountRial ?? 0 : 0),
-              inventoryDeltaLabelFa:
-                confirmItem.kind === 'warehouse_receipt'
-                  ? 'افزایش موجودی بر اساس شمارش واقعی انباردار'
-                  : 'بدون تغییر مستقیم موجودی تا تأیید رسید انبار',
-            }}
-          />
+          <p className="text-sm leading-relaxed">
+            این کار فقط به مرحلهٔ «{STAGE_META[STAGE_META[confirmItem.stage].next ?? confirmItem.stage].label}» می‌رود. در دفتر، نقدینگی و موجودی انبار
+            چیزی ثبت نمی‌شود؛ خود سند جداگانه ثبت می‌شود.
+          </p>
         )}
       </GlassSheet>
     </div>

@@ -14,6 +14,7 @@ import {
 import { invoiceStages } from '../engine/documentStages.ts';
 import { awaitsApproval } from '../engine/approvals.ts';
 import { computeLiquiditySummary, getCheckReminderStage } from '../engine/accounting.ts';
+import { INVOICE_TYPE_FA, invoiceEffect } from '../engine/invoiceEffect.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type { LifecycleStage, PodHandoffItem, RoleId } from '../engine/osContracts.ts';
@@ -109,6 +110,9 @@ export function ApprovalInboxView({
     [workspace.journalEntries, workspace.invoices, workspace.checks, today]
   );
 
+  // Without the journal there is no balance to work out: it is not zero, it is not this person's to see.
+  const liquidNowRial = workspace.partyBalances ? null : liquidity.totalLiquidRial;
+
   const approvalLimitRial = workspace.activeUserPolicy?.approvalLimitRial ?? Number.MAX_SAFE_INTEGER;
 
   const items = useMemo<UnifiedApprovalItem[]>(() => {
@@ -118,9 +122,8 @@ export function ApprovalInboxView({
     for (const inv of workspace.invoices) {
       // Quotes, proformas and orders are converted from the invoices page; a returned draft is with its maker.
       if (!awaitsApproval(inv)) continue;
-      const isOutflow = inv.type === 'purchase' || inv.type === 'sale_return';
       const overPolicyLimit = inv.grandTotalRial > approvalLimitRial;
-      const overLiquid = isOutflow && inv.grandTotalRial > liquidity.totalLiquidRial;
+      const overLiquid = liquidNowRial !== null && -invoiceEffect(inv, null).cashDeltaRial > liquidNowRial;
       const highRisk = overPolicyLimit || overLiquid || isHighValueDocument(inv.grandTotalRial);
       const riskReason = overPolicyLimit
         ? t('بالاتر از سقف تأیید فردی', 'Above personal approval limit')
@@ -312,7 +315,7 @@ export function ApprovalInboxView({
     workspace.users,
     activeRoleId,
     approvalLimitRial,
-    liquidity.totalLiquidRial,
+    liquidNowRial,
     today,
     t,
     fmtNum,
@@ -345,13 +348,12 @@ export function ApprovalInboxView({
 
   const selectedDraftIsHighRisk = useMemo(() => {
     if (!selectedDraft) return false;
-    const isOutflow = selectedDraft.type === 'purchase' || selectedDraft.type === 'sale_return';
     return (
       selectedDraft.grandTotalRial > approvalLimitRial ||
-      (isOutflow && selectedDraft.grandTotalRial > liquidity.totalLiquidRial) ||
+      (liquidNowRial !== null && -invoiceEffect(selectedDraft, null).cashDeltaRial > liquidNowRial) ||
       isHighValueDocument(selectedDraft.grandTotalRial)
     );
-  }, [selectedDraft, approvalLimitRial, liquidity.totalLiquidRial]);
+  }, [selectedDraft, approvalLimitRial, liquidNowRial]);
 
   const fatigueCheck = useMemo(
     () =>
@@ -704,8 +706,8 @@ export function ApprovalInboxView({
       >
         {selectedDraft && (() => {
           const isOutflow = selectedDraft.type === 'purchase' || selectedDraft.type === 'sale_return';
-          const delta = isOutflow ? -selectedDraft.grandTotalRial : selectedDraft.grandTotalRial;
-          const projected = liquidity.totalLiquidRial + delta;
+          const effect = invoiceEffect(selectedDraft, liquidNowRial);
+          const runsShort = effect.cashDeltaRial < 0 && effect.cashAfterRial !== null && effect.cashAfterRial < 0;
           const overLimit = selectedDraft.grandTotalRial > approvalLimitRial;
           return (
             <div className="space-y-4">
@@ -721,18 +723,16 @@ export function ApprovalInboxView({
 
               <InlineDecisionTwin
                 summary={{
-                  liquidDeltaRial: delta,
-                  projectedLiquidAfterRial: projected,
-                  directionLabelFa: isOutflow
-                    ? t('خروج وجه / افزایش بدهی', 'Cash Outflow / Payable')
-                    : t('ورود وجه / افزایش طلب', 'Cash Inflow / Receivable'),
-                  inventoryDeltaLabelFa: `${fmtNum(selectedDraft.lines.reduce((s, l) => s + l.qty, 0))} ${t('واحد کالا', 'units')}`,
+                  liquidDeltaRial: effect.cashDeltaRial,
+                  projectedLiquidAfterRial: effect.cashAfterRial,
+                  directionLabelFa: INVOICE_TYPE_FA[selectedDraft.type],
+                  inventoryDeltaLabelFa: effect.stockFa,
                   warningFa: overLimit
                     ? t(
                         'مبلغ این سند از سقف تأیید فردی شما بالاتر است و در لاگ ممیزی ثبت می‌شود.',
                         'This document exceeds your personal approval limit and will be logged in audit.'
                       )
-                    : projected < 0
+                    : runsShort
                       ? t(
                           'نقدینگی پس از این ثبت منفی می‌شود؛ لطفاً زمان پرداخت یا تسویه را بررسی کنید.',
                           'Projected liquidity turns negative; review payment timing.'
@@ -767,7 +767,7 @@ export function ApprovalInboxView({
                           'فراتر از سقف تأیید فردی؛ نیازمند ثبت دلیل و پایش مدیر.',
                           'Exceeds individual approval threshold; requires managerial oversight.'
                         )
-                      : isOutflow && projected < 0
+                      : runsShort
                         ? t(
                             'فشار فوری بر نقدینگی در دسترس پس از ثبت قطعی.',
                             'Immediate pressure on available liquidity after posting.'
@@ -782,7 +782,7 @@ export function ApprovalInboxView({
 
               <div className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
                 {t(
-                  'پس از کلیک روی «تأیید و ثبت قطعی»، سند از مرحله draft به posted منتقل و ردپای ممیزی ثبت می‌شود.',
+                  'با «تأیید و ثبت قطعی» این پیش‌نویس در دفتر ثبت می‌شود و نام شما و زمان آن می‌ماند.',
                   'Clicking Confirm & Post transitions this record from draft to posted and records an immutable audit trail.'
                 )}
               </div>
