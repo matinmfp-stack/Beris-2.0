@@ -447,8 +447,8 @@ export default function App() {
   const [recentRiskyApprovals, setRecentRiskyApprovals] = useState<number[]>([]);
 
   const activeLang = workspace?.business.settings.language ?? 'fa';
-  const activeCurrency = workspace?.business.settings.currencyDisplay ?? 'toman';
-  const i18n = useMemo(() => buildI18nValue(activeLang, activeCurrency), [activeLang, activeCurrency]);
+  // Always toman: the forms ask in toman and most pages write toman, so a page in rial beside them is read ten times wrong.
+  const i18n = useMemo(() => buildI18nValue(activeLang, 'toman'), [activeLang]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
