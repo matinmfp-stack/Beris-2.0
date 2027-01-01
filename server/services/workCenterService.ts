@@ -26,6 +26,7 @@ import {
   HANDOFF_OPERATION_TRANSITIONS,
   hasPayrollAccess,
   isWithinShiftWindow,
+  PAYROLL_STATUS_FA,
   payrollPeriodLabel,
   userRoleToRoleId,
 } from '../../src/engine/policies.ts';
@@ -1343,13 +1344,13 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
           actorRole: actor.role,
           isOwner: auth.isOwnerOrAdmin,
         }).allowed;
-      const canApprove = (roleId === 'admin' || roleId === 'accountant') && !selfBlocked;
+      const canApprove = (roleId === 'admin' || roleId === 'accountant') && !selfBlocked && r.status === 'accountant_review';
       list.push({
         id: `payroll_run:${r.id}`,
         domainKind: 'payroll_run',
         entityId: r.id,
         title: `تأیید لیست حقوق ${payrollPeriodLabel(r.period_jalali)}`,
-        subtitle: `${toPersianDigits(lines.length)} پرسنل · ${r.status}`,
+        subtitle: `${toPersianDigits(lines.length)} پرسنل · ${PAYROLL_STATUS_FA[r.status]}`,
         requesterId: r.created_by,
         requesterName: usersMap.get(r.created_by)?.name ?? r.created_by,
         whyAssignedFa: 'تأیید حقوق و دستمزد فقط در اختیار مدیر یا حسابدار است',
@@ -1358,14 +1359,18 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
         policyCompatible: canApprove,
         policyNoteFa: selfBlocked ? 'ایجادکننده مجاز به تأیید نهایی حقوق نیست.' : 'کنترل دوامضایی مالی',
         hasDiscrepancy: totalNet <= 0,
-        onApproveEffectFa: 'لیست حقوق به مرحله بعدی چرخه تأیید منتقل می‌شود.',
+        onApproveEffectFa: 'لیست حقوق تأیید می‌شود؛ پرداخت و ثبت در دفتر جداگانه در صفحهٔ حقوق انجام می‌شود.',
         onRejectEffectFa: 'لیست حقوق برای اصلاح به پیش‌نویس برگردانده می‌شود.',
         canApprove,
         blockedReasonFa: selfBlocked
           ? 'تفکیک وظایف: ایجادکننده لیست حقوق نمی‌تواند تأیید نهایی کند.'
-          : !canApprove
-            ? 'فقط مدیر یا حسابدار مجاز به تأیید لیست حقوق است.'
-            : undefined,
+          : r.status === 'draft'
+            ? 'این لیست هنوز پیش‌نویس است؛ اول در صفحهٔ حقوق برای بررسی فرستاده شود.'
+            : r.status === 'approved'
+              ? 'این لیست تأیید شده است؛ پرداخت آن در صفحهٔ حقوق ثبت می‌شود.'
+              : !canApprove
+                ? 'فقط مدیر یا حسابدار مجاز به تأیید لیست حقوق است.'
+                : undefined,
         isSelfApprovalBlocked: selfBlocked,
         requiresSecondApprover: true,
         documentStage: r.status === 'approved' ? 'approved' : r.status === 'accountant_review' ? 'accountant_review' : 'draft',
@@ -1491,25 +1496,13 @@ export function decideApprovalTx(
       if (!hasPayrollAccess(roleId, policy) || (roleId !== 'admin' && roleId !== 'accountant')) {
         throw new HttpServiceError(403, 'فقط مدیر یا حسابدار دارای مجوز حقوق مجاز به تصمیم‌گیری روی لیست حقوق است.');
       }
-      const pr = db
-        .prepare('SELECT status, created_by FROM payroll_runs WHERE id = ? AND business_id = ?')
-        .get(params.entityId, actor.businessId) as { status: PayrollRun['status']; created_by: string } | undefined;
-      if (!pr) throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
-
+      // A decision belongs to a list under review. Sending, paying and posting are steps of their own on the payroll page.
       if (params.decision === 'approve') {
-        const nextStatus: PayrollRun['status'] =
-          pr.status === 'draft'
-            ? 'accountant_review'
-            : pr.status === 'accountant_review'
-              ? 'approved'
-              : 'batch_paid';
-        transitionPayrollRunTx(db, actor, { runId: params.entityId, nextStatus });
-        return { ok: true, statusMessage: 'لیست حقوق تأیید و منتقل شد.', newStage: nextStatus };
+        transitionPayrollRunTx(db, actor, { runId: params.entityId, nextStatus: 'approved', expectedStatus: 'accountant_review' });
+        return { ok: true, statusMessage: 'لیست حقوق تأیید شد؛ پرداخت آن در صفحهٔ حقوق ثبت می‌شود.', newStage: 'approved' };
       }
 
-      if (pr.status === 'accountant_review') {
-        transitionPayrollRunTx(db, actor, { runId: params.entityId, nextStatus: 'draft' });
-      }
+      transitionPayrollRunTx(db, actor, { runId: params.entityId, nextStatus: 'draft', expectedStatus: 'accountant_review' });
       insertAuditLogRow(db, {
         businessId: actor.businessId,
         userId: actor.userId,
@@ -1520,7 +1513,7 @@ export function decideApprovalTx(
         targetId: params.entityId,
         summary: reason,
       });
-      return { ok: true, statusMessage: 'درخواست اصلاح/رد لیست حقوق ثبت شد.', newStage: 'draft' };
+      return { ok: true, statusMessage: 'لیست حقوق به پیش‌نویس برگشت.', newStage: 'draft' };
     }
 
     if (params.domainKind === 'ocr_review') {

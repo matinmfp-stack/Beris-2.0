@@ -267,7 +267,7 @@ export function registerOsCoreRoutes(app: Express): void {
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
       const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-      const { nextStatus } = req.body ?? {};
+      const { nextStatus, expectedStatus } = req.body ?? {};
       try {
         const result = executeIdempotentMutation(db, {
           businessId: s.businessId,
@@ -279,7 +279,7 @@ export function registerOsCoreRoutes(app: Express): void {
             body: transitionPayrollRunTx(
               db,
               { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-              { runId: String(req.params.id), nextStatus }
+              { runId: String(req.params.id), nextStatus, expectedStatus: expectedStatus === undefined ? undefined : String(expectedStatus) }
             ),
           }),
         });

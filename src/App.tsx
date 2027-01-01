@@ -2784,8 +2784,8 @@ export default function App() {
                           );
                           showToast(i18n.t('لیست حقوق ماه محاسبه و ذخیره شد ✓', 'Payroll run created ✓'));
                         }}
-                        onTransitionPayrollRun={async (runId, nextStatus) => {
-                          await apiMutate(`/api/hr/payroll-runs/${runId}/transition`, 'POST', { nextStatus }, 'تغییر وضعیت لیست حقوق');
+                        onTransitionPayrollRun={async (runId, nextStatus, expectedStatus) => {
+                          await apiMutate(`/api/hr/payroll-runs/${runId}/transition`, 'POST', { nextStatus, expectedStatus }, 'تغییر وضعیت لیست حقوق');
                           showToast(
                             nextStatus === 'posted'
                               ? i18n.t('پرداخت گروهی و سند حسابداری حقوق ثبت شد ✓', 'Payroll posted to ledger ✓')

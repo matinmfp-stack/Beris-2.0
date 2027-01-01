@@ -3,7 +3,7 @@ import { Building2, Calculator, CheckCircle2, Download, Landmark, Plus, Users } 
 import { JALALI_MONTH_NAMES, jalaliDateLabel, toJalali, todayIsoDate } from '../engine/jalali.ts';
 import { applyBasisPoints, formatToman, tomanToRial } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
-import { parsePayrollPeriod, payrollPeriodLabel } from '../engine/policies.ts';
+import { parsePayrollPeriod, PAYROLL_STATUS_FA, payrollPeriodLabel } from '../engine/policies.ts';
 import type { InvoiceRecord } from '../engine/types.ts';
 import type { PayrollRun } from '../engine/osContracts.ts';
 import { useI18n } from '../i18n/index.tsx';
@@ -55,7 +55,7 @@ interface HrAndAssetsViewProps {
   onRefreshWorkspace: () => Promise<void>;
   onToast: (msg: string) => void;
   onCreatePayrollRun?: (periodJalali: string, adjustmentsByEmployee?: PayrollAdjustmentsMap) => Promise<void>;
-  onTransitionPayrollRun?: (runId: string, nextStatus: PayrollRun['status']) => Promise<void>;
+  onTransitionPayrollRun?: (runId: string, nextStatus: PayrollRun['status'], expectedStatus: PayrollRun['status']) => Promise<void>;
 }
 
 interface PayslipPreviewResult {
@@ -664,16 +664,7 @@ export function HrAndAssetsView({
               <div className="space-y-3">
                 <PagedItems items={workspace.payrollRuns ?? []} pageSize={3}>{(run) => {
                   const totalNet = run.lines.reduce((s, l) => s + l.netPayableRial, 0);
-                  const stageLabel =
-                    run.status === 'draft'
-                      ? 'پیش‌نویس'
-                      : run.status === 'accountant_review'
-                        ? 'در انتظار بررسی حسابدار'
-                        : run.status === 'approved'
-                          ? 'تأییدشده'
-                          : run.status === 'batch_paid'
-                            ? 'پرداخت گروهی انجام شد'
-                            : 'ثبت سند قطعی ✓';
+                  const stageLabel = PAYROLL_STATUS_FA[run.status];
                   const nextTransition: { next: PayrollRun['status']; label: string } | null =
                     run.status === 'draft'
                       ? { next: 'accountant_review', label: 'ارسال به حسابدار' }
@@ -716,7 +707,7 @@ export function HrAndAssetsView({
                               onClick={async () => {
                                 setPayrollBusy(true);
                                 try {
-                                  await onTransitionPayrollRun(run.id, nextTransition.next);
+                                  await onTransitionPayrollRun(run.id, nextTransition.next, run.status);
                                 } catch (err) {
                                   sayFailure(err, t('خطا در تغییر وضعیت لیست حقوق', 'Payroll status could not be changed'));
                                 } finally {

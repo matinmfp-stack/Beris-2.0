@@ -17,6 +17,7 @@ import {
   buildPodHandoffFromOcr,
   computePayrollRun,
   parsePayrollPeriod,
+  PAYROLL_STATUS_FA,
   payrollHeldBack,
   payrollPeriodKey,
   payrollPeriodLabel,
@@ -1082,10 +1083,11 @@ export function createPayrollRunTx(
   });
 }
 
+/** Moves a list one step. A press that comes late or twice is refused with the stage the list is in now. */
 export function transitionPayrollRunTx(
   db: DatabaseSync,
   actor: LifecycleActor,
-  params: { runId: string; nextStatus: PayrollRun['status'] }
+  params: { runId: string; nextStatus: PayrollRun['status']; /** The stage the person saw when they pressed. */ expectedStatus?: string }
 ): { payrollRun: PayrollRun; journalEntry?: JournalEntry } {
   return runInTransaction(db, () => {
     const row = db
@@ -1107,11 +1109,13 @@ export function transitionPayrollRunTx(
       throw new HttpServiceError(404, 'لیست حقوق یافت نشد.');
     }
 
-    const allowedNext = PAYROLL_TRANSITIONS[row.status] ?? [];
-    if (!allowedNext.includes(params.nextStatus)) {
+    const nextLabel = PAYROLL_STATUS_FA[params.nextStatus];
+    if (!nextLabel) throw new HttpServiceError(400, 'مرحلهٔ خواسته‌شده برای لیست حقوق شناخته نشد.');
+    const isStale = params.expectedStatus !== undefined && params.expectedStatus !== row.status;
+    if (isStale || !(PAYROLL_TRANSITIONS[row.status] ?? []).includes(params.nextStatus)) {
       throw new HttpServiceError(
-        400,
-        `تغییر وضعیت از «${row.status}» به «${params.nextStatus}» مجاز نیست.`
+        409,
+        `این لیست حقوق اکنون «${PAYROLL_STATUS_FA[row.status]}» است و به «${nextLabel}» نرفت؛ چیزی عوض نشد. صفحه را تازه کنید.`
       );
     }
 
@@ -1271,9 +1275,10 @@ export function transitionPayrollRunTx(
       createdJournal = journal;
     }
 
-    db.prepare(
-      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, updated_at = ? WHERE id = ? AND business_id = ?'
-    ).run(params.nextStatus, journalEntryId ?? null, nowIso, row.id, actor.businessId);
+    const moved = db.prepare(
+      'UPDATE payroll_runs SET status = ?, journal_entry_id = ?, updated_at = ? WHERE id = ? AND business_id = ? AND status = ?'
+    ).run(params.nextStatus, journalEntryId ?? null, nowIso, row.id, actor.businessId, row.status);
+    if (Number(moved.changes) !== 1) throw new HttpServiceError(409, 'وضعیت این لیست حقوق هم‌زمان عوض شد؛ صفحه را تازه کنید.');
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
@@ -1283,7 +1288,7 @@ export function transitionPayrollRunTx(
       action: 'به‌روزرسانی وضعیت حقوق و دستمزد',
       targetType: 'payroll_run',
       targetId: row.id,
-      summary: `وضعیت لیست حقوق ${periodLabel} به «${params.nextStatus}» تغییر یافت`,
+      summary: `وضعیت لیست حقوق ${periodLabel} به «${nextLabel}» تغییر یافت`,
       beforeJson: JSON.stringify({ status: row.status }),
       afterJson: JSON.stringify({ status: params.nextStatus, journalEntryId, ...sodAudit(sodException) }),
     });

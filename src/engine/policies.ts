@@ -648,6 +648,14 @@ export function payrollHeldBack(line: Omit<PayrollLine, 'employeeId' | 'employee
   };
 }
 
+export const PAYROLL_STATUS_FA: Record<PayrollRun['status'], string> = {
+  draft: 'پیش‌نویس',
+  accountant_review: 'در انتظار بررسی حسابدار',
+  approved: 'تأییدشده',
+  batch_paid: 'پرداخت‌شده',
+  posted: 'ثبت‌شده در دفتر',
+};
+
 const PERIOD_FILLER_WORDS = new Set(['ماه', 'سال', 'حقوق', 'لیست', 'دوره']);
 const plainLetters = (text: string) => normalizePersianText(text).replace(/آ/g, 'ا');
 const MONTH_BY_NAME = new Map(JALALI_MONTH_NAMES.map((name, index) => [plainLetters(name), index + 1]));
