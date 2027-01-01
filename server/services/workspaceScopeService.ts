@@ -23,18 +23,9 @@ import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { canSeeAuditEntry, canSeeReviewItem, isPayrollText } from './recordVisibility.ts';
+import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
 
-
-function isPayrollJournalEntry(entry: JournalEntry): boolean {
-  if (isPayrollText(entry.description)) return true;
-  if (entry.referenceId && entry.referenceId.startsWith('pr_')) return true;
-  if (entry.lines.some((l) => l.accountCode === '6100' && /حقوق|دستمزد/.test(l.accountName))) {
-    return true;
-  }
-  return false;
-}
 
 function sanitizeAuditLog(log: AuditLogEntry, includeRawDiff: boolean): AuditLogEntry {
   if (includeRawDiff) return log;
@@ -299,7 +290,7 @@ export function getUserScopedWorkspaceSnapshot(
     : isAccountant
       ? payrollAllowed
         ? full.journalEntries
-        : full.journalEntries.filter((j) => !isPayrollJournalEntry(j))
+        : full.journalEntries.map((j) => withoutPayrollDetail(j, actor.userId))
       : [];
 
   const expenses = isAdmin || isAccountant ? full.expenses : [];

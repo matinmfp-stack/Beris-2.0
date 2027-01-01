@@ -78,6 +78,7 @@ import {
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { reverseEntryTx } from '../services/journalReversalService.ts';
+import { withoutPayrollDetail } from '../services/recordVisibility.ts';
 import { executeIdempotentMutation, runInTransaction } from '../services/transaction.ts';
 import { recordAutomationMissionTx } from '../services/workCenterService.ts';
 import { getUserScopedWorkspaceSnapshot } from '../services/workspaceScopeService.ts';
@@ -624,14 +625,6 @@ export function mergePartiesTx(
   });
 }
 
-// Same payroll detection as the scoped workspace snapshot (accountants without payroll access).
-const SHARED_PAYROLL_TEXT_RE = /حقوق|دستمزد|payroll|فیش\s*حقوق|مساعده|بیمه\s*تامین/i;
-function isPayrollJournalEntry(entry: JournalEntry): boolean {
-  if (SHARED_PAYROLL_TEXT_RE.test(entry.description)) return true;
-  if (entry.referenceId && entry.referenceId.startsWith('pr_')) return true;
-  return entry.lines.some((l) => l.accountCode === '6100' && /حقوق|دستمزد/.test(l.accountName));
-}
-
 export const SHARED_REPORT_MAX_JOURNALS = 500;
 const SHARED_REPORT_CACHE_MS = 30_000;
 const sharedReportCache = new Map<string, { expiresAt: number; payload: unknown }>();
@@ -690,8 +683,8 @@ export function buildSharedAccountantReport(
         reversesEntryId: r.reverses_entry_id ?? undefined,
       })
     )
-    // The external accountant has no payroll access: same exclusion as the scoped snapshot.
-    .filter((e) => !isPayrollJournalEntry(e));
+    // The external accountant has no payroll access: every amount, without the details, as in the scoped snapshot.
+    .map((e) => withoutPayrollDetail(e));
 
   const productRows = database
     .prepare('SELECT stock_qty, cost_price_rial FROM products WHERE business_id = ?')

@@ -343,15 +343,20 @@ describe('public shared accountant report', () => {
     expect(p3.journalsTotal).toBe(SHARED_REPORT_MAX_JOURNALS + 25);
   });
 
-  it('excludes payroll journal entries', () => {
+  it('FIN-02: counts payroll in every figure and shows it without its details', () => {
     clearSharedAccountantReportCache();
     const db = makeDb();
     addEntries(db, 2, 'فروش');
-    addEntries(db, 3, 'پرداخت حقوق آذر');
+    addEntries(db, 3, 'پرداخت حقوق آذر علی نمونه');
+    addEntries(db, 1, 'هزینه مشاوره حقوقی');
     const p = buildSharedAccountantReport(db, 'tok_payroll_1234567', share, '2026-12-28', 1) as {
-      journals: Array<{ description: string }>; journalsTotal: number;
+      journals: Array<{ description: string; lines: Array<{ accountName: string }> }>; journalsTotal: number;
+      trialBalance: Array<{ accountCode: string; debitTotalRial: number }>;
     };
-    expect(p.journalsTotal).toBe(2);
-    expect(p.journals.some((j) => /حقوق/.test(j.description))).toBe(false);
+    expect(p.journalsTotal).toBe(6);
+    expect(p.trialBalance.find((r) => r.accountCode === '1010')?.debitTotalRial).toBe(60);
+    expect(p.journals.map((j) => j.description).sort()).toEqual(
+      ['سند با جزئیات محدود', 'سند با جزئیات محدود', 'سند با جزئیات محدود', 'فروش', 'فروش', 'هزینه مشاوره حقوقی'].sort()
+    );
   });
 });
