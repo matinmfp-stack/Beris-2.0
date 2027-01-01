@@ -68,8 +68,8 @@ describe('batch-tracked goods stay in a batch wherever they go', () => {
     const bill = post(db, 'purchase', 10, LOT);
     expect(batches(db)).toEqual([['wa', 'L1', 10]]);
     const sale = post(db, 'sale', 1);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id });
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: bill.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id, reason: 'ثبت اشتباه' });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: bill.id, reason: 'ثبت اشتباه' });
     expect(batches(db)).toEqual([]);
     expect(stock(db)).toBe(0);
   });
@@ -82,7 +82,7 @@ describe('batch-tracked goods stay in a batch wherever they go', () => {
     expect(batches(db)).toEqual([['wa', 'L1', 9]]);
     const back = post(db, 'purchase_return', 4);
     expect(batches(db)).toEqual([['wa', 'L1', 5]]);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: back.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: back.id, reason: 'ثبت اشتباه' });
     expect(batches(db)).toEqual([['wa', 'L1', 9]]);
   });
 

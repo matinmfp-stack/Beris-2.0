@@ -28,12 +28,14 @@ import { CHEQUE_STATUS_FA, chequeClearedQuestion } from './chequeWords.ts';
 import { useAsyncAction } from './enterprise/useAsyncAction.ts';
 import { wasSentBack } from '../engine/approvals.ts';
 import { ConfirmAction } from './os/ConfirmAction.tsx';
+import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 
 export type DetailPanelItem =
   | { kind: 'trace'; trace: SourceTrace }
   | { kind: 'check'; check: CheckRecord }
-  | { kind: 'invoice'; invoice: InvoiceRecord }
+  /** `askReverse` opens it with the reversal question already shown. */
+  | { kind: 'invoice'; invoice: InvoiceRecord; askReverse?: boolean }
   | null;
 
 interface DetailPanelProps {
@@ -46,7 +48,9 @@ interface DetailPanelProps {
   onConfirmDraft: (invoiceId: string) => Promise<void>;
   onSendAgain?: (invoiceId: string) => Promise<void>;
   onDiscardDraft?: (invoiceId: string) => Promise<void>;
-  onReverseInvoice: (invoiceId: string) => Promise<void>;
+  /** Left out for a person who may not take a posted document back. */
+  onReverseInvoice?: (invoiceId: string, reason: string) => Promise<void>;
+  products?: Product[];
 }
 
 export function DetailPanel({
@@ -60,6 +64,7 @@ export function DetailPanel({
   onSendAgain,
   onDiscardDraft,
   onReverseInvoice,
+  products,
 }: DetailPanelProps) {
   const [endorsePartyId, setEndorsePartyId] = useState(parties.find((p) => p.type === 'supplier')?.id ?? parties[0]?.id ?? '');
   const { run: runOnce, isBusy: isRunning } = useAsyncAction();
@@ -372,14 +377,21 @@ export function DetailPanel({
                     تأیید و ثبت قطعی
                   </button>
                 )}
-                {item.invoice.status === 'confirmed' && (
-                  <button
-                    type="button"
-                    onClick={() => onReverseInvoice(item.invoice.id)}
-                    className="w-full min-h-[40px] rounded-full border border-[var(--status-danger)] text-[var(--status-danger)] text-xs font-medium cursor-pointer"
-                  >
-                    برگردان سند (ثبت سند معکوس)
-                  </button>
+                {item.invoice.reversal && (
+                  <p className="p-3 rounded-xl bg-[var(--bg-canvas)] text-xs leading-relaxed">
+                    {item.invoice.reversal.byName} این فاکتور را در {jalaliDateLabel(todayIsoDate(new Date(item.invoice.reversal.atIso)))} برگرداند: «
+                    {item.invoice.reversal.reason}»
+                  </p>
+                )}
+                {item.invoice.status === 'confirmed' && onReverseInvoice && (
+                  <ReverseInvoice
+                    key={item.invoice.id}
+                    invoice={item.invoice}
+                    products={products}
+                    checks={checks}
+                    startOpen={item.askReverse}
+                    onReverse={onReverseInvoice}
+                  />
                 )}
               </div>
             )}

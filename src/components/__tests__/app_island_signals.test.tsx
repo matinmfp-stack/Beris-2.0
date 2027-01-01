@@ -44,10 +44,23 @@ import App from '../../App.tsx';
 const SLOW_START = { timeout: 15000 };
 const ALL = ['system.permissions.manage', 'finance.journal.reverse'];
 const start = async (answer: (url: string, init?: RequestInit) => unknown = () => undefined, permissions: string[] = ALL) => {
-  const fetchMock = stubAppServer(appSnapshot({ authContext: { permissions } }), answer);
+  const fetchMock = stubAppServer(appSnapshot({ authContext: { permissions }, invoices: [posted] }), answer);
   render(<App />);
   await screen.findByTestId('shell', undefined, SLOW_START);
   return fetchMock;
+};
+
+const posted = {
+  id: 'inv_7', number: 'F-7', type: 'sale', docKind: 'invoice', status: 'confirmed', partyId: 'p_1', partyName: 'فروشگاه امید',
+  issueDateIso: '2026-12-16', dueDateIso: '2026-12-16', createdAt: '2026-12-16T08:00:00.000Z', createdBy: 'usr_1', lines: [],
+  taxableBaseRial: 10, taxTotalRial: 0, grandTotalRial: 10, paidTotalRial: 0, paidCashRial: 0, paidBankRial: 0, paidCheckRial: 0, remainingCreditRial: 10,
+};
+/** The island's «برگردان» only opens the document with the question; a reason and a second press do it. */
+const takeBack = async () => {
+  await act(async () => shell.onUndoInvoice?.('inv_7'));
+  const go = await screen.findByRole('button', { name: 'بله، برگردانده شود' });
+  fireEvent.change(screen.getByLabelText(/دلیل برگرداندن/), { target: { value: 'قیمت اشتباه بود' } });
+  await act(async () => void fireEvent.click(go));
 };
 
 const first = { ...nextSignIn };
@@ -192,7 +205,7 @@ describe('when somebody else signs in on the same device', () => {
   it('a photo that the first one sent is not reported to the second', async () => {
     let read: (body: unknown) => void = () => {};
     const queue = [{ id: 'rev_1', status: 'pending', kind: 'invoice_photo', invoiceType: 'purchase', title: 'خرید', fields: [], lines: [], createdAt: '2027-01-01T08:00:00.000Z' }];
-    stubAppServer(appSnapshot({ authContext: { permissions: ALL }, reviewQueue: queue }), (url) =>
+    stubAppServer(appSnapshot({ authContext: { permissions: ALL }, reviewQueue: queue, invoices: [posted] }), (url) =>
       url === '/api/ai/ocr-invoice' ? new Promise((resolve) => (read = resolve)) : undefined
     );
     const { container } = render(<App />);
@@ -252,7 +265,7 @@ describe('a question to the assistant', () => {
 describe('a photographed invoice', () => {
   it('is told to the one who took it, until somebody has reviewed it', async () => {
     const queue = [{ id: 'rev_1', status: 'pending', kind: 'invoice_photo', invoiceType: 'purchase', title: 'خرید', fields: [], lines: [], createdAt: '2027-01-01T08:00:00.000Z' }];
-    const snapshot = appSnapshot({ authContext: { permissions: ALL }, reviewQueue: queue }) as Record<string, unknown>;
+    const snapshot = appSnapshot({ authContext: { permissions: ALL }, reviewQueue: queue, invoices: [posted] }) as Record<string, unknown>;
     stubAppServer(snapshot, (url) => (url === '/api/ai/ocr-invoice' ? { reviewItem: queue[0] } : undefined));
     const { container } = render(<App />);
     await screen.findByTestId('shell', undefined, SLOW_START);
@@ -264,7 +277,7 @@ describe('a photographed invoice', () => {
     expect(shell.liveActivity).toBeFalsy();
 
     snapshot.reviewQueue = [{ ...queue[0], status: 'approved' }];
-    await act(async () => shell.onUndoInvoice?.('inv_1'));
+    await takeBack();
     await waitFor(() => expect(shell.capsuleEvent).toBeFalsy());
   }, 30000);
 });
@@ -275,15 +288,17 @@ describe('what the app says', () => {
     fetchMock.mockImplementation(async (url: string) =>
       url === '/api/invoices/inv_7/reverse' ? jsonResponse({ error: 'این سند در دورهٔ بسته است.' }, 409) : jsonResponse({})
     );
-    await act(async () => shell.onUndoInvoice?.('inv_7'));
+    await takeBack();
     await waitFor(() => expect(shell.liveActivity?.text).toBe('این سند در دورهٔ بسته است.'));
     expect(shell.liveActivity?.tone).toBe('error');
     expect(shell.liveActivity?.forUserId).toBe('usr_1');
   }, 30000);
 
   it('a reversal that was made is said as done', async () => {
-    await start((url) => (url === '/api/invoices/inv-1/reverse' ? { ok: true } : undefined));
-    await act(async () => shell.onUndoInvoice?.('inv-1'));
+    const fetchMock = await start((url) => (url === '/api/invoices/inv_7/reverse' ? { ok: true } : undefined));
+    await act(async () => shell.onUndoInvoice?.('inv_7'));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/reverse'))).toBe(false);
+    await takeBack();
     await waitFor(() => expect(shell.liveActivity?.text).toContain('برگردان شد'));
     expect(shell.liveActivity?.tone).toBe('success');
   });

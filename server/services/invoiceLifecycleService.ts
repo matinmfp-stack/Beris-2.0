@@ -1941,10 +1941,11 @@ function releaseInvoiceAllocationsTx(db: DatabaseSync, businessId: string, invoi
 
 export function reverseConfirmedInvoiceTx(
   db: DatabaseSync,
-  params: { actor: LifecycleActor; invoiceId: string; reason?: string }
+  params: { actor: LifecycleActor; invoiceId: string; reason: string }
 ): { invoice: InvoiceRecord } {
   return runInTransaction(db, () => {
-    const { actor, invoiceId, reason } = params;
+    const { actor, invoiceId } = params;
+    const reason = String(params.reason ?? '').trim();
     const biz = getBusinessRecord(db, actor.businessId);
     const row = db
       .prepare('SELECT data_json, version FROM invoices WHERE id = ? AND business_id = ?')
@@ -1960,8 +1961,8 @@ export function reverseConfirmedInvoiceTx(
     assertActorPolicy(db, actor, auth, {
       amountRial: inv.grandTotalRial, warehouseId: inv.warehouseId, action: 'approve_posting',
     });
-    if (reason !== undefined && String(reason).trim().length < 3) {
-      throw new HttpServiceError(400, 'ثبت دلیل برگردان فاکتور الزامی است.');
+    if (reason.length < 3) {
+      throw new HttpServiceError(400, 'دلیل برگرداندن را بنویسید؛ در سابقهٔ فاکتور می‌ماند.');
     }
     if (inv.status !== 'confirmed') {
       throw new HttpServiceError(400, 'این فاکتور قابل برگردان نیست.');
@@ -2029,7 +2030,7 @@ export function reverseConfirmedInvoiceTx(
           createdBy: origRow.created_by,
           createdAt: origRow.created_at,
         },
-        String(reason || 'برگردان کاربر'),
+        reason,
         actor.userId,
         todayIsoDate(),
         nowIso
@@ -2364,6 +2365,7 @@ export function reverseConfirmedInvoiceTx(
       ...inv,
       status: 'reversed',
       reversedByEntryId: reversalId,
+      reversal: { reason, byUserId: actor.userId, byName: actor.name, atIso: nowIso },
       version: nextVersion,
       updatedAt: nowIso,
     };
@@ -2382,13 +2384,14 @@ export function reverseConfirmedInvoiceTx(
       action: 'برگردان سند فاکتور',
       targetType: 'invoice',
       targetId: inv.id,
-      summary: `برگردان ${inv.number}${reversalId ? ' با ثبت سند معکوس در دفتر روزنامه' : ' (سند حسابداری نداشت)'}${freedRial > 0 ? `؛ ${formatToman(freedRial)} تسویه به اعتبار آزاد طرف‌حساب برگشت` : ''}`,
+      summary: `برگردان ${inv.number}${reversalId ? ' با ثبت سند معکوس در دفتر روزنامه' : ' (سند حسابداری نداشت)'}${freedRial > 0 ? `؛ ${formatToman(freedRial)} تسویه به اعتبار آزاد طرف‌حساب برگشت` : ''}؛ دلیل: ${reason}`,
       beforeJson: JSON.stringify(beforeSnap),
       afterJson: JSON.stringify({
         id: reversedInv.id,
         number: reversedInv.number,
         status: reversedInv.status,
         reversedByEntryId: reversalId,
+        reason,
         version: nextVersion,
         ...sodAudit(sodException),
       }),

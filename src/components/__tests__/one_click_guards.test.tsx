@@ -289,7 +289,6 @@ describe('discarding a draft on Today', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={save}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
         showBriefing={false}

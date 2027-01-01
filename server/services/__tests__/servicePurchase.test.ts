@@ -49,7 +49,7 @@ describe('purchase lines without a product are an expense, not stock', () => {
     expect(balance(db, '1200')).toBe(layerValue(db));
     expect(balance(db, '1200') + balance(db, '6100')).toBe(1_899);
     expect(balance(db, '6100')).toBeGreaterThan(0);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     expect([balance(db, '1200'), balance(db, '6100'), layerValue(db)]).toEqual([0, 0, 0]);
   });
 

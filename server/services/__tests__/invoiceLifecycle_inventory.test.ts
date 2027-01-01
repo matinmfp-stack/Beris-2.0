@@ -150,7 +150,7 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     const before = snapshot(db, 'prd_x');
     const sale = invoice(db, 'sale', 'prd_x', 8, 500);
     expect(stockOf(db, 'prd_x')).toBe(2);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id, reason: 'ثبت اشتباه' });
     expect(snapshot(db, 'prd_x')).toEqual(before);
   });
 
@@ -160,13 +160,13 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     const before = snapshot(db, 'prd_x');
     const p1 = invoice(db, 'purchase', 'prd_x', 5, 100);
     expect(snapshot(db, 'prd_x').stock).toBe(5);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: p1.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: p1.id, reason: 'ثبت اشتباه' });
     expect(snapshot(db, 'prd_x')).toEqual(before);
 
     const p2 = invoice(db, 'purchase', 'prd_x', 5, 100);
     invoice(db, 'sale', 'prd_x', 3, 500);
     const mid = snapshot(db, 'prd_x');
-    expect(() => reverseConfirmedInvoiceTx(db!, { actor, invoiceId: p2.id })).toThrow(/مصرف|فروخته/);
+    expect(() => reverseConfirmedInvoiceTx(db!, { actor, invoiceId: p2.id, reason: 'ثبت اشتباه' })).toThrow(/مصرف|فروخته/);
     expect(snapshot(db, 'prd_x')).toEqual(mid);
     const status = db.prepare('SELECT status FROM invoices WHERE id = ?').get(p2.id) as { status: string };
     expect(status.status).toBe('confirmed');
@@ -177,7 +177,7 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     addProduct(db, 'prd_x', 0);
     const p = invoice(db, 'purchase', 'prd_x', 5, 100);
     invoice(db, 'sale', 'prd_x', 2, 500);
-    expect(() => reverseConfirmedInvoiceTx(db!, { actor, invoiceId: p.id })).toThrow(/مصرف|فروخته/);
+    expect(() => reverseConfirmedInvoiceTx(db!, { actor, invoiceId: p.id, reason: 'ثبت اشتباه' })).toThrow(/مصرف|فروخته/);
   });
 
   it('(b) sale_return round trip restores exactly', () => {
@@ -187,7 +187,7 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     const before = snapshot(db, 'prd_x');
     const ret = invoice(db, 'sale_return', 'prd_x', 2, 500);
     expect(stockOf(db, 'prd_x')).toBe(6);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id, reason: 'ثبت اشتباه' });
     expect(snapshot(db, 'prd_x')).toEqual(before);
   });
 
@@ -198,7 +198,7 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     const before = snapshot(db, 'prd_x');
     const ret = invoice(db, 'purchase_return', 'prd_x', 4, 100);
     expect(snapshot(db, 'prd_x').layers.qty).toBe(6);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: ret.id, reason: 'ثبت اشتباه' });
     expect(snapshot(db, 'prd_x')).toEqual(before);
   });
 
@@ -217,7 +217,7 @@ describe('invoice lifecycle: confirm + reverse restores stock, layers and ledger
     const before = snapshot(db, 'prd_x');
     const sale = invoice(db, 'sale', 'prd_x', 8, 500);
     expect(sale.cogsTotalRial).toBe(6 * 100 + 2 * 80);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: sale.id, reason: 'ثبت اشتباه' });
     const after = snapshot(db, 'prd_x');
     expect(after.stock).toBe(before.stock);
     expect(after.ledger).toBe(before.ledger);

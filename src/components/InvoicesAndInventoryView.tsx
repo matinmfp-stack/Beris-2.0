@@ -41,7 +41,6 @@ interface InvoicesViewProps {
   /** Sends a returned or rejected draft for approval again. */
   onSendAgain?: (id: string) => void;
   onConvertToInvoice?: (id: string) => void;
-  onReverseInvoice: (id: string) => void;
   onReverseExpense?: (id: string, reason: string) => Promise<void>;
   onSelectInvoice: (inv: InvoiceRecord) => void;
   onInspectTrace: (trace: SourceTrace) => void;
@@ -61,7 +60,6 @@ export function InvoicesListView({
   onConfirmDraft,
   onSendAgain,
   onConvertToInvoice,
-  onReverseInvoice,
   onReverseExpense,
   onSelectInvoice,
   onInspectTrace,
@@ -355,19 +353,6 @@ export function InvoicesListView({
                       className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-medium cursor-pointer"
                     >
                       {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل به فاکتور قطعی' : 'تأیید و ثبت'}
-                    </button>
-                  )}
-                  {inv.status === 'confirmed' && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onReverseInvoice(inv.id);
-                      }}
-                      className="min-h-[38px] px-3 rounded-full border border-[var(--border-hairline)] text-xs text-[var(--text-secondary)] hover:text-[var(--status-danger)] flex items-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>برگردان</span>
                     </button>
                   )}
                 </div>

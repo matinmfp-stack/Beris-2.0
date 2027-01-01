@@ -79,13 +79,13 @@ describe('a cheque used as payment always has a cheque record', () => {
   it('reversing the invoice cancels its uncollected cheque, and is refused once the cheque is collected', () => {
     const db = makeDb();
     const a = create(db);
-    reverseConfirmedInvoiceTx(db, { actor, invoiceId: a.id });
+    reverseConfirmedInvoiceTx(db, { actor, invoiceId: a.id, reason: 'ثبت اشتباه' });
     expect(cheques(db)).toMatchObject([{ status: 'cancelled' }]);
     expect(balance(db, '1120')).toBe(0);
 
     const b = create(db);
     db.prepare("UPDATE checks SET status = 'cleared' WHERE invoice_id = ?").run(b.id);
-    expect(() => reverseConfirmedInvoiceTx(db, { actor, invoiceId: b.id })).toThrow(/چک/);
+    expect(() => reverseConfirmedInvoiceTx(db, { actor, invoiceId: b.id, reason: 'ثبت اشتباه' })).toThrow(/چک/);
   });
 
   it('a settlement paid by cheque records the cheque, and reversing the settlement cancels it', () => {

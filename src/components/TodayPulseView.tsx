@@ -15,7 +15,6 @@ import {
   GitBranch,
   Plus,
   Receipt,
-  RotateCcw,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -85,7 +84,6 @@ interface TodayPulseViewProps {
   onOpenAdvisor: () => void;
   onConfirmDraft: (invoiceId: string) => void;
   onDiscardDraft: (invoiceId: string) => void | Promise<void>;
-  onReverseInvoice: (invoiceId: string) => void;
   onInspectTrace: (trace: SourceTrace) => void;
   onSelectInvoice: (invoice: InvoiceRecord) => void;
   onCreatePodHandoff?: (
@@ -140,7 +138,6 @@ export function TodayPulseView({
   onOpenAdvisor,
   onConfirmDraft,
   onDiscardDraft,
-  onReverseInvoice,
   onInspectTrace,
   onSelectInvoice,
   onCreatePodHandoff,
@@ -1418,14 +1415,6 @@ export function TodayPulseView({
                   <div className="text-xs text-[var(--text-secondary)] tabular-nums mt-0.5">
                     ثبت‌شده · {jalaliDateLabel(inv.issueDateIso)} · {formatToman(inv.grandTotalRial)}
                   </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReverseInvoice(inv.id)}
-                  className="min-h-[38px] px-3.5 rounded-full bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:text-[var(--status-danger)] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>برگردان</span>
                 </button>
               </div>
             )}</PagedItems>

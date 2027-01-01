@@ -59,7 +59,7 @@ describe('an invoice with a 100% discount and no cost', () => {
     expect(direct.status).toBe('confirmed');
     expect(count(db, 'SELECT COUNT(*) AS c FROM journal_entries')).toBe(0);
     expect(count(db, "SELECT COUNT(*) AS c FROM audit_logs WHERE summary LIKE '%بدون سند حسابداری%'")).toBe(2);
-    expect(reverseConfirmedInvoiceTx(db, { actor, invoiceId: direct.id }).invoice.status).toBe('reversed');
+    expect(reverseConfirmedInvoiceTx(db, { actor, invoiceId: direct.id, reason: 'ثبت اشتباه' }).invoice.status).toBe('reversed');
     expect(count(db, 'SELECT COUNT(*) AS c FROM journal_entries')).toBe(0);
   });
 });

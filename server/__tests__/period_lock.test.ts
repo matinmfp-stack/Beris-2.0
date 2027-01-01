@@ -75,7 +75,7 @@ describe('a locked period takes no new entry', () => {
     const t = setup();
     const inv = t.sell(t.a, 1_000, '2099-01-01');
     t.lock(todayIsoDate());
-    expect(() => reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id })).toThrow(/قفل/);
+    expect(() => reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id, reason: 'ثبت اشتباه' })).toThrow(/قفل/);
   });
 
   it('accepts only real YYYY-MM-DD dates', () => {
@@ -114,7 +114,7 @@ describe('merging two parties', () => {
     reverseSettlementPaymentTx(db, t.actor, { paymentId: pay.id, reason: 'اشتباه ثبت شد' });
     expect(t.balances()).toEqual({ [t.a]: 6_000 });
     t.lock(null);
-    reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id });
+    reverseConfirmedInvoiceTx(db, { actor: t.actor, invoiceId: inv.id, reason: 'ثبت اشتباه' });
     expect(t.balances()).toEqual({ [t.a]: 1_000 });
   });
 

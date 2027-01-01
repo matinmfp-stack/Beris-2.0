@@ -344,7 +344,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={onConfirmDraft}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={onInspectTrace}
         onSelectInvoice={vi.fn()}
       />
@@ -663,7 +662,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
         onCreatePodHandoff={onCreatePodHandoff}
@@ -707,7 +705,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -735,7 +732,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
         onOpenOnboardingImport={onOpenOnboardingImport}
@@ -776,7 +772,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -795,7 +790,6 @@ describe('Spatial Future OS UX Components', () => {
         onOpenAdvisor={vi.fn()}
         onConfirmDraft={vi.fn()}
         onDiscardDraft={vi.fn()}
-        onReverseInvoice={vi.fn()}
         onInspectTrace={vi.fn()}
         onSelectInvoice={vi.fn()}
       />
@@ -871,7 +865,6 @@ describe('Spatial Future OS UX Components', () => {
           onOpenAdvisor={vi.fn()}
           onConfirmDraft={vi.fn()}
           onDiscardDraft={vi.fn()}
-          onReverseInvoice={vi.fn()}
           onInspectTrace={vi.fn()}
           onSelectInvoice={vi.fn()}
         />

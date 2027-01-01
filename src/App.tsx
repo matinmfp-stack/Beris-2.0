@@ -1092,14 +1092,21 @@ export default function App() {
     }
   };
 
-  const handleReverseInvoice = async (invoiceId: string) => {
+  const handleReverseInvoice = async (invoiceId: string, reason: string) => {
     try {
-      await apiMutate(`/api/invoices/${invoiceId}/reverse`, 'POST', { reason: 'برگردان کاربر' }, 'برگردان سند');
+      await apiMutate(`/api/invoices/${invoiceId}/reverse`, 'POST', { reason }, 'برگردان سند');
       setDetailItem(null);
       showToast(i18n.t('سند معکوس در دفتر روزنامه ثبت و فاکتور برگردان شد.', 'Invoice reversed with compensating journal entry.'), { tone: 'success' });
     } catch (err) {
       showFailure(err, 'خطا در برگردان');
     }
+  };
+
+  /** The island offers to take back what was just posted: that opens the document with the question, it does not do it. */
+  const askReverseInvoice = (invoiceId: string) => {
+    const invoice = workspace?.invoices.find((i) => i.id === invoiceId);
+    if (invoice) setDetailItem({ kind: 'invoice', invoice, askReverse: true });
+    else showRefusal(i18n.t('این سند هنوز در فهرست نیامده است؛ آن را از فهرست فاکتورها باز کنید.', 'This document is not listed yet; open it from the invoice list.'));
   };
 
   const applyCommandPayload = async (
@@ -2183,7 +2190,7 @@ export default function App() {
           }}
           onDismissCapsuleEvent={() => setCapsuleEvent(null)}
           inlineConversationOpen={inlineAiOpen}
-          onUndoInvoice={grantedPermissions.has('finance.journal.reverse') ? (invoiceId) => void handleReverseInvoice(invoiceId) : undefined}
+          onUndoInvoice={grantedPermissions.has('finance.journal.reverse') ? askReverseInvoice : undefined}
           isLtr={isLtr}
         >
           {/* Shared Hidden Camera File Input for instant OCR capture from any screen */}
@@ -2271,7 +2278,6 @@ export default function App() {
                     onOpenAdvisor={() => navigateTo('assistant')}
                     onConfirmDraft={handleConfirmDraft}
                     onDiscardDraft={handleDiscardDraft}
-                    onReverseInvoice={handleReverseInvoice}
                     onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                     onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                     onCreatePodHandoff={async (podId, payload) => {
@@ -2591,7 +2597,6 @@ export default function App() {
                           onConfirmDraft={handleConfirmDraft}
                           onSendAgain={handleSendAgain}
                           onConvertToInvoice={handleConvertToInvoice}
-                          onReverseInvoice={handleReverseInvoice}
                           onReverseExpense={async (id, reason) => {
                             await apiMutate(`/api/expenses/${id}/reverse`, 'POST', { reason }, 'برگرداندن هزینه');
                             showToast(i18n.t('هزینه برگردانده شد ✓', 'Expense reversed ✓'));
@@ -3122,7 +3127,8 @@ export default function App() {
             await handleDiscardDraft(invoiceId);
             setDetailItem(null);
           }}
-          onReverseInvoice={handleReverseInvoice}
+          onReverseInvoice={grantedPermissions.has('finance.journal.reverse') ? handleReverseInvoice : undefined}
+          products={workspace.products}
         />
 
           {/* Sync Conflict Resolution Modal */}

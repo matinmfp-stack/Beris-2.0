@@ -20,7 +20,7 @@ describe('finding 7: nobody changes a document outside their own work', () => {
   it('lets only finance reverse a posted invoice, within the ceiling and with a reason', () => {
     const { db, owner, acc, sales, buyer } = team();
     const purchase = createInvoiceTx(db, { ...saleParams(owner, 50, true, 'pty_sup'), type: 'purchase' }).invoice;
-    const reverse = (actor: typeof owner, invoiceId: string, reason?: string) =>
+    const reverse = (actor: typeof owner, invoiceId: string, reason = '') =>
       statusOf(() => reverseConfirmedInvoiceTx(db, { actor, invoiceId, reason }));
     expect(reverse(sales, purchase.id, 'اشتباه در ثبت')).toBe(403);
     expect(reverse(buyer, purchase.id, 'اشتباه در ثبت')).toBe(403);
