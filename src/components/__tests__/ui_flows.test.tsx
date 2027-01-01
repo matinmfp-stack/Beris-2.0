@@ -350,6 +350,7 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
           unit: 'بسته',
           unitPriceRial: tomanToRial(120_000),
           confidence: 0.78,
+          productId: 'prd_1',
         },
       ],
       fields: [
@@ -388,7 +389,7 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
 
     expect(screen.getByText(/۱ مورد برای بررسی از ۲ فیلد/)).toBeTruthy();
 
-    const confirmBtn = screen.getByRole('button', { name: 'تأیید و ثبت فاکتور' });
+    const confirmBtn = screen.getByRole('button', { name: 'ساخت پیش‌نویس فاکتور' });
     expect(confirmBtn.hasAttribute('disabled')).toBe(true);
 
     const manualVerifyCheckbox = screen.getByLabelText(/تعداد، فی واحد و جمع اقلام با اطمینان زیر ۸۵٪/);

@@ -220,7 +220,7 @@ describe('OCR supplier purchase invoice lifecycle', () => {
     }] });
     expect(() => resolveReviewItemTx(db!, {
       actor, reviewId: 'rev_purchase_1', decision: 'approve',
-    })).toThrow('برای هر ردیف فاکتور خرید، کالا را از فهرست بریس انتخاب کنید');
+    })).toThrow('کالا را از فهرست انتخاب کنید');
     const invoices = db.prepare('SELECT COUNT(*) AS count FROM invoices').get() as { count: number };
     expect(invoices.count).toBe(0);
   });

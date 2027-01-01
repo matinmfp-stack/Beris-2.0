@@ -12,7 +12,7 @@ function photo(over: Partial<OcrReviewItem>): OcrReviewItem {
   return {
     id: 'rev_1', businessId: 'biz_1', kind: 'invoice_photo', title: 'فاکتور اول', invoiceType: 'sale',
     partyName: 'امید', partyId: 'p1', issueDateIso: '2026-12-15', dueDateIso: '2026-12-15',
-    lines: [{ description: 'چای', qty: 2, unit: 'بسته', unitPriceRial: 1_000_000, confidence: 0.97 }],
+    lines: [{ description: 'چای', qty: 2, unit: 'بسته', unitPriceRial: 1_000_000, confidence: 0.97, productId: 'prd_1' }],
     fields: [
       { key: 'partyName', label: 'نام', value: 'امید', confidence: 0.97, needsReview: false },
       { key: 'issueDateIso', label: 'تاریخ', value: '2026-12-15', confidence: 0.97, needsReview: false },
@@ -36,13 +36,13 @@ function show(items: OcrReviewItem[]) {
   return onResolveItem;
 }
 
-const approveButton = () => screen.getByRole('button', { name: 'تأیید و ثبت فاکتور' }) as HTMLButtonElement;
+const approveButton = () => screen.getByRole('button', { name: 'ساخت پیش‌نویس فاکتور' }) as HTMLButtonElement;
 
 describe('the confidence lock on a photographed invoice', () => {
   it('stays closed when a doubtful document is only opened from the queue', async () => {
     const doubtful = photo({
       id: 'rev_2', title: 'فاکتور دوم',
-      lines: [{ description: 'چای', qty: 2, unit: 'بسته', unitPriceRial: 1_000_000, confidence: 0.6 }],
+      lines: [{ description: 'چای', qty: 2, unit: 'بسته', unitPriceRial: 1_000_000, confidence: 0.6, productId: 'prd_1' }],
     });
     show([photo({}), doubtful]);
     fireEvent.click(screen.getByRole('button', { name: /فاکتور دوم/ }));

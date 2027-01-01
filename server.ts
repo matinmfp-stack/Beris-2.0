@@ -1820,14 +1820,10 @@ app.post('/api/ai/ocr-invoice', requireAuth, aiRateLimiter, async (req: Authenti
     const matchedParty = matchingPartyCandidates.length === 1 ? matchingPartyCandidates[0] : undefined;
     const reviewedLines = extracted.lines.map((line) => ({
       ...line,
-      ...(extracted.invoiceType === 'purchase'
-        ? {
-            productMatchCandidates: suggestPurchaseProductMatches(
-              line.description,
-              products.map((product) => ({ id: product.id, name: product.name, sku: product.sku }))
-            ),
-          }
-        : {}),
+      productMatchCandidates: suggestPurchaseProductMatches(
+        line.description,
+        products.map((product) => ({ id: product.id, name: product.name, sku: product.sku }))
+      ),
     }));
     const computedCheck =
       extracted.lines.length > 0

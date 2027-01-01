@@ -143,8 +143,9 @@ export function PhotoReviewView({
   const currentLines = editedLines.length > 0 ? editedLines : activeItem?.lines ?? [];
   const shownLine = Math.min(lineIndex, Math.max(0, currentLines.length - 1));
   const linesToReview = currentLines.filter(lineNeedsReview).length;
-  const purchaseLinesMatched =
-    activeItem?.invoiceType !== 'purchase' || currentLines.every((line) => Boolean(line.productId));
+  // Every row becomes one of the business's own products; the server refuses a draft with an unknown one.
+  const firstUnmatched = currentLines.findIndex((line) => !line.productId);
+  const linesMatched = currentLines.length > 0 && firstUnmatched < 0;
 
   const selectItem = (item: OcrReviewItem) => {
     const expectedType = item.invoiceType === 'purchase' || item.invoiceType === 'purchase_return'
@@ -518,13 +519,11 @@ export function PhotoReviewView({
             {/* Editable Extracted Lines */}
             <div className="space-y-2.5">
               <div className="text-xs font-medium text-[var(--text-secondary)]">
-                {activeItem.invoiceType === 'purchase' ? 'ردیف‌های فاکتور خرید · تطبیق با کاتالوگ' : 'ردیف‌های استخراج‌شده'}
+                {activeItem.invoiceType === 'purchase' ? 'ردیف‌های فاکتور خرید' : 'ردیف‌های فاکتور'}
               </div>
-              {activeItem.invoiceType === 'purchase' && (
-                <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
-                  پیشنهادهای کاتالوگ فقط راهنما هستند. هر کالا باید توسط شما انتخاب شود؛ تأیید این فاکتور صرفاً پیش‌نویس خرید می‌سازد و موجودی را تغییر نمی‌دهد.
-                </p>
-              )}
+              <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
+                کالای هر ردیف را بررسی کنید؛ پیشنهادها فقط راهنما هستند. نتیجه یک پیش‌نویس است و دفتر و موجودی را تغییر نمی‌دهد.
+              </p>
               {activeItem.status === 'pending' && activeItem.priceCurrency === 'unknown' && (
                 <p role="status" className="p-2.5 rounded-xl border border-[var(--status-warning)] bg-[var(--brand-gold-soft)]/50 text-xs text-[var(--text-primary)] leading-relaxed">
                   روی این برگه ننوشته که مبلغ‌ها ریال است یا تومان. بریس عددها را تبدیل نکرده و عدد چاپ‌شده را ریال گرفته است.
@@ -611,48 +610,46 @@ export function PhotoReviewView({
                         className="sm:col-span-3 px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm"
                         aria-label="شرح کالا"
                       />
-                      {activeItem.invoiceType === 'purchase' && (
-                        <div className="sm:col-span-3 space-y-1">
-                          <label className="text-[12px] text-[var(--text-secondary)]">تطبیق با کالای ثبت‌شده در بریس</label>
-                          <select
-                            value={line.productId ?? ''}
-                            disabled={activeItem.status !== 'pending'}
-                            onChange={(e) => {
-                              const next = [...currentLines];
-                              next[idx] = { ...line, productId: e.target.value || undefined };
-                              setEditedLines(next);
-                            }}
-                            className="w-full min-h-[40px] px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-                            aria-label={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
-                          >
-                            <option value="">انتخاب کالا از کاتالوگ…</option>
-                            {(line.productMatchCandidates?.length ?? 0) > 0 && (
-                              <optgroup label="پیشنهادهای تطبیق">
-                                {line.productMatchCandidates?.map((candidate) => (
-                                  <option key={candidate.productId} value={candidate.productId}>
-                                    {candidate.productName} · {toPersianDigits(Math.round(candidate.score * 100))}٪
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            <optgroup label="همه کالاها">
-                              {line.productMatchCandidates?.length
-                                ? (() => {
-                                    const suggested = new Set(
-                                      line.productMatchCandidates.map((candidate) => productOptionById.get(candidate.productId))
-                                    );
-                                    return productOptions.filter((_, optionIndex) => !suggested.has(optionIndex));
-                                  })()
-                                : productOptions}
+                      <div className="sm:col-span-3 space-y-1">
+                        <label className="text-[12px] text-[var(--text-secondary)]">تطبیق با کالای ثبت‌شده در بریس</label>
+                        <select
+                          value={line.productId ?? ''}
+                          disabled={activeItem.status !== 'pending'}
+                          onChange={(e) => {
+                            const next = [...currentLines];
+                            next[idx] = { ...line, productId: e.target.value || undefined };
+                            setEditedLines(next);
+                          }}
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
+                          aria-label={`انتخاب کالای بریس برای ردیف ${idx + 1}`}
+                        >
+                          <option value="">انتخاب کالا از کاتالوگ…</option>
+                          {(line.productMatchCandidates?.length ?? 0) > 0 && (
+                            <optgroup label="پیشنهادهای تطبیق">
+                              {line.productMatchCandidates?.map((candidate) => (
+                                <option key={candidate.productId} value={candidate.productId}>
+                                  {candidate.productName} · {toPersianDigits(Math.round(candidate.score * 100))}٪
+                                </option>
+                              ))}
                             </optgroup>
-                          </select>
-                          {line.productId ? (
-                            <span className="text-[12px] text-[var(--status-success)]">کالا انتخاب شد</span>
-                          ) : (
-                            <span className="text-[12px] text-[var(--status-warning)]">برای ساخت پیش‌نویس خرید، این ردیف باید به یک کالا متصل شود.</span>
                           )}
-                        </div>
-                      )}
+                          <optgroup label="همه کالاها">
+                            {line.productMatchCandidates?.length
+                              ? (() => {
+                                  const suggested = new Set(
+                                    line.productMatchCandidates.map((candidate) => productOptionById.get(candidate.productId))
+                                  );
+                                  return productOptions.filter((_, optionIndex) => !suggested.has(optionIndex));
+                                })()
+                              : productOptions}
+                          </optgroup>
+                        </select>
+                        {line.productId ? (
+                          <span className="text-[12px] text-[var(--status-success)]">کالا انتخاب شد</span>
+                        ) : (
+                          <span className="text-[12px] text-[var(--status-warning)]">کالای این ردیف را انتخاب کنید.</span>
+                        )}
+                      </div>
                       {/* A number that cannot be read leaves the line as it was and holds the save button back. */}
                       <QuantityInput
                         label="تعداد"
@@ -720,15 +717,25 @@ export function PhotoReviewView({
             {/* Approval / Reject buttons */}
             {activeItem.status === 'pending' && (
               <>
-                {activeItem.invoiceType === 'purchase' && (
                 <p className="text-[12px] text-[var(--text-secondary)]">
-                  پس از تأیید، فاکتور به‌صورت پیش‌نویس مالی ذخیره می‌شود. ورود تعداد و ارزش موجودی فقط با رسید کالا (GRN) انجام خواهد شد.
+                  {activeItem.invoiceType === 'purchase'
+                    ? 'پیش‌نویس ساخته می‌شود. تعداد و ارزش موجودی فقط با رسید کالا تغییر می‌کند.'
+                    : 'پیش‌نویس ساخته می‌شود و به صندوق تأییدها می‌رود؛ تا تأیید نشود، چیزی در دفتر و انبار ثبت نمی‌شود.'}
                 </p>
+              {/* One row is on screen at a time, so the row that holds the button back is named. */}
+              {firstUnmatched >= 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLineIndex(firstUnmatched)}
+                  className="w-full text-start p-2.5 rounded-xl border border-[var(--status-warning)] text-xs text-[var(--text-primary)] cursor-pointer"
+                >
+                  کالای ردیف {toPersianDigits(firstUnmatched + 1)} («{currentLines[firstUnmatched].description}») هنوز انتخاب نشده است. رفتن به آن ردیف
+                </button>
               )}
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="button"
-                  disabled={submitting || dateMissing || !currentPartyId || !deterministicPreview || Boolean(ocrDraft?.requiresManualLock) || !purchaseLinesMatched}
+                  disabled={submitting || dateMissing || !currentPartyId || !deterministicPreview || Boolean(ocrDraft?.requiresManualLock) || !linesMatched}
                   onClick={async () => {
                     if (submitting || goToUnreadNumber(lineRef.current)) return;
                     setSubmitting(true);
@@ -754,7 +761,7 @@ export function PhotoReviewView({
                   }}
                   className="flex-1 min-h-[44px] rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold transition-colors active:scale-[0.97] disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? 'در حال ثبت سند...' : activeItem.invoiceType === 'purchase' ? 'ساخت پیش‌نویس خرید' : 'تأیید و ثبت فاکتور'}
+                  {submitting ? 'در حال ساخت پیش‌نویس...' : activeItem.invoiceType === 'purchase' ? 'ساخت پیش‌نویس خرید' : 'ساخت پیش‌نویس فاکتور'}
                 </button>
                 <button
                   type="button"

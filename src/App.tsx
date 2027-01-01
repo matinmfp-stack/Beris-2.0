@@ -2497,19 +2497,18 @@ export default function App() {
                         }}
                         onResolveItem={async (id, decision, edited) => {
                           const runResolve = async () => {
-                            await apiMutate(
+                            const res = await apiMutate(
                               `/api/review-queue/${id}/resolve`,
                               'POST',
                               { decision, ...edited },
-                              'تأیید فاکتور تصویر'
+                              'پیش‌نویس از تصویر'
                             );
-                            const resolvedItem = workspace.reviewQueue.find((item) => item.id === id);
+                            const number = (res?.invoice as { number?: string } | undefined)?.number ?? '';
                             showToast(
                               decision === 'approve'
-                                ? resolvedItem?.invoiceType === 'purchase'
-                                  ? i18n.t('پیش‌نویس فاکتور خرید ساخته شد؛ موجودی تغییر نکرد.', 'Purchase invoice draft created; stock was not changed.')
-                                  : i18n.t('فاکتور از روی عکس ثبت قطعی شد ✓', 'Scanned invoice posted ✓')
-                                : i18n.t('آیتم رد شد.', 'Item rejected.')
+                                ? i18n.t(`پیش‌نویس ${number} ساخته شد و منتظر تأیید است.`, `Draft ${number} was made and waits for approval.`)
+                                : i18n.t('این تصویر کنار گذاشته شد.', 'The picture was set aside.'),
+                              { tone: 'success' }
                             );
                           };
                           if (decision === 'approve') {

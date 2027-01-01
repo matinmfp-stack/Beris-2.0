@@ -249,8 +249,10 @@ describe('Phase 1 OS Contracts: Policies, ShiftWindow, OCR Lock, WorkPods & Payr
       actor: ownerActor,
       reviewId: reviewItem.id,
       decision: 'approve',
+      editedLines: [{ ...reviewItem.lines[0], productId: 'prd_1' }],
     });
-    expect(resolved.invoice?.status).toBe('confirmed');
+    // WRK-35: reading a photo makes a draft; posting it is a separate decision.
+    expect(resolved.invoice?.status).toBe('draft');
     db.close();
   });
 

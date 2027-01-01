@@ -14,6 +14,7 @@ import {
   computeInventoryCostAllocation,
 } from '../../src/engine/inventory.ts';
 import { todayIsoDate } from '../../src/engine/jalali.ts';
+import { toPersianDigits } from '../../src/engine/persian.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
 import type {
   BatchAllocationRecord,
@@ -2424,7 +2425,7 @@ export function resolveReviewItemTx(
     editedIssueDateIso?: string;
     verifiedFieldKeys?: string[];
   }
-): { ok: true; status?: 'rejected' | 'draft' | 'confirmed'; invoice?: InvoiceRecord } {
+): { ok: true; status?: 'rejected' | 'draft'; invoice?: InvoiceRecord } {
   return runInTransaction(db, () => {
     const { actor, reviewId, decision, editedLines, editedPartyId, editedIssueDateIso, verifiedFieldKeys } = params;
     const biz = getBusinessRecord(db, actor.businessId);
@@ -2515,24 +2516,22 @@ export function resolveReviewItemTx(
 
     const finalIssueDate = String(editedIssueDateIso || item.issueDateIso || todayIsoDate());
     const finalLines = Array.isArray(editedLines) && editedLines.length > 0 ? editedLines : item.lines;
-    const isOcrPurchaseDraft = item.kind === 'invoice_photo' && item.invoiceType === 'purchase';
-    if (isOcrPurchaseDraft) {
-      if (finalLines.some((line) => !line.productId)) {
-        throw new HttpServiceError(400, 'برای هر ردیف فاکتور خرید، کالا را از فهرست بریس انتخاب کنید تا پیش‌نویس قابل تطبیق با سفارش و رسید انبار باشد.');
-      }
-      for (const line of finalLines) {
-        const catalogProduct = db
-          .prepare('SELECT id FROM products WHERE id = ? AND business_id = ?')
-          .get(String(line.productId), actor.businessId);
-        if (!catalogProduct) {
-          throw new HttpServiceError(400, 'یکی از کالاهای انتخاب‌شده در کاتالوگ این کسب‌وکار وجود ندارد.');
-        }
-      }
+    // What was read from a picture is never posted from here: it becomes a draft with known products, and
+    // posting it is a separate decision with its own ceiling, maker-checker and credit rules.
+    const isPurchase = item.invoiceType === 'purchase';
+    const unmatched = finalLines.findIndex((line) => !line.productId);
+    if (unmatched >= 0 || finalLines.length === 0) {
+      throw new HttpServiceError(
+        400,
+        finalLines.length === 0
+          ? 'این تصویر ردیفی ندارد؛ فاکتور را دستی ثبت کنید و تصویر را کنار بگذارید.'
+          : `کالای ردیف ${toPersianDigits(unmatched + 1)} («${finalLines[unmatched].description}») روشن نیست؛ کالا را از فهرست انتخاب کنید.`
+      );
     }
     assertPeriodNotLocked(finalIssueDate, biz.settings.lockedUntilIso);
     const resolvedLines = resolveLineProducts(db, actor.businessId, finalLines);
     // A bill of services only brings in no goods, so there is no receipt it could wait for.
-    const waitsForReceipt = isOcrPurchaseDraft && resolvedLines.some((line) => line.productKind !== 'service');
+    const waitsForReceipt = isPurchase && item.kind === 'invoice_photo' && resolvedLines.some((line) => line.productKind !== 'service');
 
     const invId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const computed = computeInvoiceTotals(
@@ -2547,52 +2546,33 @@ export function resolveReviewItemTx(
     );
     const targetWhId = getDefaultWarehouseId(db, actor.businessId);
     const customerGroupId = item.invoiceType === 'sale' ? loadCustomerGroup(db, actor.businessId, party.id) : undefined;
-    let sodException: SodException | null = null;
-    if (isOcrPurchaseDraft) {
-      assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, action: 'create_draft' });
-    } else {
-      sodException = authorizeInvoicePosting(db, actor, {
-        type: item.invoiceType,
-        amountRial: computed.grandTotalRial,
-        warehouseId: targetWhId,
-        customerGroupId,
-        creatorUserId: findReviewItemSubmitter(db, actor.businessId, item.id) ?? actor.userId,
-      });
-    }
+    assertActorPolicy(db, actor, actorAuth, { warehouseId: targetWhId, customerGroupId, action: 'create_draft' });
     const nowIso = new Date().toISOString();
-    const prefix = item.invoiceType === 'purchase' ? 'P' : 'F';
 
-    let inv: InvoiceRecord = {
+    const inv: InvoiceRecord = {
       id: invId,
       businessId: actor.businessId,
-      number: allocateInvoiceNumber(db, actor.businessId, isOcrPurchaseDraft ? 'DRAFT' : prefix, 1001),
+      number: allocateInvoiceNumber(db, actor.businessId, 'DRAFT', 1001),
       type: item.invoiceType,
       docKind: 'invoice',
-      warehouseId: getDefaultWarehouseId(db, actor.businessId),
-      status: isOcrPurchaseDraft ? 'draft' : 'confirmed',
+      warehouseId: targetWhId,
+      status: 'draft',
       partyId: party.id,
       partyName: party.name,
       issueDateIso: finalIssueDate,
       dueDateIso: item.dueDateIso || finalIssueDate,
       notes: waitsForReceipt
         ? `پیش‌نویس OCR خرید؛ موجودی فقط از مسیر رسید کالا (GRN) تغییر می‌کند. منبع: ${item.title}`
-        : isOcrPurchaseDraft
+        : isPurchase
           ? `پیش‌نویس خرید خدمت از تصویر. منبع: ${item.title}`
-          : `ثبت‌شده از صف بررسی تصویر (${item.title})`,
+          : `پیش‌نویس از روی تصویر (${item.title})`,
       createdBy: actor.userId,
       createdAt: nowIso,
-      confirmedAt: isOcrPurchaseDraft ? undefined : nowIso,
-      confirmedBy: isOcrPurchaseDraft ? undefined : actor.userId,
       updatedAt: nowIso,
       version: 1,
       ...(waitsForReceipt ? { inventoryReceiptManaged: true } : {}),
       ...computed,
     };
-
-    if (!isOcrPurchaseDraft) {
-      inv = applyConfirmedInventoryEffects(db, actor, biz, inv, nowIso);
-      postInvoiceJournalTx(db, inv, nowIso);
-    }
 
     db.prepare(
       `INSERT INTO invoices (
@@ -2612,7 +2592,7 @@ export function resolveReviewItemTx(
       JSON.stringify(inv),
       inv.createdBy,
       inv.createdAt,
-      inv.confirmedAt ?? null,
+      null,
       nowIso
     );
 
@@ -2626,17 +2606,15 @@ export function resolveReviewItemTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: isOcrPurchaseDraft ? 'ایجاد پیش‌نویس فاکتور خرید از تصویر' : 'تأیید و ثبت فاکتور از عکس',
+      action: isPurchase ? 'ایجاد پیش‌نویس فاکتور خرید از تصویر' : 'ایجاد پیش‌نویس فاکتور از تصویر',
       targetType: 'invoice',
       targetId: inv.id,
-      summary: isOcrPurchaseDraft
-        ? `پیش‌نویس خرید ${inv.number} برای «${party.name}» ایجاد شد؛ موجودی تغییر نکرد.`
-        : `تأیید «${item.title}» و صدور سند ${inv.number} به مبلغ ${formatToman(inv.grandTotalRial)}${noEntryNote(inv)}`,
+      summary: `پیش‌نویس ${isPurchase ? 'خرید ' : ''}${inv.number} برای «${party.name}» به مبلغ ${formatToman(inv.grandTotalRial)} ایجاد شد؛ دفتر و موجودی تغییر نکرد.`,
       beforeJson: JSON.stringify({ reviewId: item.id, status: row.status }),
-      afterJson: JSON.stringify({ invoiceId: inv.id, number: inv.number, cogsTotalRial: inv.cogsTotalRial ?? 0, ...sodAudit(sodException) }),
+      afterJson: JSON.stringify({ invoiceId: inv.id, number: inv.number, status: inv.status }),
     });
 
-    return { ok: true, status: isOcrPurchaseDraft ? 'draft' : 'confirmed', invoice: inv };
+    return { ok: true, status: 'draft', invoice: inv };
   });
 }
 
