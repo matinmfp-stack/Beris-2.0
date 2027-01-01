@@ -15,7 +15,6 @@ import {
   allocateFefoBatches,
   computeAbcInventoryAnalysis,
   computeInventoryAnalytics,
-  computeWarehouseStockMap,
   computeWhatIfDigitalTwin,
   findExpiringBatches,
   traceBatchRecallImpact,
@@ -28,7 +27,6 @@ import {
 } from '../persian.ts';
 import type {
   CheckRecord,
-  InventoryMovement,
   InvoiceRecord,
   Party,
   Product,
@@ -272,8 +270,8 @@ describe('FEFO batch allocation, expiry alerts, and recall tracing', () => {
   });
 });
 
-describe('Multi-warehouse stock map, inventory analytics, and Digital Twin simulator', () => {
-  it('aggregates warehouse balances from inventory movements and runs What-If simulation', () => {
+describe('Inventory analytics, and Digital Twin simulator', () => {
+  it('reports stock value, reorder needs and dead stock, and runs What-If simulation', () => {
     const warehouses: Warehouse[] = [
       { id: 'wh_1', businessId: 'b', name: 'مرکزی', code: 'W1', location: 'تهران', isDefault: true, createdAt: '' },
       { id: 'wh_2', businessId: 'b', name: 'شعبه ۲', code: 'W2', location: 'کرج', isDefault: false, createdAt: '' },
@@ -302,46 +300,6 @@ describe('Multi-warehouse stock map, inventory analytics, and Digital Twin simul
         minStockThreshold: 10,
       },
     ];
-    const movements: InventoryMovement[] = [
-      {
-        id: 'm1',
-        businessId: 'b',
-        productId: 'p1',
-        warehouseId: 'wh_1',
-        movementType: 'purchase_receipt',
-        qtyDelta: 20,
-        unitCostRial: 2_000_000,
-        createdBy: 'u1',
-        createdAt: '',
-      },
-      {
-        id: 'm2',
-        businessId: 'b',
-        productId: 'p1',
-        warehouseId: 'wh_1',
-        movementType: 'transfer_out',
-        qtyDelta: -8,
-        unitCostRial: 2_000_000,
-        createdBy: 'u1',
-        createdAt: '',
-      },
-      {
-        id: 'm3',
-        businessId: 'b',
-        productId: 'p1',
-        warehouseId: 'wh_2',
-        movementType: 'transfer_in',
-        qtyDelta: 8,
-        unitCostRial: 2_000_000,
-        createdBy: 'u1',
-        createdAt: '',
-      },
-    ];
-
-    const stockMap = computeWarehouseStockMap([{ ...products[0], stockQty: 20 }, products[1]], warehouses, movements);
-    expect(stockMap.p1.wh_1).toBe(12);
-    expect(stockMap.p1.wh_2).toBe(8);
-
     const analytics = computeInventoryAnalytics(products, []);
     expect(analytics.totalCostValuationRial).toBe(12 * 2_000_000 + 40 * 300_000);
     expect(analytics.rows.find((r) => r.productId === 'p1')?.reorderSuggestedQty).toBeGreaterThan(0);

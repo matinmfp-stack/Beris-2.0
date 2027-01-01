@@ -18,6 +18,7 @@ import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
 import { getInternalBusinessSnapshot, loadUserPolicyRow, prepareCached } from '../db.ts';
 import { effectiveRoleOf } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
+import { listWarehouseStock } from './batchStockService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, isPayrollText } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -262,6 +263,10 @@ export function getUserScopedWorkspaceSnapshot(
         : full.inventoryMovements;
   const inventoryMovements = costVisible ? visibleMovements : visibleMovements.map((m) => ({ ...m, unitCostRial: 0 }));
 
+  const warehouseStock = hasStockRole
+    ? listWarehouseStock(targetDb, actor.businessId)?.filter((row) => !hasWarehouseRestriction || warehouseAllowed(row.warehouseId))
+    : undefined;
+
   const stockValuationLayers =
     isAdmin || isAccountant || isBuyer
       ? (full.stockValuationLayers ?? []).filter((l) => warehouseAllowed(l.warehouseId))
@@ -382,6 +387,7 @@ export function getUserScopedWorkspaceSnapshot(
     batches,
     stockValuationLayers,
     inventoryMovements,
+    warehouseStock,
     contracts,
     invoices,
     checks,

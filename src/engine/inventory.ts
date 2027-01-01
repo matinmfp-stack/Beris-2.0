@@ -5,7 +5,6 @@ import type {
   AbcInventoryItem,
   BatchAllocationRecord,
   CashFlowForecast,
-  InventoryMovement,
   InventoryValuationMethod,
   InvoiceRecord,
   Product,
@@ -13,6 +12,7 @@ import type {
   ProfitAndLossSummary,
   StockValuationLayer,
   Warehouse,
+  WarehouseStockRow,
 } from './types.ts';
 
 /** A service is in the catalogue but keeps no stock, so stock lists and stock figures leave it out. */
@@ -195,46 +195,23 @@ export function traceBatchRecallImpact(
 }
 
 /**
- * Stock of each product per warehouse. As on the server (`warehouseStockQty`), a quantity no movement
- * explains, such as opening stock, belongs to the default warehouse.
- * Pass `seesAllWarehouses: false` for a viewer who is sent the movements of some warehouses only:
- * what is missing then may lie in a warehouse they cannot see, so it is not credited to any.
+ * Stock of each product per warehouse the viewer sees, from the figures the server worked out of every
+ * movement (`listWarehouseStock`). No figures means the business has one warehouse, which holds the
+ * catalogue quantity.
  */
 export function computeWarehouseStockMap(
   products: Product[],
   warehouses: Warehouse[],
-  movements: InventoryMovement[],
-  seesAllWarehouses = true
+  stock: readonly WarehouseStockRow[] | undefined
 ): Record<string, Record<string, number>> {
   const map: Record<string, Record<string, number>> = {};
-  const defaultWhId = warehouses.find((w) => w.isDefault)?.id ?? warehouses[0]?.id ?? 'wh_default';
-
+  const only = !stock && warehouses.length === 1 ? warehouses[0].id : null;
   for (const p of products) {
-    map[p.id] = {};
-    for (const w of warehouses) {
-      map[p.id][w.id] = 0;
-    }
+    map[p.id] = Object.fromEntries(warehouses.map((w) => [w.id, w.id === only ? p.stockQty : 0]));
   }
-
-  if (movements.length === 0) {
-    for (const p of products) {
-      map[p.id][defaultWhId] = p.stockQty;
-    }
-    return map;
+  for (const row of stock ?? []) {
+    if (map[row.productId]?.[row.warehouseId] !== undefined) map[row.productId][row.warehouseId] = row.qty;
   }
-
-  for (const m of movements) {
-    if (!map[m.productId]) map[m.productId] = {};
-    map[m.productId][m.warehouseId] = (map[m.productId][m.warehouseId] ?? 0) + m.qtyDelta;
-  }
-
-  if (seesAllWarehouses) {
-    for (const p of products) {
-      const explained = Object.values(map[p.id]).reduce((sum, qty) => sum + qty, 0);
-      map[p.id][defaultWhId] = (map[p.id][defaultWhId] ?? 0) + p.stockQty - explained;
-    }
-  }
-
   return map;
 }
 

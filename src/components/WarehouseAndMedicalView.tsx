@@ -21,7 +21,7 @@ import {
   type RecallTraceReport,
 } from '../engine/inventory.ts';
 import { addDaysIso, todayIsoDate } from '../engine/jalali.ts';
-import { createPersianMatcher } from '../engine/persian.ts';
+import { createPersianMatcher, parsePersianInteger } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { RoleId } from '../engine/osContracts.ts';
@@ -33,6 +33,21 @@ import { MoreDetails } from './os/MoreDetails.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
+
+/** One counted item: what was typed, when, and the stock on the screen at that moment. */
+interface CountedRow {
+  text: string;
+  /** Null while the text is not a whole number. */
+  qty: number | null;
+  countedAt: string;
+  systemQty: number;
+}
+
+/** A whole, non-negative quantity in Persian or Latin digits; null for anything else, never a guess. */
+function readCount(text: string): number | null {
+  const qty = parsePersianInteger(text);
+  return qty !== null && qty >= 0 ? qty : null;
+}
 
 interface WarehouseAndMedicalViewProps {
   workspace: WorkspaceSnapshot;
@@ -94,7 +109,8 @@ export function WarehouseAndMedicalView({
   const [trQty, setTrQty] = useState(5);
 
   // Stocktake state: user-entered counts only (productId -> counted qty); untouched rows default to system stock.
-  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, number>>({});
+  /** What was counted so far, per warehouse: a count belongs to the place it was made in. */
+  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, Record<string, CountedRow>>>({});
   const [stocktakeWhId, setStocktakeWhId] = useState('');
   const [stocktakeNotes, setStocktakeNotes] = useState('انبارگردانی دوره‌ای');
   const [stocktakeBusy, setStocktakeBusy] = useState(false);
@@ -117,10 +133,9 @@ export function WarehouseAndMedicalView({
   const [ctrTermsDays, setCtrTermsDays] = useState(30);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const seesAllWarehouses = (workspace.authContext?.scopes.warehouseScope ?? 'all') === 'all';
   const stockMap = useMemo(
-    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.inventoryMovements, seesAllWarehouses),
-    [workspace.products, workspace.warehouses, workspace.inventoryMovements, seesAllWarehouses]
+    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.warehouseStock),
+    [workspace.products, workspace.warehouses, workspace.warehouseStock]
   );
   const expiring = useMemo(
     () => findExpiringBatches(workspace.batches, workspace.products, workspace.warehouses, today, 60),
@@ -153,9 +168,17 @@ export function WarehouseAndMedicalView({
     ? stocktakeWhId
     : defaultWarehouseId;
   const multiWarehouse = workspace.warehouses.length > 1;
-  /** System quantity for the stocktake: the chosen warehouse's stock (global stock when single-warehouse, like the server). */
-  const systemQtyFor = (p: Product): number =>
-    multiWarehouse ? (stockMap[p.id]?.[effectiveStocktakeWhId] ?? 0) : p.stockQty;
+  /** System quantity for the stocktake: the chosen warehouse's stock. */
+  const systemQtyFor = (p: Product): number => stockMap[p.id]?.[effectiveStocktakeWhId] ?? 0;
+  const counted = stocktakeCounts[effectiveStocktakeWhId] ?? {};
+  const setCount = (p: Product, text: string) =>
+    setStocktakeCounts((prev) => {
+      const own = { ...prev[effectiveStocktakeWhId] };
+      // An emptied box means "not counted", which is not the same as zero.
+      if (text.trim() === '') delete own[p.id];
+      else own[p.id] = { text, qty: readCount(text), countedAt: new Date().toISOString(), systemQty: systemQtyFor(p) };
+      return { ...prev, [effectiveStocktakeWhId]: own };
+    });
 
   // The count and the stock-by-warehouse table list every item, so an item is found by name, not by paging to it.
   const [stockFilter, setStockFilter] = useState('');
@@ -169,10 +192,10 @@ export function WarehouseAndMedicalView({
   const stocktakePages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stocktake|${effectiveStocktakeWhId}|${stockFilter}`);
   const stockPages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stock|${stockFilter}`);
   const batchPages = usePagedList(workspace.batches, TABLE_PAGE_SIZE, 'batches');
-  /** Counted over the whole list: a difference typed on another page still posts with the form. */
-  const stocktakeDiffCount = workspace.products.filter(
-    (p) => stocktakeCounts[p.id] !== undefined && stocktakeCounts[p.id] !== systemQtyFor(p)
-  ).length;
+  /** Over the whole list: what was counted on another page still posts with the form. */
+  const countedRows = Object.entries(counted);
+  const stocktakeDiffCount = countedRows.filter(([, row]) => row.qty !== null && row.qty !== row.systemQty).length;
+  const canPostCount = countedRows.length > 0 && countedRows.every(([, row]) => row.qty !== null);
   const stockFilterInput = workspace.products.length > TABLE_PAGE_SIZE && (
     <input
       type="search"
@@ -257,19 +280,25 @@ export function WarehouseAndMedicalView({
 
   const handleSubmitStocktake = async (e: React.FormEvent) => {
     e.preventDefault();
-    const counts = workspace.products.map((p) => ({
-      productId: p.id,
-      countedQty: stocktakeCounts[p.id] ?? systemQtyFor(p),
-    }));
+    if (!canPostCount) return;
+    // Only what was counted. The server compares each row with the stock of the moment it was counted.
+    const counts = countedRows.map(([productId, row]) => ({ productId, countedQty: row.qty, countedAt: row.countedAt }));
     setStocktakeBusy(true);
     try {
       await runMutation(
         `stocktake:${effectiveStocktakeWhId}`,
         '/api/inventory/stocktake',
-        { warehouseId: effectiveStocktakeWhId || undefined, counts, notes: stocktakeNotes },
+        { warehouseId: effectiveStocktakeWhId || undefined, counts, sentAt: new Date().toISOString(), notes: stocktakeNotes },
         async () => {
-          setStatusMsg(t('انبارگردانی ثبت و مغایرت‌ها در دفترچه گردش کالا درج شد ✓', 'Stocktake posted to movement ledger ✓'));
-          setStocktakeCounts({});
+          setStatusMsg(
+            stocktakeDiffCount > 0
+              ? t(
+                  `شمارش ${formatNum(countedRows.length)} کالا ثبت شد و ${formatNum(stocktakeDiffCount)} مغایرت اصلاح شد ✓`,
+                  `${countedRows.length} items counted, ${stocktakeDiffCount} differences corrected ✓`
+                )
+              : t(`شمارش ${formatNum(countedRows.length)} کالا ثبت شد؛ مغایرتی نبود ✓`, `${countedRows.length} items counted, no difference ✓`)
+          );
+          setStocktakeCounts((prev) => ({ ...prev, [effectiveStocktakeWhId]: {} }));
           await onRefreshWorkspace();
         },
         'خطا در ثبت انبارگردانی'
@@ -601,10 +630,13 @@ export function WarehouseAndMedicalView({
             <div>
               <h2 className="text-sm font-bold flex items-center gap-2">
                 <ClipboardCheck className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>انبارگردانی سریع و شمارش دوره‌ای (Mobile Stocktake)</span>
+                <span>{t('انبارگردانی و شمارش دوره‌ای', 'Stock count')}</span>
               </h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                موجودی شمارش‌شده واقعی را وارد کنید؛ اختلاف‌ها به‌صورت خودکار با برچسب stocktake در گردش کالا ثبت می‌شوند.
+                {t(
+                  'هر کالا را که شمردید، تعدادش را بنویسید. کالایی که خالی بماند تغییری نمی‌کند و فروش هنگام شمارش هم سر جای خود می‌ماند.',
+                  'Write the quantity of each item you counted. Items left empty do not change, and sales made while counting stay as they are.'
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -612,10 +644,7 @@ export function WarehouseAndMedicalView({
               {multiWarehouse && (
                 <select
                   value={effectiveStocktakeWhId}
-                  onChange={(e) => {
-                    setStocktakeWhId(e.target.value);
-                    setStocktakeCounts({});
-                  }}
+                  onChange={(e) => setStocktakeWhId(e.target.value)}
                   aria-label="انبار شمارش‌شده"
                   className="px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
                 >
@@ -649,36 +678,42 @@ export function WarehouseAndMedicalView({
               <tbody className="divide-y divide-[var(--border-hairline)]">
                 {stocktakePages.items.map((p) => {
                   const systemQty = systemQtyFor(p);
-                  const counted = stocktakeCounts[p.id] ?? systemQty;
-                  const diff = counted - systemQty;
+                  const row = counted[p.id];
+                  const diff = row && row.qty !== null ? row.qty - row.systemQty : null;
                   return (
                     <tr key={p.id}>
                       <td className="py-2.5 font-medium">{p.name} ({p.unit})</td>
                       <td className="py-2.5 text-[var(--text-secondary)]">{formatNum(systemQty)}</td>
                       <td className="py-2.5">
                         <input
-                          type="number"
-                          min={0}
-                          value={counted}
-                          onChange={(e) =>
-                            setStocktakeCounts((prev) => ({
-                              ...prev,
-                              [p.id]: Math.max(0, parseInt(e.target.value, 10) || 0),
-                            }))
-                          }
-                          className="w-24 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] tabular-nums"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          value={row?.text ?? ''}
+                          onChange={(e) => setCount(p, e.target.value)}
+                          aria-label={t(`تعداد شمرده‌شدهٔ ${p.name}`, `Counted quantity of ${p.name}`)}
+                          aria-invalid={row ? row.qty === null : undefined}
+                          className="w-24 min-h-[36px] pointer-coarse:min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] aria-[invalid=true]:border-[var(--status-danger)] tabular-nums"
                         />
                       </td>
                       <td
                         className={`py-2.5 font-semibold ${
-                          diff > 0
+                          diff !== null && diff > 0
                             ? 'text-[var(--status-success)]'
-                            : diff < 0
+                            : (diff !== null && diff < 0) || (row && diff === null)
                               ? 'text-[var(--status-danger)]'
                               : 'text-[var(--text-secondary)]'
                         }`}
                       >
-                        {diff > 0 ? `+${formatNum(diff)}` : diff < 0 ? formatNum(diff) : 'تطبیق ✓'}
+                        {!row
+                          ? '—'
+                          : diff === null
+                            ? t('عدد درست نیست', 'Not a valid number')
+                            : diff > 0
+                              ? `+${formatNum(diff)}`
+                              : diff < 0
+                                ? formatNum(diff)
+                                : t('تطبیق ✓', 'Matches ✓')}
                       </td>
                     </tr>
                   );
@@ -689,15 +724,18 @@ export function WarehouseAndMedicalView({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {stocktakeDiffCount > 0 && (
-              <span role="status" className="text-xs text-[var(--text-secondary)] tabular-nums">
-                {t(`${formatNum(stocktakeDiffCount)} کالا مغایرت دارد`, `${stocktakeDiffCount} items differ`)}
-              </span>
-            )}
+            <span role="status" className="text-xs text-[var(--text-secondary)] tabular-nums">
+              {countedRows.length === 0
+                ? t('هنوز کالایی شمرده نشده است.', 'Nothing counted yet.')
+                : t(
+                    `${formatNum(countedRows.length)} کالا شمرده شده، ${stocktakeDiffCount > 0 ? `${formatNum(stocktakeDiffCount)} مغایرت` : 'بی‌مغایرت'}`,
+                    `${countedRows.length} counted, ${stocktakeDiffCount > 0 ? `${stocktakeDiffCount} differ` : 'no difference'}`
+                  )}
+            </span>
             <button
               type="submit"
-              disabled={stocktakeBusy}
-              className="min-h-[42px] px-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
+              disabled={stocktakeBusy || !canPostCount}
+              className="min-h-[42px] pointer-coarse:min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed px-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
             >
               {stocktakeBusy ? 'در حال ثبت...' : 'ثبت نهایی انبارگردانی'}
             </button>

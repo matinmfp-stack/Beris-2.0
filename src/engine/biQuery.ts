@@ -25,7 +25,6 @@ import type {
   AgingBuckets,
   CheckRecord,
   ExpenseRecord,
-  InventoryMovement,
   InvoiceRecord,
   InvoiceType,
   JournalEntry,
@@ -33,6 +32,7 @@ import type {
   PartyBalanceSummary,
   Product,
   Warehouse,
+  WarehouseStockRow,
 } from './types.ts';
 
 // ───────────────────────────── The query ─────────────────────────────
@@ -176,7 +176,7 @@ export interface BiData {
   checks?: CheckRecord[];
   products?: Product[];
   warehouses?: Warehouse[];
-  inventoryMovements?: InventoryMovement[];
+  warehouseStock?: WarehouseStockRow[];
   users?: ReadonlyArray<{ id: string; name: string }>;
   journalEntries?: JournalEntry[];
 }
@@ -216,7 +216,7 @@ export function buildBiData(
     expenses?: ExpenseRecord[];
     products?: Product[];
     warehouses?: Warehouse[];
-    inventoryMovements?: InventoryMovement[];
+    warehouseStock?: WarehouseStockRow[];
     users?: ReadonlyArray<{ id: string; name: string }>;
   },
   asOfIso: string
@@ -229,7 +229,7 @@ export function buildBiData(
     checks: snapshot.checks,
     products: snapshot.products,
     warehouses: snapshot.warehouses,
-    inventoryMovements: snapshot.inventoryMovements,
+    warehouseStock: snapshot.warehouseStock,
     users: snapshot.users,
     journalEntries: snapshot.journalEntries,
   };
@@ -1293,7 +1293,7 @@ function answerStock(query: BiQuery, env: Env): BiResult {
   let allRows: BiRow[];
   if (dimension === 'warehouse') {
     const warehouses = data.warehouses ?? [];
-    const stock = computeWarehouseStockMap(goods, warehouses, data.inventoryMovements ?? [], access?.wholeBusiness === true);
+    const stock = computeWarehouseStockMap(goods, warehouses, data.warehouseStock);
     allRows = warehouses.map((warehouse) => ({
       label: warehouse.name,
       value: goods.reduce((sum, product) => sum + Math.max(0, stock[product.id]?.[warehouse.id] ?? 0) * Math.max(0, product.costPriceRial), 0),

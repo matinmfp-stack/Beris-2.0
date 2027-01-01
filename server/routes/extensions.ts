@@ -359,19 +359,37 @@ export function recallBatchTx(
   });
 }
 
+const readInstant = (value: unknown): number => {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(ms)) throw new HttpServiceError(400, 'زمان شمارش خوانا نیست. صفحه را تازه کنید و دوباره بفرستید.');
+  return ms;
+};
+
+/**
+ * Corrects stock by what a count found. A row is compared with the book stock of the moment it was
+ * counted (`countedAt`), and the difference is added to the stock of now: goods sold or received while
+ * the count was going on stay sold or received. `sentAt` is the same device's clock when it sent the
+ * rows, so a wrong clock on a phone does not move the moment of counting.
+ */
 export function stocktakeTx(
   database: DatabaseSync,
   actor: Actor,
-  input: { warehouseId?: unknown; counts: unknown[]; notes: string }
-): { updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number }> } {
+  input: { warehouseId?: unknown; counts: unknown[]; sentAt?: unknown; notes: string }
+): { updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number; newQty: number }> } {
+  const nowMs = Date.now();
+  const clockOffsetMs = input.sentAt === undefined ? 0 : nowMs - readInstant(input.sentAt);
+  const seen = new Set<string>();
   const rows = input.counts.map((raw) => {
-    const row = (raw ?? {}) as { productId?: unknown; countedQty?: unknown };
+    const row = (raw ?? {}) as { productId?: unknown; countedQty?: unknown; countedAt?: unknown };
     const productId = String(row.productId || '');
     const countedQty = Number(row.countedQty);
     if (!productId || row.countedQty === null || row.countedQty === '' || !Number.isSafeInteger(countedQty) || countedQty < 0) {
       throw new HttpServiceError(400, 'تعداد شمارش‌شده باید عدد صحیح نامنفی باشد.');
     }
-    return { productId, countedQty };
+    if (seen.has(productId)) throw new HttpServiceError(400, 'یک کالا دو بار در برگهٔ شمارش آمده است؛ جمع آن را در یک ردیف بنویسید.');
+    seen.add(productId);
+    const countedMs = row.countedAt === undefined ? nowMs : Math.min(nowMs, readInstant(row.countedAt) + clockOffsetMs);
+    return { productId, countedQty, countedAtIso: new Date(countedMs).toISOString() };
   });
 
   return runInTransaction(database, () => {
@@ -392,8 +410,12 @@ export function stocktakeTx(
     let correctedValueRial = 0;
 
     const stocktakeId = `stk_${crypto.randomUUID()}`;
-    const updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number }> = [];
-    for (const { productId, countedQty } of rows) {
+    const updatedItems: ReturnType<typeof stocktakeTx>['updatedItems'] = [];
+    const movedSince = database.prepare(
+      `SELECT COALESCE(SUM(qty_delta), 0) AS qty FROM inventory_movements
+       WHERE business_id = ? AND product_id = ? AND created_at > ? AND (? = 0 OR warehouse_id = ?)`
+    );
+    for (const { productId, countedQty, countedAtIso } of rows) {
       const prod = database
         .prepare('SELECT id, name, stock_qty, cost_price_rial, kind FROM products WHERE id = ? AND business_id = ?')
         .get(productId, actor.businessId) as
@@ -405,10 +427,19 @@ export function stocktakeTx(
       assertKeepsStock(prod);
 
       // With several warehouses the count is compared with (and adjusts) that warehouse only.
-      const oldQty = multiWarehouse
+      const currentQty = multiWarehouse
         ? warehouseStockQty(database, actor.businessId, prod.id, targetWhId, defaultWhId, prod.stock_qty)
         : prod.stock_qty;
+      const since = movedSince.get(actor.businessId, prod.id, countedAtIso, multiWarehouse ? 1 : 0, targetWhId) as { qty: number };
+      const oldQty = currentQty - since.qty;
       const delta = countedQty - oldQty;
+      const newQty = currentQty + delta;
+      if (newQty < 0) {
+        throw new HttpServiceError(
+          409,
+          `پس از شمارش «${prod.name}» بیشتر از تعداد شمرده‌شده از انبار بیرون رفته است؛ این کالا را دوباره بشمارید.`
+        );
+      }
       correctedValueRial += Math.abs(delta) * prod.cost_price_rial;
       if (delta !== 0) {
         adjustStockTx(database, actor, {
@@ -422,7 +453,7 @@ export function stocktakeTx(
           allowOtherWarehouses: !multiWarehouse,
         });
       }
-      updatedItems.push({ productId: prod.id, name: prod.name, oldQty, countedQty, delta });
+      updatedItems.push({ productId: prod.id, name: prod.name, oldQty, countedQty, delta, newQty });
     }
 
     const sodException = assertAdjustmentValue(database, actor, auth, correctedValueRial);
@@ -1635,15 +1666,32 @@ export function registerExtensionRoutes(app: Express): void {
     requireRole(['owner', 'warehouse', 'accountant']),
     (req: AuthenticatedRequest, res) => {
       const s = req.session!;
-      const { warehouseId, counts, notes = 'انبارگردانی دوره‌ای' } = req.body ?? {};
+      const { warehouseId, counts, sentAt, notes = 'انبارگردانی دوره‌ای' } = req.body ?? {};
       if (!Array.isArray(counts) || counts.length === 0) {
         res.status(400).json({ error: 'حداقل یک ردیف شمارش ارسال کنید.' });
         return;
       }
 
       try {
-        const { updatedItems } = stocktakeTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, { warehouseId, counts, notes: String(notes) });
-        res.json({ ok: true, updatedItems });
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          // A retry is sent later than the first attempt; the rest of it must be the same.
+          requestBody: { warehouseId, counts, notes },
+          execute: () => ({
+            body: {
+              ok: true,
+              ...stocktakeTx(
+                db,
+                { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+                { warehouseId, counts, sentAt, notes: String(notes) }
+              ),
+            },
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
       } catch (err) {
         if (err instanceof HttpServiceError) {
           res.status(err.statusCode).json({ error: err.message });

@@ -263,6 +263,13 @@ export interface InventoryMovement {
   createdAt: string;
 }
 
+/** What one warehouse holds of one product. */
+export interface WarehouseStockRow {
+  productId: string;
+  warehouseId: string;
+  qty: number;
+}
+
 export interface InstitutionalContract {
   id: string;
   businessId: string;

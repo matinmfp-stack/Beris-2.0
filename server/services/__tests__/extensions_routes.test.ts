@@ -152,6 +152,83 @@ describe('stocktake', () => {
   });
 });
 
+describe('a count corrects stock by the difference found at the moment of counting (STK-01, STK-02)', () => {
+  const stockOf = (db: DatabaseSync) =>
+    (db.prepare("SELECT stock_qty FROM products WHERE id = 'prd_1'").get() as { stock_qty: number }).stock_qty;
+  const sell = (db: DatabaseSync, qty: number, atIso: string) => {
+    db.prepare("UPDATE products SET stock_qty = stock_qty - ? WHERE id = 'prd_1'").run(qty);
+    db.prepare(
+      `INSERT INTO inventory_movements (id, business_id, product_id, warehouse_id, movement_type, qty_delta, unit_cost_rial, created_by, created_at)
+       VALUES (?, 'biz_a', 'prd_1', 'wh_main', 'sale', ?, 100, 'u1', ?)`
+    ).run(`mv_${qty}_${atIso}`, -qty, atIso);
+  };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  it('leaves a sale made between counting and submitting alone', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 10, countedAt: ago(5) }],
+      sentAt: new Date().toISOString(),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0]).toMatchObject({ oldQty: 10, countedQty: 10, delta: 0, newQty: 6 });
+    expect(stockOf(db)).toBe(6);
+    expect(count(db, 'SELECT COUNT(*) c FROM journal_entries')).toBe(0);
+  });
+
+  it('adds the difference to the stock of the moment it is posted', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 9, countedAt: ago(5) }],
+      sentAt: new Date().toISOString(),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0]).toMatchObject({ oldQty: 10, countedQty: 9, delta: -1, newQty: 5 });
+    expect(stockOf(db)).toBe(5);
+  });
+
+  it('does not depend on the clock of the device that counted', () => {
+    const db = makeDb();
+    sell(db, 4, ago(2));
+    // The phone is three hours ahead; it counted five of its own minutes before sending.
+    const phone = (minutesAgo: number) => new Date(Date.now() + 180 * 60_000 - minutesAgo * 60_000).toISOString();
+    const res = stocktakeTx(db, actor, {
+      warehouseId: 'wh_main',
+      counts: [{ productId: 'prd_1', countedQty: 10, countedAt: phone(5) }],
+      sentAt: phone(0),
+      notes: 'n',
+    });
+    expect(res.updatedItems[0].delta).toBe(0);
+    expect(stockOf(db)).toBe(6);
+  });
+
+  it('refuses a count that would leave less than nothing and changes no other row', () => {
+    const db = makeDb();
+    sell(db, 9, ago(2));
+    expect(() =>
+      stocktakeTx(db, actor, {
+        warehouseId: 'wh_main',
+        counts: [{ productId: 'prd_1', countedQty: 5, countedAt: ago(5) }],
+        sentAt: new Date().toISOString(),
+        notes: 'n',
+      })
+    ).toThrow(/دوباره بشمارید/);
+    expect(stockOf(db)).toBe(1);
+  });
+
+  it('refuses an unreadable time and the same item twice', () => {
+    const db = makeDb();
+    const row = { productId: 'prd_1', countedQty: 5 };
+    expect(() => stocktakeTx(db, actor, { warehouseId: 'wh_main', counts: [{ ...row, countedAt: 'دیروز' }], notes: 'n' })).toThrow(/زمان/);
+    expect(() => stocktakeTx(db, actor, { warehouseId: 'wh_main', counts: [row, row], notes: 'n' })).toThrow(/دو بار/);
+    expect(stockOf(db)).toBe(10);
+  });
+});
+
 describe('manual journal and memories are atomic', () => {
   const lines = (partyId?: string) => [
     { accountCode: '1010', debitRial: 100, creditRial: 0, partyId },

@@ -293,7 +293,7 @@ export function TodayPulseView({
       checks: workspace.checks,
       products: workspace.products,
       warehouses: workspace.warehouses,
-      inventoryMovements: workspace.inventoryMovements,
+      warehouseStock: workspace.warehouseStock,
       users: workspace.users,
       journalEntries: workspace.journalEntries,
     }),

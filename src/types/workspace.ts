@@ -30,6 +30,7 @@ import type {
   StockValuationLayer,
   UserAccount,
   Warehouse,
+  WarehouseStockRow,
 } from '../engine/types.ts';
 import type { WorkTask } from './workCenter.ts';
 
@@ -55,7 +56,10 @@ export interface WorkspaceSnapshot {
   warehouses: Warehouse[];
   batches: ProductBatch[];
   stockValuationLayers?: StockValuationLayer[];
+  /** The latest movements only; stock is never added up from them. */
   inventoryMovements: InventoryMovement[];
+  /** Stock of each warehouse the viewer sees; absent when the business has one warehouse. */
+  warehouseStock?: WarehouseStockRow[];
   contracts: InstitutionalContract[];
   invoices: InvoiceRecord[];
   checks: CheckRecord[];

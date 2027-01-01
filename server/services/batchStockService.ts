@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
+import type { WarehouseStockRow } from '../../src/engine/types.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { assertActorPermission, resolveActorAuth, seesWholeBusiness } from './actorAuthorization.ts';
 import { assertKeepsStock } from './catalogKindService.ts';
@@ -49,6 +50,42 @@ export function warehouseStockQty(
     .get(warehouseId, businessId, productId) as { total: number; wh: number };
   const residual = warehouseId === defaultWarehouseId ? productStockQty - row.total : 0;
   return row.wh + residual;
+}
+
+/**
+ * Every warehouse's stock of every product, by the same rule as `warehouseStockQty`. A screen is sent
+ * only the latest movements, so it cannot work this out itself. Undefined for a business with one warehouse:
+ * there the catalogue quantity is the warehouse's.
+ */
+export function listWarehouseStock(db: DatabaseSync, businessId: string): WarehouseStockRow[] | undefined {
+  const warehouses = db
+    .prepare('SELECT id FROM warehouses WHERE business_id = ? ORDER BY is_default DESC, created_at ASC')
+    .all(businessId) as Array<{ id: string }>;
+  if (warehouses.length < 2) return undefined;
+  const defaultId = warehouses[0].id;
+  const moved = db
+    .prepare(
+      `SELECT product_id, warehouse_id, SUM(qty_delta) AS qty FROM inventory_movements
+       WHERE business_id = ? GROUP BY product_id, warehouse_id`
+    )
+    .all(businessId) as Array<{ product_id: string; warehouse_id: string; qty: number }>;
+  const byProduct = new Map<string, Map<string, number>>();
+  for (const row of moved) {
+    const own = byProduct.get(row.product_id) ?? new Map<string, number>();
+    own.set(row.warehouse_id, row.qty);
+    byProduct.set(row.product_id, own);
+  }
+  const rows: WarehouseStockRow[] = [];
+  const products = db.prepare('SELECT id, stock_qty FROM products WHERE business_id = ?').all(businessId) as Array<{ id: string; stock_qty: number }>;
+  for (const product of products) {
+    const own = byProduct.get(product.id) ?? new Map<string, number>();
+    const explained = [...own.values()].reduce((sum, qty) => sum + qty, 0);
+    own.set(defaultId, (own.get(defaultId) ?? 0) + product.stock_qty - explained);
+    for (const [warehouseId, qty] of own) {
+      if (qty !== 0) rows.push({ productId: product.id, warehouseId, qty });
+    }
+  }
+  return rows;
 }
 
 export function requireLot(source: { lotNumber?: unknown; expiryDateIso?: unknown }, productName: string): Lot {

@@ -53,45 +53,37 @@ describe('PartyFormModal keeps typed input across prop identity changes', () => 
   });
 });
 
-describe('WarehouseAndMedicalView stocktake', () => {
-  it('sends the selected warehouse id and that warehouse stock as counts, with an idempotency key', async () => {
-    const product = {
-      id: 'prd_1',
-      businessId: 'b',
-      sku: 'S1',
-      name: 'کالای آزمون',
-      unit: 'عدد',
-      unitPriceRial: 1000,
-      costPriceRial: 500,
-      stockQty: 30,
-      minStockThreshold: 1,
-    } as Product;
+describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
+  const item = (id: string, stockQty: number) =>
+    ({ id, businessId: 'b', sku: id, name: `کالای ${id}`, unit: 'عدد', unitPriceRial: 1000, costPriceRial: 500, stockQty, minStockThreshold: 1 }) as Product;
+  const WH_A = { id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true };
+  const WH_B = { id: 'wh_b', businessId: 'b', name: 'انبار دوم', code: 'B', location: '', isDefault: false };
+
+  const open = (over: Record<string, unknown> = {}) => {
     const workspace = {
       business: { settings: { enabledModules: [] } },
-      products: [product],
-      warehouses: [
-        { id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true },
-        { id: 'wh_b', businessId: 'b', name: 'انبار دوم', code: 'B', location: '', isDefault: false },
+      products: [item('p1', 30), item('p2', 7)],
+      warehouses: [WH_A, WH_B],
+      warehouseStock: [
+        { productId: 'p1', warehouseId: 'wh_a', qty: 20 },
+        { productId: 'p1', warehouseId: 'wh_b', qty: 10 },
+        { productId: 'p2', warehouseId: 'wh_a', qty: 7 },
       ],
-      inventoryMovements: [
-        { id: 'm1', productId: 'prd_1', warehouseId: 'wh_a', qtyDelta: 20 },
-        { id: 'm2', productId: 'prd_1', warehouseId: 'wh_b', qtyDelta: 10 },
-      ],
+      inventoryMovements: [],
       batches: [],
       invoices: [],
       parties: [],
       contracts: [],
+      ...over,
     } as unknown as WorkspaceSnapshot;
-
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     );
     vi.stubGlobal('fetch', fetchMock);
-
-    render(
+    const ui = (ws: WorkspaceSnapshot) => (
       <I18nContext.Provider value={buildI18nValue('fa')}>
         <WarehouseAndMedicalView
-          workspace={workspace}
+          workspace={ws}
           token="tok"
           searchQuery=""
           onOrderRestock={vi.fn()}
@@ -105,17 +97,72 @@ describe('WarehouseAndMedicalView stocktake', () => {
         />
       </I18nContext.Provider>
     );
-
+    const view = render(ui(workspace));
     fireEvent.click(screen.getByText('انبارگردانی'));
+    return { fetchMock, update: (ws: Record<string, unknown>) => view.rerender(ui({ ...workspace, ...ws } as WorkspaceSnapshot)) };
+  };
+  const box = (name: string) => screen.getByRole('textbox', { name: `تعداد شمرده‌شدهٔ کالای ${name}` }) as HTMLInputElement;
+  const rowOf = (name: string) => box(name).closest('tr')!.textContent!;
+  const submit = () => screen.getByRole('button', { name: 'ثبت نهایی انبارگردانی' }) as HTMLButtonElement;
+
+  it('opens empty and has nothing to send until something is counted', () => {
+    const { fetchMock } = open();
+    expect(box('p1').value).toBe('');
+    expect(submit().disabled).toBe(true);
+    fireEvent.submit(submit().closest('form')!);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends only the counted rows of the chosen warehouse, each with its time, and an idempotency key', async () => {
+    const { fetchMock } = open();
     fireEvent.change(screen.getByLabelText('انبار شمارش‌شده'), { target: { value: 'wh_b' } });
-    fireEvent.click(screen.getByText('ثبت نهایی انبارگردانی'));
+    expect(rowOf('p1')).toContain('۱۰');
+    fireEvent.change(box('p1'), { target: { value: '۹' } });
+    fireEvent.click(submit());
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/inventory/stocktake');
     const body = JSON.parse(String(init.body));
     expect(body.warehouseId).toBe('wh_b');
-    expect(body.counts).toEqual([{ productId: 'prd_1', countedQty: 10 }]);
+    expect(body.counts).toEqual([{ productId: 'p1', countedQty: 9, countedAt: expect.any(String) }]);
+    expect(Date.parse(body.sentAt)).toBeGreaterThanOrEqual(Date.parse(body.counts[0].countedAt));
     expect((init.headers as Record<string, string>)['Idempotency-Key']).toBeTruthy();
+  });
+
+  it('keeps the difference found when counting while stock moves on', () => {
+    const { update } = open();
+    fireEvent.change(box('p1'), { target: { value: '20' } });
+    expect(rowOf('p1')).toContain('تطبیق');
+    update({ products: [item('p1', 26), item('p2', 7)], warehouseStock: [{ productId: 'p1', warehouseId: 'wh_a', qty: 16 }, { productId: 'p2', warehouseId: 'wh_a', qty: 7 }] });
+    expect(rowOf('p1')).toContain('تطبیق');
+  });
+
+  it('shows a person of one warehouse the stock of that warehouse, not of the business', () => {
+    open({ warehouses: [WH_B], warehouseStock: [{ productId: 'p1', warehouseId: 'wh_b', qty: 10 }] });
+    expect(rowOf('p1')).toContain('۱۰');
+    expect(rowOf('p1')).not.toContain('۳۰');
+  });
+
+  it('does not change what was typed: a part of a unit is refused, an emptied box is not a count', () => {
+    open();
+    fireEvent.change(box('p1'), { target: { value: '12.5' } });
+    expect(box('p1').value).toBe('12.5');
+    expect(rowOf('p1')).toContain('عدد درست نیست');
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(box('p1'), { target: { value: '' } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(box('p1'), { target: { value: '0' } });
+    expect(rowOf('p1')).toContain('۲۰');
+    expect(submit().disabled).toBe(false);
+  });
+
+  it('keeps each warehouse its own counts', () => {
+    open();
+    fireEvent.change(box('p1'), { target: { value: '19' } });
+    fireEvent.change(screen.getByLabelText('انبار شمارش‌شده'), { target: { value: 'wh_b' } });
+    expect(box('p1').value).toBe('');
+    fireEvent.change(screen.getByLabelText('انبار شمارش‌شده'), { target: { value: 'wh_a' } });
+    expect(box('p1').value).toBe('19');
   });
 });
