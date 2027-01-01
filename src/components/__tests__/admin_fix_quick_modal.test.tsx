@@ -18,7 +18,6 @@ const party = (id: string, name: string, type: 'customer' | 'supplier' = 'custom
 
 const handlers = {
   onClose: () => {},
-  onSubmitInvoice: vi.fn().mockResolvedValue(undefined),
   onSubmitCheck: vi.fn().mockResolvedValue(undefined),
   onSubmitExpense: vi.fn().mockResolvedValue(undefined),
   onSubmitParty: vi.fn().mockResolvedValue(undefined),
@@ -40,21 +39,6 @@ describe('QuickActionModal state handling', () => {
       <QuickActionModal modalType="settlement" parties={[{ ...p1 }, { ...p2 }]} products={[]} initialPartyId="p1" {...handlers} />
     );
     expect((screen.getAllByRole('combobox')[0] as HTMLSelectElement).value).toBe('p2');
-  });
-
-  it('never offers a dummy product line and blocks invoice submit without a real product', () => {
-    render(<QuickActionModal modalType="sale" parties={[party('p1', 'اول')]} products={[]} {...handlers} />);
-    expect(screen.queryByText(/کالای نمونه/)).toBeNull();
-    const submit = screen.getByText('تأیید و ثبت قطعی') as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-  });
-
-  it('shows profit and margin as unknown while a line has no product', () => {
-    render(<QuickActionModal modalType="sale" parties={[party('p1', 'اول')]} products={[]} {...handlers} />);
-    expect(screen.queryByText('سود ناخالص برآوردی')).toBeNull();
-    fireEvent.change(screen.getByLabelText('فی واحد (تومان)'), { target: { value: '1000' } });
-    expect(screen.getByText('سود ناخالص برآوردی').nextElementSibling?.textContent).toBe('نامشخص');
-    expect(screen.getByText('حاشیه سود (قبل ← بعد)').nextElementSibling?.textContent).toBe('نامشخص');
   });
 
   it('starts the check form without a fake serial or bank', () => {

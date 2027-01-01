@@ -990,6 +990,8 @@ function LineRow({
   onDone: () => void;
 }) {
   const { product, qty } = line;
+  // A number that could not be read: the reason is said under the row, where a sentence fits.
+  const [problems, setProblems] = useState<{ qty?: string; price?: string }>({});
   const short = !incoming && places !== null && (qty ?? 0) > places.free;
   const alarming = !incoming && (short || places?.level === 'out');
   const step = (by: number) => onQty(Math.max(1, (qty ?? 0) + by));
@@ -1011,7 +1013,7 @@ function LineRow({
       onKeyDown={onKey}
       initial={animate ? { opacity: 0, y: 6 } : false}
       animate={{ opacity: 1, y: 0 }}
-      className={`group flex flex-wrap ${lot ? '' : 'sm:flex-nowrap'} items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
+      className={`group flex flex-wrap ${lot || problems.qty || problems.price ? '' : 'sm:flex-nowrap'} items-center gap-x-3 gap-y-1.5 px-3 min-h-[46px] py-1 rounded-xl hover:bg-[var(--bg-surface-muted)] focus-within:bg-[var(--bg-surface-muted)] transition-colors`}
     >
       <span aria-hidden className="w-6 shrink-0 text-center text-[12px] text-[var(--text-tertiary)] tabular-nums">
         {toPersianDigits(index)}
@@ -1044,17 +1046,17 @@ function LineRow({
         <X aria-hidden className="size-4" />
       </button>
       <span aria-hidden className="basis-full h-0 sm:hidden" />
-      <div data-qty className="flex items-center w-[104px] sm:w-[116px] shrink-0 rounded-full bg-[var(--bg-surface-muted)] group-hover:bg-[var(--bg-surface-solid)] group-focus-within:bg-[var(--bg-surface-solid)]">
-        <button type="button" onClick={() => step(-1)} disabled={(qty ?? 0) <= 1} aria-label={`یکی کمتر: ${product.name}`} className="grid place-items-center size-9 shrink-0 rounded-full text-[var(--text-secondary)] disabled:opacity-30 cursor-pointer">
+      <div data-qty className="flex items-center w-[132px] sm:w-[116px] shrink-0 rounded-full bg-[var(--bg-surface-muted)] group-hover:bg-[var(--bg-surface-solid)] group-focus-within:bg-[var(--bg-surface-solid)]">
+        <button type="button" onClick={() => step(-1)} disabled={(qty ?? 0) <= 1} aria-label={`یکی کمتر: ${product.name}`} className="grid place-items-center size-11 sm:size-9 shrink-0 rounded-full text-[var(--text-secondary)] disabled:opacity-30 cursor-pointer">
           <Minus aria-hidden className="size-3.5" />
         </button>
-        <QuantityInput ariaLabel={`تعداد ${product.name}`} unit={product.unit} min={1} value={qty} onChange={onQty} className={`${BARE} text-center text-[14px] font-bold`} />
-        <button type="button" onClick={() => step(1)} aria-label={`یکی بیشتر: ${product.name}`} className="grid place-items-center size-9 shrink-0 rounded-full text-[var(--text-secondary)] cursor-pointer">
+        <QuantityInput ariaLabel={`تعداد ${product.name}`} unit={product.unit} min={1} value={qty} onChange={onQty} onProblem={(qty) => setProblems((p) => ({ ...p, qty }))} className={`${BARE} text-center text-[14px] font-bold`} />
+        <button type="button" onClick={() => step(1)} aria-label={`یکی بیشتر: ${product.name}`} className="grid place-items-center size-11 sm:size-9 shrink-0 rounded-full text-[var(--text-secondary)] cursor-pointer">
           <Plus aria-hidden className="size-3.5" />
         </button>
       </div>
       <div className="min-w-0 flex-1 sm:w-28 sm:flex-none">
-        <MoneyInput ariaLabel={`فی ${product.name}`} valueRial={line.unitPriceRial} onChange={onPrice} placeholder={pricePlaceholder} className={`${BARE} text-end text-[14px]`} />
+        <MoneyInput ariaLabel={`فی ${product.name}`} valueRial={line.unitPriceRial} onChange={onPrice} onProblem={(price) => setProblems((p) => ({ ...p, price }))} placeholder={pricePlaceholder} className={`${BARE} text-end text-[14px]`} />
         {sourceWords && (
           <div className="text-end text-[12px] leading-3" style={{ color: line.source === 'none' ? LEVEL_COLOR.low : 'var(--text-tertiary)' }}>
             {sourceWords}
@@ -1062,6 +1064,12 @@ function LineRow({
         )}
       </div>
       <div className="min-w-20 sm:w-28 shrink-0 text-end text-[14px] font-bold tabular-nums">{line.unitPriceRial === null || qty === null ? '—' : money(qty * line.unitPriceRial)}</div>
+      {problems.qty && (
+        <p role="alert" className="order-last basis-full ps-9 pb-1 text-[12px] leading-5 text-[var(--status-danger)]">{`تعداد: ${problems.qty}`}</p>
+      )}
+      {problems.price && (
+        <p role="alert" className="order-last basis-full ps-9 pb-1 text-[12px] leading-5 text-[var(--status-danger)]">{`فی: ${problems.price}`}</p>
+      )}
       {lot && (
         <div className="order-last basis-full flex flex-wrap items-center gap-2 ps-9 pb-1 text-[12px] text-[var(--text-secondary)]">
           <span data-lot className="flex items-center gap-1.5 rounded-full bg-[var(--bg-surface-muted)] group-hover:bg-[var(--bg-surface-solid)] group-focus-within:bg-[var(--bg-surface-solid)] px-3 min-h-9">

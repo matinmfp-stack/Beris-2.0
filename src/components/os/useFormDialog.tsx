@@ -39,20 +39,27 @@ export function useFormDialog({
 }): FormDialog {
   const [asking, setAsking] = useState(false);
   const written = useRef(false);
+  // Where the keyboard was when the dialog opened is read as it opens, before anything inside takes the focus:
+  // a search field that enters itself runs before this hook's own effect, and the place to return to was lost.
+  const wasOpen = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  if (open && !wasOpen.current) opener.current = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  wasOpen.current = open;
 
   useFocusTrap(panelRef, open);
 
   useEffect(() => {
     const panel = panelRef.current;
     if (!open || !panel) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const now = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const before = opener.current && !panel.contains(opener.current) && opener.current.isConnected ? opener.current : now;
     written.current = false;
     const onWrite = () => {
       written.current = true;
     };
     panel.addEventListener('input', onWrite);
     panel.addEventListener('change', onWrite);
-    if (!panel.contains(before)) {
+    if (!panel.contains(now)) {
       ((!reading && hasKeyboard() && panel.querySelector<HTMLElement>(FIRST_FIELD)) || panel).focus({ preventScroll: true });
     }
     return () => {

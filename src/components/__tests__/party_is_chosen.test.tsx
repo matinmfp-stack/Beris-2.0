@@ -13,12 +13,12 @@ const parties = [
 ] as Party[];
 const rice = { id: 'a', businessId: 'b', sku: 'a', name: 'برنج', unit: 'کیسه', unitPriceRial: 500_000, costPriceRial: 400_000, stockQty: 50 } as Product;
 
-function open(modalType: 'sale' | 'settlement' | 'expense', initialPartyId?: string) {
-  const sent = { invoice: vi.fn().mockResolvedValue(undefined), settlement: vi.fn().mockResolvedValue(undefined), expense: vi.fn().mockResolvedValue(undefined) };
+function open(modalType: 'settlement' | 'expense', initialPartyId?: string) {
+  const sent = { settlement: vi.fn().mockResolvedValue(undefined), expense: vi.fn().mockResolvedValue(undefined) };
   const view = render(
     <QuickActionModal
       modalType={modalType} parties={parties} products={[rice]} initialPartyId={initialPartyId} onClose={vi.fn()}
-      onSubmitInvoice={sent.invoice} onSubmitCheck={vi.fn()} onSubmitExpense={sent.expense} onSubmitParty={vi.fn()} onSubmitSettlement={sent.settlement}
+      onSubmitCheck={vi.fn()} onSubmitExpense={sent.expense} onSubmitParty={vi.fn()} onSubmitSettlement={sent.settlement}
     />
   );
   return { ...sent, ...view };
@@ -39,19 +39,6 @@ describe('FIN-14: money goes only to somebody who was chosen', () => {
     expect((screen.getByLabelText('نوع تراکنش') as HTMLSelectElement).value).toBe('receive');
     fireEvent.click(save);
     await waitFor(() => expect(settlement).toHaveBeenCalledWith(expect.objectContaining({ partyId: 'cus', direction: 'receive', amountRial: 10_000 })));
-  });
-
-  it('a sale says that the customer is missing', async () => {
-    const { invoice } = open('sale');
-    expect(partyField().value).toBe('');
-    fireEvent.change(screen.getByDisplayValue(/انتخاب کالا/), { target: { value: 'a' } });
-    expect(screen.getByText('جمع قطعی فاکتور:')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'تأیید و ثبت قطعی' }));
-    expect(screen.getByText('طرف‌حساب را انتخاب کنید.')).toBeTruthy();
-    expect(invoice).not.toHaveBeenCalled();
-    fireEvent.change(partyField(), { target: { value: 'cus' } });
-    fireEvent.click(screen.getByRole('button', { name: 'تأیید و ثبت قطعی' }));
-    await waitFor(() => expect(invoice.mock.calls[0]?.[0]).toMatchObject({ partyId: 'cus' }));
   });
 
   it('opened from the file of somebody, it is theirs', () => {

@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 // DSN-42, SAL-19: among 800 customers and 3,000 goods a person types a part of the name; nothing is ever chosen for them.
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Party, Product, WarehouseStockRow } from '../../engine/types.ts';
 import { SearchSelect, type SelectOption } from '../forms/SearchSelect.tsx';
-import { QuickActionModal } from '../ModalsAndPanels.tsx';
 
 const context = vi.hoisted(() => ({ warehouses: [] as Array<{ id: string; name: string; isDefault?: boolean }>, authContext: undefined }));
 vi.mock('../../contexts/WorkspaceContext.tsx', () => ({ useWorkspaceContext: () => context }));
@@ -117,52 +115,4 @@ it('a short list stays the ordinary one of the browser, in its groups', () => {
   expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['مشتریان', 'تأمین‌کنندگان']);
   fireEvent.change(select, { target: { value: 'b' } });
   expect(onPick.mock.calls).toEqual([['b']]);
-});
-
-describe('the sale form of a large business', () => {
-  const parties = [{ id: 'sup', name: 'پخش نمونه', type: 'supplier' }, ...Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, name: `مشتری ${i}`, type: 'customer' }))] as Party[];
-  const products = Array.from({ length: 300 }, (_, i) => ({ id: `g${i}`, name: `کالای ${i}`, sku: `K-${i}`, unit: 'بسته', unitPriceRial: 10_000 + i * 10, costPriceRial: 1, stockQty: i })) as unknown as Product[];
-  const open = (modalType: 'sale' | 'purchase', warehouseStock?: WarehouseStockRow[]) => render(
-    <QuickActionModal modalType={modalType} parties={parties} products={products} warehouseStock={warehouseStock} onClose={vi.fn()} onSubmitInvoice={vi.fn()} onSubmitCheck={vi.fn()} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()} onSubmitSettlement={vi.fn()} />
-  );
-  it('offers customers before suppliers in a sale, and the other way round in a purchase', () => {
-    for (const [modalType, first] of [['sale', 'مشتری ۰'], ['purchase', 'پخش نمونه']] as const) {
-      open(modalType);
-      fireEvent.click(screen.getByRole('combobox', { name: 'طرف‌حساب' }));
-      expect(shown()[0]?.replace('0', '۰')).toBe(first);
-      cleanup();
-    }
-  });
-  it('says what is in stock beside the quantity, and when more is asked for', () => {
-    open('sale');
-    const row = screen.getByRole('combobox', { name: 'کالای ردیف ۱' });
-    fireEvent.change(row, { target: { value: 'K-37' } });
-    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option'));
-    expect(screen.getByText('موجودی: ۳۷ بسته')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/^تعداد/), { target: { value: '38' } });
-    expect(screen.getByText('موجودی: ۳۷ بسته؛ کمتر از تعداد این ردیف است.')).toBeTruthy();
-  });
-  it('counts the goods of the chosen warehouse only', () => {
-    context.warehouses = [{ id: 'w1', name: 'مرکزی', isDefault: true }, { id: 'w2', name: 'شعبه' }];
-    try {
-      open('sale', [{ productId: 'g37', warehouseId: 'w1', qty: 30 }, { productId: 'g37', warehouseId: 'w2', qty: 7 }]);
-      const row = screen.getByRole('combobox', { name: 'کالای ردیف ۱' });
-      fireEvent.change(row, { target: { value: 'K-37' } });
-      fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /موجودی ۳۰ بسته/ }));
-      expect(screen.getByText('موجودی این انبار: ۳۰ بسته')).toBeTruthy();
-      fireEvent.change(screen.getByLabelText('انبار'), { target: { value: 'w2' } });
-      expect(screen.getByText('موجودی این انبار: ۷ بسته')).toBeTruthy();
-    } finally {
-      context.warehouses = [];
-    }
-  });
-  it('finds the goods, shows what is in stock, and takes their price', () => {
-    open('sale');
-    const row = screen.getByRole('combobox', { name: 'کالای ردیف ۱' });
-    fireEvent.change(row, { target: { value: 'K-37' } });
-    const option = within(screen.getByRole('listbox')).getByRole('option');
-    expect(option.textContent).toBe('کالای 37موجودی ۳۷ بسته');
-    fireEvent.click(option);
-    expect((screen.getByLabelText(/^فی واحد/) as HTMLInputElement).value).toBe('۱٬۰۳۷');
-  });
 });

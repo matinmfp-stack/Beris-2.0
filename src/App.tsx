@@ -47,7 +47,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
+import { buildLedgerAggregate, knownPartyBalances } from './engine/accounting.ts';
 import { waitsForMe } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { todayIsoDate } from './engine/jalali.ts';
@@ -434,6 +434,7 @@ export default function App() {
   const [quickModal, setQuickModal] = useState<QuickModalKind>(null);
   /** The quick form that is an invoice or a return: these are written on the invoice screen. */
   const invoiceKind = quickModal === 'sale' || quickModal === 'purchase' || quickModal === 'sale_return' || quickModal === 'purchase_return' ? quickModal : null;
+  const otherQuickModal = quickModal === 'sale' || quickModal === 'purchase' || quickModal === 'sale_return' || quickModal === 'purchase_return' ? null : quickModal;
   const [initialModalPartyId, setInitialModalPartyId] = useState<string | undefined>(undefined);
   const [checkPrefill, setCheckPrefill] = useState<CheckPrefill | null>(null);
   const [expensePrefill, setExpensePrefill] = useState<ExpensePrefill | null>(null);
@@ -1572,15 +1573,6 @@ export default function App() {
         },
       },
     [workspace, owedByParty, askOverCredit]
-  );
-
-  const currentLiquidRial = useMemo(
-    () =>
-      wsJournalEntries && wsInvoices && wsChecks && ledgerAggregate
-        ? computeLiquiditySummary(wsJournalEntries, wsInvoices, wsChecks, todayIsoDate(), ledgerAggregate)
-            .totalLiquidRial
-        : 0,
-    [wsJournalEntries, wsInvoices, wsChecks, ledgerAggregate]
   );
 
   const workQueueCounts = useMemo(() => {
@@ -3431,14 +3423,12 @@ export default function App() {
             />
           )}
           <QuickActionModal
-            modalType={invoiceKind ? null : quickModal}
+            modalType={otherQuickModal}
             parties={workspace.parties}
             products={workspace.products}
-            warehouseStock={workspace.warehouseStock}
             initialPartyId={initialModalPartyId}
             prefillCheck={checkPrefill}
             prefillExpense={expensePrefill}
-            currentLiquidRial={currentLiquidRial}
             onClose={() => {
               setQuickModal(null);
               setCheckPrefill(null);
@@ -3449,7 +3439,6 @@ export default function App() {
               navigateTo('home');
               setImportWizardOpen(true);
             }}
-            onSubmitInvoice={submitQuickInvoice}
             onSubmitCheck={async (payload) => {
               await apiMutate('/api/checks', 'POST', payload, 'ثبت چک');
               showToast('چک صیادی ثبت شد ✓');

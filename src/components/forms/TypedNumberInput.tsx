@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { toAsciiDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
 import { formatTypedNumber, readTypedNumber, type TypedNumber } from '../../lib/typedNumber.ts';
@@ -12,6 +12,11 @@ export interface TypedInputProps {
   /** An empty field is then named as unfinished, for forms that keep their last number. */
   required?: boolean;
   onFocus?: () => void;
+  /**
+   * For a field in a place too narrow for a sentence (a row of an invoice): the reason a number was refused is given to
+   * the form, which says it where there is room, and the field does not write it itself.
+   */
+  onProblem?: (problem: string | undefined) => void;
   className?: string;
   labelClassName?: string;
 }
@@ -34,7 +39,7 @@ const countDigits = (text: string) => toAsciiDigits(text).replace(/[^\d.٫/]/g, 
  * changes the number on the mouse wheel. What cannot be read stays on screen with the reason, and the form gets null.
  */
 export function TypedNumberInput({
-  label, ariaLabel, placeholder, disabled, required, onFocus, className = FIELD, labelClassName = 'block text-xs text-[var(--text-secondary)]',
+  label, ariaLabel, placeholder, disabled, required, onFocus, onProblem, className = FIELD, labelClassName = 'block text-xs text-[var(--text-secondary)]',
   value, onChange, decimals = 0, min,
 }: TypedNumberInputProps) {
   const { t } = useI18n();
@@ -69,6 +74,13 @@ export function TypedNumberInput({
   useLayoutEffect(() => {
     input.current?.setCustomValidity(problem ?? '');
   }, [problem]);
+  const tellProblem = useRef(onProblem);
+  tellProblem.current = onProblem;
+  useEffect(() => {
+    tellProblem.current?.(shownProblem);
+  }, [shownProblem]);
+  // A field that goes away takes its reason with it.
+  useEffect(() => () => tellProblem.current?.(undefined), []);
 
   // Separators come and go while typing; the caret stays after the same digit.
   useLayoutEffect(() => {
@@ -108,7 +120,7 @@ export function TypedNumberInput({
         disabled={disabled}
         aria-label={ariaLabel}
         aria-invalid={shownProblem ? true : undefined}
-        aria-describedby={shownProblem ? errorId : undefined}
+        aria-describedby={shownProblem && !onProblem ? errorId : undefined}
         data-number-problem={problem ? '' : undefined}
         placeholder={placeholder}
         value={text}
@@ -125,7 +137,7 @@ export function TypedNumberInput({
         className={`${className} tabular-nums`}
         style={shownProblem ? { borderColor: 'var(--status-danger)' } : undefined}
       />
-      {shownProblem && (
+      {shownProblem && !onProblem && (
         <span id={errorId} role="alert" className="block mt-1 text-[12px] text-[var(--status-danger)]">
           {shownProblem}
         </span>

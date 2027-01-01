@@ -1,33 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ConflictHttpError } from '../lib/apiClient.ts';
 import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
 import { SearchSelect, type SelectOption } from './forms/SearchSelect.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { exitFast, materialise } from '../lib/motion.ts';
-import { AlertCircle, CheckCircle2, CreditCard, Info, Plus, Trash2, X } from 'lucide-react';
-import { computeInvoiceTotals, computePartyBalance, invoiceOpenBalanceRial, simulateInvoiceImpact, validateSayadId } from '../engine/accounting.ts';
-import { invoiceConfirmPermissions } from '../engine/authorization.ts';
-import { defaultWarehouse } from '../engine/invoiceDraft.ts';
+import { AlertCircle, CheckCircle2, CreditCard, Info, X } from 'lucide-react';
+import { computePartyBalance, invoiceOpenBalanceRial, validateSayadId } from '../engine/accounting.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
-import { applyBasisPoints, formatToman } from '../engine/money.ts';
-import { formatBpsFa, toPersianDigits } from '../engine/persian.ts';
+import { formatToman } from '../engine/money.ts';
+import { toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
   CheckStatus,
   ComputedInvoice,
-  InvoiceLineInput,
   InvoiceRecord,
   InvoiceType,
   Party,
   Product,
   SourceTrace,
   UserAccount,
-  WarehouseStockRow,
 } from '../engine/types.ts';
-import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { ChequeBounceForm, ChequeReturnForm, type ChequeBounce } from './ChequeBounceForm.tsx';
 import { ReverseWithReason } from './ReverseWithReason.tsx';
@@ -684,25 +678,6 @@ export type QuickModalKind =
   | 'help'
   | null;
 
-interface QuickInvoiceLine {
-  productId?: string;
-  description: string;
-  /** null while nothing readable is typed; it is asked for, never assumed. */
-  qty: number | null;
-  unit: string;
-  unitPriceRial: number | null;
-  lotNumber?: string;
-  expiryDateIso?: string;
-}
-
-const LINE_FIELD_CLASS =
-  'w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]';
-
-/** A blank row: the user must pick a real product before the invoice can be submitted. */
-function emptyQuickInvoiceLine(): QuickInvoiceLine {
-  return { description: '', qty: 1, unit: 'عدد', unitPriceRial: null };
-}
-
 /** Suggestions only: an expense without a category is kept as «عمومی». */
 const EXPENSE_CATEGORIES = [
   'اجاره', 'قبوض و اینترنت', 'حمل‌ونقل', 'ملزومات', 'تعمیر و نگهداری', 'تبلیغات', 'پذیرایی', 'مالیات و عوارض', 'کارمزد بانکی',
@@ -712,13 +687,10 @@ export function QuickActionModal({
   modalType,
   parties,
   products,
-  warehouseStock,
   initialPartyId,
   prefillCheck,
   prefillExpense,
-  currentLiquidRial = 0,
   onClose,
-  onSubmitInvoice,
   onSubmitCheck,
   onSubmitExpense,
   onSubmitParty,
@@ -726,18 +698,14 @@ export function QuickActionModal({
   onSubmitProduct,
   onRestartOnboarding,
 }: {
-  modalType: QuickModalKind;
+  /** An invoice or a return is not written here: it has its own screen (`InvoiceEditor`). */
+  modalType: Exclude<QuickModalKind, InvoiceType>;
   parties: Party[];
   products: Product[];
-  /** Stock of each warehouse; without it the total of a product is shown. */
-  warehouseStock?: WarehouseStockRow[];
   initialPartyId?: string;
   prefillCheck?: CheckPrefill | null;
   prefillExpense?: ExpensePrefill | null;
-  currentLiquidRial?: number;
   onClose: () => void;
-  /** Answers `false` when nothing was saved and the form should stay open (the person went back to look again). */
-  onSubmitInvoice: (payload: Record<string, unknown>, info?: { grandTotalRial: number }) => Promise<void | false>;
   onSubmitCheck: (payload: Record<string, unknown>) => Promise<void>;
   onSubmitExpense: (payload: Record<string, unknown>) => Promise<void>;
   onSubmitParty: (payload: Record<string, unknown>) => Promise<void>;
@@ -747,13 +715,6 @@ export function QuickActionModal({
 }) {
   const today = todayIsoDate();
   const [partyId, setPartyId] = useState(initialPartyId || '');
-  /** Undefined: nobody typed it, so the file of the customer decides. The same for the discount below. */
-  const [typedDueDays, setDueDays] = useState<number | null>();
-  const [paymentMode, setPaymentMode] = useState<'credit' | 'cash' | 'bank' | 'check'>('credit');
-  const [typedDiscountRial, setDiscountRial] = useState<number | null>();
-  const [lines, setLines] = useState<QuickInvoiceLine[]>([emptyQuickInvoiceLine()]);
-  const { warehouses } = useWorkspaceContext();
-  const [warehouseId, setWarehouseId] = useState('');
 
   // Check state
   const [chequeDirection, setChequeDirection] = useState<CheckRecord['direction']>('receivable');
@@ -794,18 +755,7 @@ export function QuickActionModal({
   const [prodMinStock, setProdMinStock] = useState<number | null>(null);
 
   const [error, setError] = useState<string | null>(null);
-  const [receiptConflict, setReceiptConflict] = useState(false);
-  const [returnConflict, setReturnConflict] = useState(false);
-  const [zeroPriceQuestion, setZeroPriceQuestion] = useState(false);
-  // "It is another return" has to survive the next question (which sale it was), or the two would ask in turns for ever.
-  const [returnsSeparate, setReturnsSeparate] = useState(false);
-  /** The goods a person said are free; another free row asks again. */
-  const [confirmedFree, setConfirmedFree] = useState('');
   const panelRef = useRef<HTMLDivElement>(null);
-  /** The invoices a return may belong to, when the server asks. An empty list: none is recorded. Null: it did not ask. */
-  const [returnCandidates, setReturnCandidates] = useState<Array<{ id: string; number: string; issueDateIso: string }> | null>(null);
-  /** The purchase whose prices stand in a purchase return. */
-  const [returnOrigin, setReturnOrigin] = useState<{ id: string; number: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const partiesRef = useRef(parties);
@@ -818,19 +768,7 @@ export function QuickActionModal({
   useEffect(() => {
     if (!modalType) return;
     setError(null);
-    setReceiptConflict(false);
-    setReturnConflict(false);
-    setZeroPriceQuestion(false);
-    setConfirmedFree('');
-    setReturnsSeparate(false);
-    setReturnCandidates(null);
-    setReturnOrigin(null);
     setBusy(false);
-    setDueDays(undefined);
-    setPaymentMode('credit');
-    setDiscountRial(undefined);
-    setLines([emptyQuickInvoiceLine()]);
-    setWarehouseId('');
     setSayadId('');
     setSerialNumber('');
     setBankName('');
@@ -889,129 +827,24 @@ export function QuickActionModal({
     open: modalType !== null, panelRef, onClose, busy, reading: modalType === 'help',
   });
 
-  const isInvoiceModal =
-    modalType === 'sale' ||
-    modalType === 'purchase' ||
-    modalType === 'sale_return' ||
-    modalType === 'purchase_return';
-
-  // The server decides; this only keeps people without the right from meeting a refusal at the last step.
-  const { authContext } = useWorkspaceContext();
-  // Goods and services are picked from one list; with both kinds present they are grouped.
-  const showsStock = modalType === 'sale' || modalType === 'purchase_return';
-  const fromWarehouseId = warehouses.length > 1 ? warehouseId || defaultWarehouse(warehouses)!.id : '';
-  /** What there is to take from: of the chosen warehouse, where there is more than one. */
-  const stockOf = useMemo(() => {
-    if (!fromWarehouseId || !warehouseStock) return (p: Product) => p.stockQty;
-    const here = new Map(warehouseStock.filter((row) => row.warehouseId === fromWarehouseId).map((row) => [row.productId, row.qty]));
-    return (p: Product) => here.get(p.id) ?? 0;
-  }, [fromWarehouseId, warehouseStock]);
-  /** What the goods of a row are short of, said before the server has to refuse it. */
-  const stockLine = (line: QuickInvoiceLine) => {
-    const goods = showsStock ? products.find((p) => p.id === line.productId && p.kind !== 'service') : undefined;
-    const stock = goods && stockOf(goods);
-    if (!goods || stock === undefined) return null;
-    const short = (line.qty ?? 0) > stock;
-    return (
-      <p className={`text-[12px] tabular-nums ${short ? 'text-[var(--status-warning)]' : 'text-[var(--text-secondary)]'}`}>
-        {`موجودی${fromWarehouseId ? ' این انبار' : ''}: ${toPersianDigits(stock)} ${goods.unit}${short ? '؛ کمتر از تعداد این ردیف است.' : ''}`}
-      </p>
-    );
-  };
-  const productOptions = useMemo<SelectOption[]>(() => {
-    const services = products.some((p) => p.kind === 'service');
-    return [...products]
-      .sort((a, b) => Number(a.kind === 'service') - Number(b.kind === 'service'))
-      .map((p) => {
-        const stock = showsStock && p.kind !== 'service' ? stockOf(p) : undefined;
-        return {
+  // Customers come first, suppliers after; nobody is left out.
+  const partyOptions = useMemo<SelectOption[]>(
+    () =>
+      [...parties]
+        .sort((x, y) => Number(x.type === 'supplier') - Number(y.type === 'supplier'))
+        .map((p) => ({
           id: p.id,
           name: p.name,
-          group: services ? (p.kind === 'service' ? 'خدمات' : 'کالاها') : undefined,
-          hint: stock === undefined ? undefined : `موجودی ${toPersianDigits(stock)} ${p.unit}`,
-          keywords: `${p.sku ?? ''} ${p.barcode ?? ''}`,
-        };
-      });
-  }, [products, showsStock, stockOf]);
-  // Those a document of this kind is usually written for come first; nobody is left out.
-  const suppliersFirst = modalType === 'purchase' || modalType === 'purchase_return';
-  const partyOptions = useMemo<SelectOption[]>(() => {
-    const [first, last] = suppliersFirst ? ['تأمین‌کنندگان', 'مشتریان'] : ['مشتریان', 'تأمین‌کنندگان'];
-    const comesLast = (p: Party) => p.type === (suppliersFirst ? 'customer' : 'supplier');
-    return [...parties]
-      .sort((a, b) => Number(comesLast(a)) - Number(comesLast(b)))
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        hint: p.phone ? toPersianDigits(p.phone) : undefined,
-        group: comesLast(p) ? last : first,
-      }));
-  }, [parties, suppliersFirst]);
-  const canPostInvoice =
-    !authContext ||
-    invoiceConfirmPermissions(isInvoiceModal ? modalType : 'sale').some((p) => authContext.permissions.includes(p));
-
-  const chosenParty = parties.find((p) => p.id === partyId);
-  const termsFromFile = modalType === 'sale' || modalType === 'purchase' ? chosenParty?.paymentTermsDays : undefined;
-  const contractBps = modalType === 'sale' ? chosenParty?.contractDiscountBps ?? 0 : 0;
-  const dueDays = typedDueDays === undefined ? termsFromFile ?? 30 : typedDueDays;
-  const subtotalRial = lines.reduce((sum, l) => sum + (l.qty ?? 0) * (l.unitPriceRial ?? 0), 0);
-  const contractDiscountRial = Number.isSafeInteger(subtotalRial) ? applyBasisPoints(subtotalRial, contractBps) : 0;
-  const discountRial = typedDiscountRial === undefined ? contractDiscountRial || null : typedDiscountRial;
-
-  const { invPreview, impactSim } = useMemo(() => {
-    let preview: ComputedInvoice | null = null;
-    let sim: ReturnType<typeof simulateInvoiceImpact> | null = null;
-    // A total is shown only for what was really typed: a missing quantity or price is not guessed.
-    if (isInvoiceModal && modalType && lines.every((l) => l.qty !== null && l.unitPriceRial !== null)) {
-      try {
-        const rialLines = lines.map((l) => ({
-          productId: l.productId,
-          description: l.description,
-          qty: l.qty ?? 0,
-          unit: l.unit,
-          unitPriceRial: l.unitPriceRial ?? 0,
-        }));
-        const rawSubtotal = rialLines.reduce((s, l) => s + l.qty * l.unitPriceRial, 0);
-        const discRial = Math.min(rawSubtotal, discountRial ?? 0);
-        const netTotal = Math.max(0, rawSubtotal - discRial);
-        preview = computeInvoiceTotals({
-          type: modalType,
-          partyId,
-          issueDateIso: today,
-          dueDateIso: addDaysIso(today, dueDays ?? 0),
-          lines: rialLines,
-          invoiceDiscountRial: discRial,
-          paidCashRial: paymentMode === 'cash' ? netTotal : 0,
-          paidBankRial: paymentMode === 'bank' ? netTotal : 0,
-          paidCheckRial: paymentMode === 'check' ? netTotal : 0,
-        });
-        sim = simulateInvoiceImpact({
-          type: modalType,
-          lines: rialLines,
-          products,
-          discountRial: discRial,
-          paymentMode,
-          dueDays: dueDays ?? 0,
-          currentLiquidRial,
-        });
-      } catch {
-        preview = null;
-        sim = null;
-      }
-    }
-    return { invPreview: preview, impactSim: sim };
-  }, [isInvoiceModal, modalType, lines, discountRial, partyId, today, dueDays, paymentMode, products, currentLiquidRial]);
+          hint: p.phone ? toPersianDigits(p.phone) : undefined,
+          group: p.type === 'supplier' ? 'تأمین‌کنندگان' : 'مشتریان',
+        })),
+    [parties]
+  );
 
   const reducedMotion = useReducedMotion();
   const modalSurface = materialise(reducedMotion);
 
   if (!modalType) return null;
-
-  const hasUnpickedLine = lines.some((l) => !l.productId);
-  const needsLot = (l: QuickInvoiceLine) =>
-    (modalType === 'purchase' || modalType === 'sale_return') &&
-    Boolean(products.find((p) => p.id === l.productId)?.trackBatches);
 
   const chequePartyLabel = chequeDirection === 'payable' ? 'گیرنده چک' : 'صادرکننده چک (مشتری)';
   const chequeParty = modalType === 'check' ? parties.find((p) => p.id === partyId) : undefined;
@@ -1041,114 +874,6 @@ export function QuickActionModal({
     .map((key) => MISSING_CHEQUE_FIELD_FA[key])
     .filter(Boolean);
 
-  const submitInvoice = async (
-    answer: { zeroPriceConfirmed?: true; separateFromReceipts?: true; separateFromReturns?: true; originalInvoiceId?: string; withoutOriginalInvoice?: true } = {}
-  ) => {
-    const keepReturnsSeparate = answer.separateFromReturns === true || (returnsSeparate && Object.keys(answer).length > 0);
-    setReturnsSeparate(keepReturnsSeparate);
-    setError(null);
-    setReceiptConflict(false);
-    setReturnConflict(false);
-    setZeroPriceQuestion(false);
-    if (goToUnreadNumber(panelRef.current)) return;
-    if (!partyId) {
-      setError('طرف‌حساب را انتخاب کنید.');
-      return;
-    }
-    // The price of a purchase return is on its purchase: left empty, the server answers with it.
-    const priceFromPurchase = modalType === 'purchase_return' && !answer.withoutOriginalInvoice;
-    const unfinished = lines.find((l) => l.qty === null || (l.unitPriceRial === null && !priceFromPurchase));
-    if (unfinished) {
-      setError(`${unfinished.qty === null ? 'تعداد' : 'فی واحد'} «${unfinished.description}» را بنویسید.`);
-      return;
-    }
-    if (dueDays === null && (paymentMode === 'credit' || paymentMode === 'check')) {
-      setError('مهلت تسویه را به روز بنویسید.');
-      return;
-    }
-    if (!invPreview && !(priceFromPurchase && lines.some((l) => l.unitPriceRial === null))) {
-      setError('جمع این فاکتور حساب نشد؛ تعداد، فی و تخفیف را بازبینی کنید.');
-      return;
-    }
-    const free = modalType === 'purchase_return' ? '' : lines.filter((l) => l.unitPriceRial === 0).map((l) => `«${l.description}»`).join('، ');
-    const zeroPriceConfirmed = Boolean(free) && (answer.zeroPriceConfirmed === true || confirmedFree === free);
-    setConfirmedFree(zeroPriceConfirmed ? free : '');
-    if (free && !zeroPriceConfirmed) {
-      setError(`فی واحد ${free} صفر است. اگر رایگان نیست، مبلغ آن را بنویسید.`);
-      setZeroPriceQuestion(true);
-      return;
-    }
-    const sayad = validateSayadId(sayadId);
-    if (paymentMode === 'check' && (!sayad.valid || !serialNumber.trim() || !bankName.trim())) {
-      setError(sayad.message ?? 'شماره سریال و نام بانک چک را وارد کنید.');
-      return;
-    }
-    const withoutLot = lines.find((l) => needsLot(l) && (!l.lotNumber?.trim() || !l.expiryDateIso));
-    if (withoutLot) {
-      setError(`شماره لات و تاریخ انقضای «${withoutLot.description}» را وارد کنید.`);
-      return;
-    }
-    setReturnCandidates(null);
-    setBusy(true);
-    try {
-      const rialLines = lines.map((l) => ({
-        productId: l.productId,
-        description: l.description,
-        qty: l.qty,
-        unit: l.unit,
-        unitPriceRial: l.unitPriceRial ?? 0,
-        ...(needsLot(l) ? { lotNumber: l.lotNumber?.trim(), expiryDateIso: l.expiryDateIso } : {}),
-      }));
-      const totalRial = invPreview?.grandTotalRial ?? 0;
-      const saved = await onSubmitInvoice({
-        type: modalType,
-        partyId,
-        issueDateIso: today,
-        dueDateIso: addDaysIso(today, paymentMode === 'credit' || paymentMode === 'check' ? dueDays ?? 0 : 0),
-        lines: rialLines,
-        ...(warehouseId ? { warehouseId } : {}),
-        invoiceDiscountRial: invPreview?.invoiceDiscountRial ?? discountRial ?? 0,
-        paidCashRial: paymentMode === 'cash' ? totalRial : 0,
-        paidBankRial: paymentMode === 'bank' ? totalRial : 0,
-        paidCheckRial: paymentMode === 'check' ? totalRial : 0,
-        ...(paymentMode === 'check'
-          ? {
-              cheque: {
-                sayadId: sayad.normalized,
-                serialNumber: serialNumber.trim(),
-                bankName: bankName.trim(),
-                dueDateIso: addDaysIso(today, dueDays ?? 0),
-              },
-            }
-          : {}),
-        confirmNow: canPostInvoice,
-        ...(returnOrigin && !answer.withoutOriginalInvoice ? { originalInvoiceId: returnOrigin.id } : {}),
-        ...answer,
-        ...(zeroPriceConfirmed ? { zeroPriceConfirmed: true } : {}),
-        ...(keepReturnsSeparate ? { separateFromReturns: true } : {}),
-      }, { grandTotalRial: totalRial });
-      if (saved === false) return;
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'خطا');
-      setReceiptConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.uninvoicedReceipts));
-      setZeroPriceQuestion(err instanceof ConflictHttpError && Array.isArray(err.payload?.zeroPriceLines));
-      setReturnConflict(err instanceof ConflictHttpError && Array.isArray(err.payload?.uncreditedCustomerReturns));
-      const candidates = err instanceof ConflictHttpError ? err.payload?.originalInvoiceCandidates : undefined;
-      setReturnCandidates(Array.isArray(candidates) ? candidates : null);
-      const priced = err instanceof ConflictHttpError ? (err.payload?.returnLines as InvoiceLineInput[] | undefined) : undefined;
-      if (Array.isArray(priced)) {
-        // The prices of the purchase are put in the form for the person to see; nothing is posted until they press again.
-        setLines(priced.map((l) => ({ ...emptyQuickInvoiceLine(), productId: l.productId, description: l.description, qty: l.qty, unit: products.find((p) => p.id === l.productId)?.unit ?? l.unit, unitPriceRial: l.unitPriceRial })));
-        setDiscountRial(priced.reduce((sum, l) => sum + (l.discountRial ?? 0), 0) || null);
-        setReturnOrigin(err instanceof ConflictHttpError ? (err.payload?.returnOrigin as { id: string; number: string }) : null);
-        setError(null);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const errorBox = error && (
     <div role="alert" className="mb-3 p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
       <AlertCircle className="w-4 h-4 shrink-0" />
@@ -1175,10 +900,6 @@ export function QuickActionModal({
       >
         <div className="flex items-center justify-between pb-3 mb-4 border-b border-[var(--border-hairline)]">
           <h2 id="quick-title" className="text-lg font-bold">
-            {modalType === 'sale' && 'ثبت فاکتور فروش جدید'}
-            {modalType === 'purchase' && 'ثبت فاکتور خرید جدید'}
-            {modalType === 'sale_return' && 'ثبت برگشت از فروش'}
-            {modalType === 'purchase_return' && 'ثبت برگشت از خرید'}
             {modalType === 'check' && (prefillCheck ? 'تأیید چک استخراج‌شده از عکس' : 'ثبت چک صیادی')}
             {modalType === 'expense' && (prefillExpense ? 'تأیید هزینهٔ خوانده‌شده از دستور' : 'ثبت هزینه جدید')}
             {modalType === 'party' && 'افزودن مشتری / تأمین‌کننده'}
@@ -1191,341 +912,7 @@ export function QuickActionModal({
           </button>
         </div>
 
-        {!isInvoiceModal && errorBox}
-
-        {isInvoiceModal && (
-          <div className="space-y-4">
-            {parties.length === 0 ? (
-              <p className="text-sm text-[var(--status-warning)]">
-                ابتدا یک مشتری یا تأمین‌کننده ثبت کنید.
-              </p>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="quick-partyId" className="text-xs text-[var(--text-secondary)]">طرف‌حساب</label>
-                    <SearchSelect
-                      id="quick-partyId" ariaLabel="طرف‌حساب" options={partyOptions} value={partyId} placeholder="انتخاب کنید…"
-                      onChange={(id) => {
-                        setPartyId(id);
-                        setReturnOrigin(null);
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="quick-paymentMode" className="text-xs text-[var(--text-secondary)]">نحوه تسویه</label>
-                    <select
-                      id="quick-paymentMode"
-                      value={paymentMode}
-                      onChange={(e) => setPaymentMode(e.target.value as 'credit' | 'cash' | 'bank' | 'check')}
-                      className="w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-                    >
-                      <option value="credit">نسیه ({toPersianDigits(dueDays ?? '؟')} روزه)</option>
-                      {(modalType === 'sale' || modalType === 'purchase') && (
-                        <option value="check">چک صیادی ({toPersianDigits(dueDays ?? '؟')} روزه)</option>
-                      )}
-                      <option value="cash">نقدی (صندوق)</option>
-                      <option value="bank">کارت‌خوان / انتقال بانکی</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {(paymentMode === 'credit' || paymentMode === 'check') && (
-                    <QuantityInput label="مهلت تسویه / سررسید چک" unit="روز" value={dueDays} onChange={setDueDays} />
-                  )}
-                  {warehouses.length > 1 && (
-                    <label className="block text-xs text-[var(--text-secondary)]">
-                      انبار
-                      <select
-                        value={fromWarehouseId}
-                        onChange={(e) => setWarehouseId(e.target.value)}
-                        className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
-                      >
-                        {warehouses.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <MoneyInput label="تخفیف کل فاکتور" placeholder="اگر تخفیف ندارد، خالی بگذارید" valueRial={discountRial} onChange={setDiscountRial} />
-                </div>
-                {termsFromFile !== undefined && (
-                  <p className="text-[12px] text-[var(--text-secondary)]">
-                    از پروندهٔ «{chosenParty?.name}»: مهلت {toPersianDigits(termsFromFile)} روز
-                    {contractBps > 0 && `، تخفیف قراردادی ${formatBpsFa(contractBps)}`}. اگر این بار فرق دارد، عدد را تغییر دهید.
-                  </p>
-                )}
-
-                {paymentMode === 'check' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {(
-                      [
-                        ['شناسه صیاد (۱۶ رقم)', sayadId, setSayadId, 16],
-                        ['شماره سریال چک', serialNumber, setSerialNumber, undefined],
-                        ['نام بانک', bankName, setBankName, undefined],
-                      ] as const
-                    ).map(([label, value, setValue, maxLength]) => (
-                      <label key={label} className="block text-xs text-[var(--text-secondary)]">
-                        {label}
-                        <input
-                          type="text"
-                          maxLength={maxLength}
-                          value={value}
-                          onChange={(e) => setValue(e.target.value)}
-                          className="w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] tabular-nums"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--text-secondary)]">اقلام فاکتور</span>
-                    <button
-                      type="button"
-                      onClick={() => setLines([...lines, emptyQuickInvoiceLine()])}
-                      className="text-xs text-[var(--brand-primary)] font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>افزودن ردیف</span>
-                    </button>
-                  </div>
-
-                  {lines.map((l, idx) => (
-                    <div key={idx} className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-2">
-                      <div className="flex items-center gap-2">
-                        {products.length > 0 && (
-                          <SearchSelect
-                            ariaLabel={`کالای ردیف ${toPersianDigits(idx + 1)}`}
-                            options={productOptions}
-                            value={l.productId ?? ''}
-                            placeholder={productOptions.some((o) => o.group) ? 'انتخاب کالا یا خدمت…' : 'انتخاب کالا…'}
-                            onChange={(productId) => {
-                              const pr = products.find((p) => p.id === productId);
-                              if (!pr) return;
-                              const next = [...lines];
-                              next[idx] = {
-                                ...l,
-                                productId: pr.id,
-                                description: pr.name,
-                                unit: pr.unit,
-                                // A product without a price leaves the field empty: a zero is only ever typed.
-                                unitPriceRial:
-                                  modalType === 'purchase_return' ? null : (modalType === 'purchase' ? pr.costPriceRial : pr.unitPriceRial) || null,
-                              };
-                              setLines(next);
-                              setReturnOrigin(null);
-                            }}
-                            className="w-full flex-1 px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
-                          />
-                        )}
-                        {lines.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setLines(lines.filter((_, i) => i !== idx))}
-                            className="p-1.5 text-[var(--status-danger)] cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                      {stockLine(l)}
-                      <div className="grid grid-cols-2 gap-2">
-                        <QuantityInput
-                          label="تعداد"
-                          unit={l.unit}
-                          min={1}
-                          value={l.qty}
-                          onChange={(qty) => setLines(lines.map((x, i) => (i === idx ? { ...x, qty } : x)))}
-                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
-                          className={LINE_FIELD_CLASS}
-                        />
-                        <MoneyInput
-                          label="فی واحد"
-                          placeholder={modalType === 'purchase_return' ? 'خالی: از فاکتور خرید' : undefined}
-                          valueRial={l.unitPriceRial}
-                          onChange={(unitPriceRial) => setLines(lines.map((x, i) => (i === idx ? { ...x, unitPriceRial } : x)))}
-                          labelClassName="block text-[12px] text-[var(--text-secondary)]"
-                          className={LINE_FIELD_CLASS}
-                        />
-                        {needsLot(l) && (
-                          <>
-                            <label className="text-[12px] text-[var(--text-secondary)]">
-                              شماره لات
-                              <input
-                                type="text"
-                                value={l.lotNumber ?? ''}
-                                onChange={(e) => setLines(lines.map((x, i) => (i === idx ? { ...x, lotNumber: e.target.value } : x)))}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
-                              />
-                            </label>
-                            <DateInput
-                              label="تاریخ انقضا"
-                              value={l.expiryDateIso ?? ''}
-                              onChange={(expiryDateIso) => setLines(lines.map((x, i) => (i === idx ? { ...x, expiryDateIso } : x)))}
-                              labelClassName="text-[12px] text-[var(--text-secondary)]"
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                  {hasUnpickedLine && (
-                    <p className="text-[12px] text-[var(--status-warning)]">
-                      {products.length === 0
-                        ? 'ابتدا کالا تعریف کنید؛ ثبت فاکتور بدون کالای واقعی ممکن نیست.'
-                        : 'برای هر ردیف، یک کالا از فهرست انتخاب کنید.'}
-                    </p>
-                  )}
-                </div>
-
-                {invPreview && (
-                  <div className="space-y-2.5">
-                    <div className="p-3.5 rounded-2xl bg-[var(--brand-primary-soft)]/60 flex items-center justify-between">
-                      <span className="text-xs font-medium">جمع قطعی فاکتور:</span>
-                      <span className="text-base font-bold text-[var(--brand-primary)] tabular-nums">
-                        {formatToman(invPreview.grandTotalRial)}
-                      </span>
-                    </div>
-
-                    {partyId && (
-                      <SaleCreditLine
-                        sale={{ type: modalType as InvoiceRecord['type'], partyId, remainingCreditRial: invPreview.remainingCreditRial }}
-                      />
-                    )}
-
-                    {impactSim && (
-                      <div className="p-3.5 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-2 text-xs">
-                        <div className="font-semibold text-[var(--text-primary)]">
-                          شبیه‌ساز لحظه‌ای اثر روی نقدینگی و سود
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 tabular-nums">
-                          <div>
-                            <div className="text-[var(--text-secondary)]">تغییر نقدینگی فوری</div>
-                            <div className={impactSim.liquidDeltaNowRial >= 0 ? 'font-bold text-[var(--status-success)]' : 'font-bold text-[var(--status-danger)]'}>
-                              {impactSim.liquidDeltaNowRial >= 0 ? '+' : ''}
-                              {formatToman(impactSim.liquidDeltaNowRial)}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[var(--text-secondary)]">مطالبه/تعهد آتی</div>
-                            <div className="font-bold text-[var(--text-primary)]">
-                              {formatToman(Math.abs(impactSim.deferredReceivableRial))}
-                            </div>
-                          </div>
-                          {modalType === 'sale' && (
-                            <>
-                              <div>
-                                <div className="text-[var(--text-secondary)]">سود ناخالص برآوردی</div>
-                                <div className={impactSim.grossProfitRial === null ? 'font-bold text-[var(--text-secondary)]' : impactSim.marginWarning ? 'font-bold text-[var(--status-warning)]' : 'font-bold text-[var(--status-success)]'}>
-                                  {impactSim.grossProfitRial === null ? 'نامشخص' : formatToman(impactSim.grossProfitRial)}
-                                </div>
-                              </div>
-                              <div>
-                                <div className="text-[var(--text-secondary)]">حاشیه سود (قبل ← بعد)</div>
-                                <div className={impactSim.marginWarning ? 'font-bold text-[var(--status-warning)]' : 'font-bold text-[var(--text-primary)]'}>
-                                  {impactSim.marginBeforeDiscountPct === null || impactSim.grossMarginPct === null
-                                    ? 'نامشخص'
-                                    : `${toPersianDigits(impactSim.marginBeforeDiscountPct)}٪ ← ${toPersianDigits(impactSim.grossMarginPct)}٪`}
-                                </div>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                        {impactSim.alternativeSuggestionFa && (
-                          <div className="p-2.5 rounded-xl bg-[var(--brand-gold-soft)] text-[var(--brand-gold)] text-[12px] leading-relaxed">
-                            {impactSim.alternativeSuggestionFa}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Beside the buttons that answer it, where a long invoice on a phone still shows it. */}
-                {errorBox}
-                {returnOrigin && !error && (
-                  <p role="status" className="p-3 rounded-xl bg-[var(--brand-primary-soft)] text-xs leading-relaxed">
-                    فی و تخفیف از فاکتور خرید {returnOrigin.number} گذاشته شد. جمع را ببینید؛ اگر درست است، دکمهٔ ثبت را دوباره بزنید.
-                  </p>
-                )}
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={busy || hasUnpickedLine}
-                    onClick={() => void submitInvoice()}
-                    className="flex-1 min-h-[44px] rounded-full bg-[var(--brand-primary)] text-white text-sm font-semibold cursor-pointer"
-                  >
-                    {busy ? 'در حال ثبت...' : canPostInvoice ? 'تأیید و ثبت قطعی' : 'ثبت پیش‌نویس برای تأیید'}
-                  </button>
-                  {zeroPriceQuestion && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void submitInvoice({ zeroPriceConfirmed: true })}
-                      className="flex-1 min-h-[44px] rounded-full border border-[var(--border-hairline)] text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      رایگان است؛ ثبت شود
-                    </button>
-                  )}
-                  {receiptConflict && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void submitInvoice({ separateFromReceipts: true })}
-                      className="flex-1 min-h-[44px] rounded-full border border-[var(--border-hairline)] text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      خرید جداگانه است؛ ثبت شود
-                    </button>
-                  )}
-                  {returnConflict && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void submitInvoice({ separateFromReturns: true })}
-                      className="flex-1 min-h-[44px] rounded-full border border-[var(--border-hairline)] text-sm font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      برگشت جداگانه است؛ ثبت شود
-                    </button>
-                  )}
-                </div>
-                {returnCandidates && (
-                  <div className="space-y-2 text-xs">
-                    {returnCandidates.length > 0 && (
-                      <span className="font-semibold">این کالا با کدام فاکتور {modalType === 'purchase_return' ? 'خریده' : 'فروخته'} شده بود؟</span>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      <PagedItems items={returnCandidates} pageSize={6} pagerClassName="basis-full">{(c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void submitInvoice({ originalInvoiceId: c.id })}
-                          className="min-h-[36px] px-3 rounded-full border border-[var(--border-hairline)] tabular-nums cursor-pointer disabled:opacity-60"
-                        >
-                          {c.number} · {jalaliDateLabel(c.issueDateIso)}
-                        </button>
-                      )}</PagedItems>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void submitInvoice({ withoutOriginalInvoice: true })}
-                        className="min-h-[36px] px-3 rounded-full border border-[var(--border-hairline)] cursor-pointer disabled:opacity-60"
-                      >
-                        {modalType === 'purchase_return' ? 'در بریس فاکتور خرید ندارد؛ با فی نوشته‌شده ثبت شود' : 'هیچ‌کدام؛ با بهای فعلی ثبت شود'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
+        {errorBox}
 
         {modalType === 'check' && (
           <div className="space-y-3">

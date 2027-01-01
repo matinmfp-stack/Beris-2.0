@@ -31,7 +31,6 @@ function open(prefill: CheckPrefill) {
       initialPartyId={prefill.partyId || undefined}
       prefillCheck={prefill}
       onClose={() => {}}
-      onSubmitInvoice={vi.fn()}
       onSubmitCheck={onSubmitCheck}
       onSubmitExpense={vi.fn()}
       onSubmitParty={vi.fn()}

@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { InvoiceRecord, Party, Product } from '../../engine/types.ts';
+import type { InvoiceRecord, InvoiceType, Party, Product } from '../../engine/types.ts';
 import { DetailPanel, QuickActionModal } from '../ModalsAndPanels.tsx';
+import { InvoiceEditor } from '../invoice/InvoiceEditor.tsx';
 import { PartyFormModal } from '../PartyFormModal.tsx';
 import { ProductFormModal } from '../ProductFormModal.tsx';
 
@@ -14,15 +15,19 @@ const parties = [{ id: 'cus', name: 'کلینیک نمونه', type: 'customer' 
 const rice = { id: 'a', businessId: 'b', sku: 'a', name: 'برنج', unit: 'کیسه', unitPriceRial: 500_000, costPriceRial: 400_000, stockQty: 50 } as Product;
 const noop = vi.fn();
 
-type Quick = 'sale' | 'purchase' | 'sale_return' | 'purchase_return' | 'check' | 'expense' | 'settlement';
+type Quick = 'check' | 'expense' | 'settlement';
 const quick = (modalType: Quick) => (onClose: () => void, open: boolean) => (
   <QuickActionModal
     modalType={open ? modalType : null} parties={parties} products={[rice]} onClose={onClose}
-    onSubmitInvoice={noop} onSubmitCheck={noop} onSubmitExpense={noop} onSubmitParty={noop} onSubmitSettlement={noop}
+    onSubmitCheck={noop} onSubmitExpense={noop} onSubmitParty={noop} onSubmitSettlement={noop}
   />
 );
+/** An invoice or a return is written on its own screen, which keeps what was written instead of asking. */
+const INVOICES = ['sale', 'purchase', 'sale_return', 'purchase_return'];
+const invoice = (type: InvoiceType) => (onClose: () => void, open: boolean) =>
+  open && <InvoiceEditor type={type} parties={parties} products={[rice]} invoices={[]} businessName="پخش نمونه" onClose={onClose} onSubmitInvoice={noop} />;
 const FORMS: Record<string, (onClose: () => void, open: boolean) => ReactNode> = {
-  sale: quick('sale'), purchase: quick('purchase'), sale_return: quick('sale_return'), purchase_return: quick('purchase_return'),
+  sale: invoice('sale'), purchase: invoice('purchase'), sale_return: invoice('sale_return'), purchase_return: invoice('purchase_return'),
   check: quick('check'), expense: quick('expense'), settlement: quick('settlement'),
   party: (onClose, open) => open && <PartyFormModal open party={null} users={[]} onClose={onClose} onSave={noop} />,
   product: (onClose, open) => open && <ProductFormModal open product={null} allProducts={[rice]} onClose={onClose} onSave={noop} />,
@@ -77,7 +82,7 @@ describe.each(Object.keys(FORMS))('the %s form', (form) => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it('DSN-12: what was written is not thrown away by Escape or a click outside', async () => {
+  it.skipIf(INVOICES.includes(form))('DSN-12: what was written is not thrown away by Escape or a click outside', async () => {
     const { dialog } = openForm(form);
     fill(dialog);
     escape();
