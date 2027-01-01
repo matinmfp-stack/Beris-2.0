@@ -20,7 +20,7 @@ import {
   type RecallTraceReport,
 } from '../engine/inventory.ts';
 import { addDaysIso, todayIsoDate } from '../engine/jalali.ts';
-import { createPersianMatcher, parsePersianInteger } from '../engine/persian.ts';
+import { createPersianMatcher, formatBpsFa, parsePersianInteger } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { RoleId } from '../engine/osContracts.ts';
@@ -29,6 +29,7 @@ import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { ContractForm } from './ContractForm.tsx';
 import { LotForm, TransferForm } from './StockForms.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
@@ -112,13 +113,6 @@ export function WarehouseAndMedicalView({
 
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
 
-  // Contract form
-  const [ctrPartyId, setCtrPartyId] = useState(
-    workspace.parties.find((p) => p.type === 'customer')?.id ?? workspace.parties[0]?.id ?? ''
-  );
-  const [ctrTitle, setCtrTitle] = useState('');
-  const [ctrDiscountPct, setCtrDiscountPct] = useState(5);
-  const [ctrTermsDays, setCtrTermsDays] = useState(30);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const stockMap = useMemo(
@@ -300,29 +294,6 @@ export function WarehouseAndMedicalView({
         await onRefreshWorkspace();
       },
       'تغییر وضعیت بچ انجام نشد.'
-    );
-  };
-
-  const handleCreateContract = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ctrTitle.trim() || !ctrPartyId) return;
-    await runMutation(
-      'contract',
-      '/api/contracts',
-      {
-        partyId: ctrPartyId,
-        title: ctrTitle.trim(),
-        discountBps: Math.round(ctrDiscountPct * 100),
-        paymentTermsDays: ctrTermsDays,
-        startDateIso: today,
-        endDateIso: addDaysIso(today, 365),
-      },
-      async () => {
-        setCtrTitle('');
-        setStatusMsg(t('قرارداد سازمانی و تعرفه مشتری ثبت شد.', 'Institutional contract saved.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت قرارداد انجام نشد.'
     );
   };
 
@@ -900,55 +871,7 @@ export function WarehouseAndMedicalView({
 
       {tab === 'contracts' && isMedicalEnabled && (
         <div className="space-y-5">
-          <form onSubmit={handleCreateContract} className="soft-card p-5 space-y-3">
-            <h2 className="text-sm font-bold">{t('ثبت قرارداد قیمت‌گذاری بیمارستانی و کلینیکی', 'Institutional Contract & Pricing')}</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              <select
-                value={ctrPartyId}
-                onChange={(e) => setCtrPartyId(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              >
-                {workspace.parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={ctrTitle}
-                onChange={(e) => setCtrTitle(e.target.value)}
-                placeholder={t('عنوان قرارداد', 'Contract title')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <input
-                type="number"
-                min={0}
-                max={40}
-                value={ctrDiscountPct}
-                onChange={(e) => setCtrDiscountPct(Number(e.target.value) || 0)}
-                placeholder={t('درصد تخفیف', 'Discount %')}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  value={ctrTermsDays}
-                  onChange={(e) => setCtrTermsDays(Number(e.target.value) || 30)}
-                  placeholder={t('سررسید (روز)', 'Terms (days)')}
-                  className="w-24 px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <button
-                  type="submit"
-                  disabled={busyForm !== null}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--brand-primary)] text-white font-medium cursor-pointer disabled:opacity-60"
-                >
-                  {t('ثبت قرارداد', 'Save')}
-                </button>
-              </div>
-            </div>
-          </form>
+          <ContractForm workspace={workspace} token={token} onSaved={handleSaved} />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <PagedItems items={workspace.contracts} pageSize={8} pagerClassName="md:col-span-2">{(c) => (
@@ -956,7 +879,7 @@ export function WarehouseAndMedicalView({
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-sm">{c.title}</div>
                   <span className="text-xs font-semibold text-[var(--status-success)]">
-                    {formatNum(Math.round(c.discountBps / 100))}% {t('تخفیف سازمانی', 'Contract Discount')}
+                    {t(`${formatBpsFa(c.discountBps)} تخفیف سازمانی`, `${c.discountBps / 100}% Contract Discount`)}
                   </span>
                 </div>
                 <div className="text-xs text-[var(--text-secondary)]">

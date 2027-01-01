@@ -99,6 +99,11 @@ export function formatNumberFa(value: number): string {
   return grouped;
 }
 
+/** A rate kept in basis points, as people say it: 750 is «۷٫۵٪». `formatNumberFa` would drop the half. */
+export function formatBpsFa(bps: number): string {
+  return `${toPersianDigits(String(bps / 100).replace('.', '٫'))}٪`;
+}
+
 export function parsePersianInteger(input: string): number | null {
   const ascii = toAsciiDigits(input).replace(/[٬,_\s]/g, '').trim();
   if (!ascii || !/^-?\d+$/.test(ascii)) return null;

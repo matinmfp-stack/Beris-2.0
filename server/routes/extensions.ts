@@ -1258,6 +1258,14 @@ export function registerExtensionRoutes(app: Express): void {
         res.status(400).json({ error: 'طرف‌حساب و عنوان قرارداد الزامی است.' });
         return;
       }
+      if (!Number.isInteger(discountBps) || discountBps < 0 || discountBps > 5000) {
+        res.status(400).json({ error: 'تخفیف قرارداد باید عددی از صفر تا ۵۰ درصد باشد.' });
+        return;
+      }
+      if (!Number.isInteger(paymentTermsDays) || paymentTermsDays < 0 || paymentTermsDays > 3650) {
+        res.status(400).json({ error: 'مهلت تسویهٔ قرارداد باید عدد صحیح روز باشد؛ برای فروش نقدی صفر.' });
+        return;
+      }
 
       const contract: InstitutionalContract = {
         id: `ctr_${crypto.randomUUID()}`,
@@ -1265,8 +1273,8 @@ export function registerExtensionRoutes(app: Express): void {
         partyId: party.id,
         partyName: party.name,
         title: String(title).trim(),
-        discountBps: Math.max(0, Math.min(5000, Number(discountBps) || 0)),
-        paymentTermsDays: Math.max(0, Number(paymentTermsDays) || 30),
+        discountBps,
+        paymentTermsDays,
         startDateIso: String(startDateIso || todayIsoDate()),
         endDateIso: String(endDateIso || todayIsoDate()),
         status: 'active',
@@ -1274,26 +1282,29 @@ export function registerExtensionRoutes(app: Express): void {
         createdAt: new Date().toISOString(),
       };
 
-      db.prepare(
-        `INSERT INTO institutional_contracts (id, business_id, party_id, party_name, title, discount_bps, payment_terms_days, start_date_iso, end_date_iso, status, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
-      ).run(
-        contract.id,
-        contract.businessId,
-        contract.partyId,
-        contract.partyName,
-        contract.title,
-        contract.discountBps,
-        contract.paymentTermsDays,
-        contract.startDateIso,
-        contract.endDateIso,
-        contract.notes ?? '',
-        contract.createdAt
-      );
+      runInTransaction(db, () => {
+        db.prepare(
+          `INSERT INTO institutional_contracts (id, business_id, party_id, party_name, title, discount_bps, payment_terms_days, start_date_iso, end_date_iso, status, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        ).run(
+          contract.id,
+          contract.businessId,
+          contract.partyId,
+          contract.partyName,
+          contract.title,
+          contract.discountBps,
+          contract.paymentTermsDays,
+          contract.startDateIso,
+          contract.endDateIso,
+          contract.notes ?? '',
+          contract.createdAt
+        );
 
-      db.prepare(
-        'UPDATE parties SET pricing_tier = ?, contract_discount_bps = ? WHERE id = ? AND business_id = ?'
-      ).run('institutional', contract.discountBps, party.id, s.businessId);
+        // The sale form offers what the file of the customer says, so the days go there beside the discount.
+        db.prepare(
+          'UPDATE parties SET pricing_tier = ?, contract_discount_bps = ?, payment_terms_days = COALESCE(?, payment_terms_days) WHERE id = ? AND business_id = ?'
+        ).run('institutional', contract.discountBps, req.body?.paymentTermsDays ?? null, party.id, s.businessId);
+      });
 
       appendAuditLog({
         businessId: s.businessId,

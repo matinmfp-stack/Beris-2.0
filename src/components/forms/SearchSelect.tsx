@@ -14,6 +14,10 @@ export interface SelectOption {
   group?: string;
 }
 
+/** Goods and people as the list finds them: by name, by code or barcode, by phone. */
+export const productOption = (p: { id: string; name: string; sku?: string; barcode?: string }): SelectOption => ({ id: p.id, name: p.name, keywords: `${p.sku ?? ''} ${p.barcode ?? ''}` });
+export const partyOption = (p: { id: string; name: string; phone?: string }): SelectOption => ({ id: p.id, name: p.name, keywords: p.phone });
+
 /** Up to this many, the browser's own list is quicker than typing, and on a phone better. */
 const SHORT_LIST = 15;
 const SHOWN = 50;
@@ -42,6 +46,8 @@ export function SearchSelect({
   value,
   onChange,
   placeholder,
+  disabled = false,
+  onFocus,
   className = FIELD,
 }: {
   id?: string;
@@ -49,18 +55,20 @@ export function SearchSelect({
   options: readonly SelectOption[];
   value: string;
   onChange: (id: string) => void;
-  /** What an empty field says. */
+  /** What an empty field says. Where «nobody» is an answer, give it as an option with an empty id. */
   placeholder: string;
+  disabled?: boolean;
+  onFocus?: () => void;
   className?: string;
 }) {
   if (options.length > SHORT_LIST) {
-    return <LongSelect {...{ id, ariaLabel, options, value, onChange, placeholder, className }} />;
+    return <LongSelect {...{ id, ariaLabel, options, value, onChange, placeholder, disabled, onFocus, className }} />;
   }
   const groups = [...new Set(options.map((o) => o.group))];
   const draw = (list: readonly SelectOption[]): ReactNode => list.map((o) => <option key={o.id} value={o.id}>{o.name}</option>);
   return (
-    <select id={id} aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)} className={className}>
-      {!value && <option value="">{placeholder}</option>}
+    <select id={id} aria-label={ariaLabel} value={value} disabled={disabled} onFocus={onFocus} onChange={(e) => onChange(e.target.value)} className={className}>
+      {!value && !options.some((o) => !o.id) && <option value="">{placeholder}</option>}
       {groups.length > 1
         ? groups.map((group) => <optgroup key={group ?? ''} label={group ?? ''}>{draw(options.filter((o) => o.group === group))}</optgroup>)
         : draw(options)}
@@ -68,7 +76,7 @@ export function SearchSelect({
   );
 }
 
-function LongSelect({ id, ariaLabel, options, value, onChange, placeholder, className }: Required<Omit<Parameters<typeof SearchSelect>[0], 'id'>> & { id?: string }) {
+function LongSelect({ id, ariaLabel, options, value, onChange, placeholder, disabled, onFocus, className }: Parameters<typeof SearchSelect>[0]) {
   const { t } = useI18n();
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
@@ -149,7 +157,11 @@ function LongSelect({ id, ariaLabel, options, value, onChange, placeholder, clas
         aria-activedescendant={open && shown[at] ? `${listId}-${at}` : undefined}
         placeholder={placeholder}
         value={typed ?? chosen}
-        onFocus={(event) => event.target.select()}
+        disabled={disabled}
+        onFocus={(event) => {
+          event.target.select();
+          onFocus?.();
+        }}
         onClick={() => !open && show(chosen)}
         onChange={(event) => show(event.target.value)}
         onBlur={leave}

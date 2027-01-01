@@ -12,7 +12,7 @@ import { computeInvoiceTotals, computePartyBalance, invoiceOpenBalanceRial, simu
 import { invoiceConfirmPermissions } from '../engine/authorization.ts';
 import { addDaysIso, jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { applyBasisPoints, formatToman } from '../engine/money.ts';
-import { toPersianDigits } from '../engine/persian.ts';
+import { formatBpsFa, toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
   CheckStatus,
@@ -1254,7 +1254,7 @@ export function QuickActionModal({
                 {termsFromFile !== undefined && (
                   <p className="text-[12px] text-[var(--text-secondary)]">
                     از پروندهٔ «{chosenParty?.name}»: مهلت {toPersianDigits(termsFromFile)} روز
-                    {contractBps > 0 && `، تخفیف قراردادی ${toPersianDigits(contractBps / 100)}٪`}. اگر این بار فرق دارد، عدد را تغییر دهید.
+                    {contractBps > 0 && `، تخفیف قراردادی ${formatBpsFa(contractBps)}`}. اگر این بار فرق دارد، عدد را تغییر دهید.
                   </p>
                 )}
 
