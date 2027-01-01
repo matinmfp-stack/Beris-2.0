@@ -30,9 +30,9 @@ describe('DSN-11, FIN-03: a number typed by a person is read exactly or refused'
   });
 
   it('says what to do instead of only saying no', () => {
-    expect(count('2.5').problem).toContain('عدد صحیح');
-    expect(count('-3').problem).toContain('منفی');
-    expect(money('12,5').problem).toContain('۱٬۲۵۰٬۰۰۰');
+    expect(count('2.5').problem?.[0]).toContain('عدد صحیح');
+    expect(count('-3').problem?.[0]).toContain('منفی');
+    expect(money('12,5').problem?.[0]).toContain('۱٬۲۵۰٬۰۰۰');
   });
 
   it('shows a number with Persian digits and separators, without rounding it', () => {

@@ -1,10 +1,12 @@
-import { useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import { FileSpreadsheet, Landmark, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import { todayIsoDate } from '../../engine/jalali.ts';
 import { formatToman } from '../../engine/money.ts';
 import { normalizePersianText, toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import { useI18n } from '../../i18n/index.tsx';
 import { fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
+import { MoneyInput } from '../forms/MoneyInput.tsx';
+import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { GlassCard } from '../os/GlassPrimitives.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { useAsyncAction } from './useAsyncAction.ts';
@@ -166,6 +168,9 @@ export function parseStatementCsv(rawText: string, bankAccountId: string): Array
   });
 }
 
+const MONEY_CLASS =
+  'w-full mt-1 min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]';
+
 export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Props) {
   const { lang, t } = useI18n();
   const isEn = lang === 'en';
@@ -174,12 +179,14 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
   const [accLabel, setAccLabel] = useState('');
   const [accType, setAccType] = useState<'bank' | 'cash' | 'petty_cash'>('bank');
   const [bankName, setBankName] = useState('');
-  const [openingRial, setOpeningRial] = useState('');
+  const [openingRial, setOpeningRial] = useState<number | null>(null);
+  const accountFormRef = useRef<HTMLDivElement>(null);
+  const rowFormRef = useRef<HTMLDivElement>(null);
 
   const [stmtAccId, setStmtAccId] = useState('');
   const [stmtDate, setStmtDate] = useState(todayIsoDate());
   const [stmtDir, setStmtDir] = useState<'in' | 'out'>('in');
-  const [stmtAmount, setStmtAmount] = useState('');
+  const [stmtAmount, setStmtAmount] = useState<number | null>(null);
   const [stmtRef, setStmtRef] = useState('');
   const [stmtParty, setStmtParty] = useState('');
   const [statementFileBusy, setStatementFileBusy] = useState(false);
@@ -192,6 +199,7 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
   const { run, isBusy } = useAsyncAction();
 
   const handleCreateAccount = async () => {
+    if (goToUnreadNumber(accountFormRef.current)) return;
     try {
       await run('account', async (idempotencyKey) => {
         await mutateApiJson({
@@ -203,12 +211,12 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
             label: accLabel,
             accountType: accType,
             bankName,
-            openingBalanceRial: Number(openingRial) || 0,
+            openingBalanceRial: openingRial ?? 0,
           },
         });
         setAccLabel('');
         setBankName('');
-        setOpeningRial('');
+        setOpeningRial(null);
         await onSuccess(t('حساب خزانه‌داری ثبت شد ✓', 'Treasury account created ✓'));
       });
     } catch (err) {
@@ -217,9 +225,14 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
   };
 
   const handleImportRow = async () => {
+    if (goToUnreadNumber(rowFormRef.current)) return;
     const accountId = stmtAccId || data?.accounts[0]?.id;
     if (!accountId) {
       onError(t('ابتدا یک حساب بانکی یا صندوق ایجاد کنید.', 'Create a bank/cash account first.'));
+      return;
+    }
+    if (!stmtAmount) {
+      onError(t('مبلغ ردیف را بنویسید.', 'Write the amount of the line.'));
       return;
     }
     try {
@@ -235,14 +248,14 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
               {
                 txDateIso: stmtDate,
                 direction: stmtDir,
-                amountRial: Math.trunc(Number(stmtAmount) || 0),
+                amountRial: stmtAmount,
                 referenceNumber: stmtRef,
                 counterpartyName: stmtParty,
               },
             ],
           },
         });
-        setStmtAmount('');
+        setStmtAmount(null);
         setStmtRef('');
         setStmtParty('');
         await onSuccess(t('ردیف صورت‌حساب بانکی وارد شد ✓', 'Statement line imported ✓'));
@@ -377,7 +390,7 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
             <Landmark className="w-4 h-4 text-[var(--brand-primary)]" />
             <span>{t('تعریف حساب بانکی / صندوق / تنخواه', 'Add Bank / Cash / Petty Cash Account')}</span>
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div ref={accountFormRef} className="grid grid-cols-1 sm:grid-cols-2 items-end gap-2">
             <input
               value={accLabel}
               onChange={(e) => setAccLabel(e.target.value)}
@@ -399,14 +412,7 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
               placeholder={t('نام بانک (اختیاری)', 'Bank name (optional)')}
               className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs"
             />
-            <input
-              type="number"
-              min={0}
-              value={openingRial}
-              onChange={(e) => setOpeningRial(e.target.value)}
-              placeholder={t('مانده اول‌دوره (ریال)', 'Opening balance (Rial)')}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
-            />
+            <MoneyInput label={t('مانده اول‌دوره', 'Opening balance')} valueRial={openingRial} onChange={setOpeningRial} className={MONEY_CLASS} />
           </div>
           <button
             type="button"
@@ -420,7 +426,7 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
 
         <GlassCard as="section" className="space-y-2.5">
           <h3 className="text-sm font-bold">{t('ورود ردیف صورت‌حساب بانکی', 'Import Statement Line')}</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div ref={rowFormRef} className="grid grid-cols-1 sm:grid-cols-3 items-end gap-2">
             <select
               value={stmtAccId}
               onChange={(e) => setStmtAccId(e.target.value)}
@@ -446,14 +452,7 @@ export function TreasuryReconcileTab({ data, authToken, onSuccess, onError }: Pr
               <option value="in">{t('واریز (+)', 'Inflow (+)')}</option>
               <option value="out">{t('برداشت (-)', 'Outflow (-)')}</option>
             </select>
-            <input
-              type="number"
-              min={1}
-              value={stmtAmount}
-              onChange={(e) => setStmtAmount(e.target.value)}
-              placeholder={t('مبلغ (ریال)', 'Amount (Rial)')}
-              className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs tabular-nums"
-            />
+            <MoneyInput label={t('مبلغ', 'Amount')} valueRial={stmtAmount} onChange={setStmtAmount} className={MONEY_CLASS} />
             <input
               value={stmtRef}
               onChange={(e) => setStmtRef(e.target.value)}

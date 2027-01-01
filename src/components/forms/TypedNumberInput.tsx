@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { toAsciiDigits } from '../../engine/persian.ts';
-import { formatTypedNumber, readTypedNumber } from '../../lib/typedNumber.ts';
+import { useI18n } from '../../i18n/index.tsx';
+import { formatTypedNumber, readTypedNumber, type TypedNumber } from '../../lib/typedNumber.ts';
 
 export interface TypedInputProps {
   /** Shown above the field. Leave it out only where a table heading already names the field, and give `ariaLabel`. */
@@ -36,6 +37,7 @@ export function TypedNumberInput({
   label, ariaLabel, placeholder, disabled, required, onFocus, className = FIELD, labelClassName = 'block text-xs text-[var(--text-secondary)]',
   value, onChange, decimals = 0, min,
 }: TypedNumberInputProps) {
+  const { t } = useI18n();
   const [text, setText] = useState(() => formatTypedNumber(value));
   const [left, setLeft] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -53,14 +55,15 @@ export function TypedNumberInput({
     setLeft(false);
   }, [value]);
 
-  const read = (typed: string) => {
+  const read = (typed: string): TypedNumber => {
     const result = readTypedNumber(typed, { decimals });
-    if (required && !typed.trim()) return { value: null, problem: 'این خانه را پر کنید.' };
+    if (required && !typed.trim()) return { value: null, problem: ['این خانه را پر کنید.', 'Fill in this field.'] };
     return result.value !== null && min !== undefined && result.value < min
-      ? { value: null, problem: `دست‌کم ${formatTypedNumber(min)} بنویسید.` }
+      ? { value: null, problem: [`دست‌کم ${formatTypedNumber(min)} بنویسید.`, `Write at least ${min}.`] }
       : result;
   };
-  const { problem } = read(text);
+  const refusal = read(text).problem;
+  const problem = refusal && t(...refusal);
   const shownProblem = left ? problem : undefined;
 
   useLayoutEffect(() => {
