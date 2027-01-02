@@ -36,21 +36,21 @@ describe('PartyFormModal keeps typed input across prop identity changes', () => 
     const noop = vi.fn();
     const usersA: UserAccount[] = [];
     const { rerender } = render(<PartyFormModal open party={null} users={usersA} onClose={noop} onSave={vi.fn()} />);
-    const input = screen.getByPlaceholderText(/مثلاً بیمارستان میلاد/) as HTMLInputElement;
+    const input = screen.getByLabelText('نام مشتری') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'درمانگاه نمونه' } });
     expect(input.value).toBe('درمانگاه نمونه');
 
     rerender(<PartyFormModal open party={null} users={[]} onClose={noop} onSave={vi.fn()} />);
-    expect((screen.getByPlaceholderText(/مثلاً بیمارستان میلاد/) as HTMLInputElement).value).toBe('درمانگاه نمونه');
+    expect((screen.getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('درمانگاه نمونه');
   });
 
   it('does not reset when the edited party is refetched as a new object with the same id', () => {
     const party = { id: 'p1', businessId: 'b', name: 'الف', type: 'customer', phone: '', creditLimitRial: 0, createdAt: '2026-01-01' } as Party;
     const { rerender } = render(<PartyFormModal open party={party} users={[]} onClose={vi.fn()} onSave={vi.fn()} />);
-    const input = screen.getByPlaceholderText(/مثلاً بیمارستان میلاد/) as HTMLInputElement;
+    const input = screen.getByLabelText('نام مشتری') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'ب ویرایش‌شده' } });
     rerender(<PartyFormModal open party={{ ...party }} users={[]} onClose={vi.fn()} onSave={vi.fn()} />);
-    expect((screen.getByPlaceholderText(/مثلاً بیمارستان میلاد/) as HTMLInputElement).value).toBe('ب ویرایش‌شده');
+    expect((screen.getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('ب ویرایش‌شده');
   });
 });
 

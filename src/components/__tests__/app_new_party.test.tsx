@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { appSnapshot, stubAppServer } from './appTestKit.tsx';
+
+vi.mock('../AuthGate.tsx', async () => ({ AuthGate: (await import('./appTestKit.tsx')).AuthGateStub }));
+vi.mock('../OsShellLayout.tsx', () => ({
+  OsShellLayout: (props: { onCreateAction: (kind: 'party') => void; onSelectPillar: (pillar: string, subTarget?: string) => void; children?: ReactNode }) => (
+    <div>
+      <button type="button" onClick={() => props.onCreateAction('party')}>add party</button>
+      <button type="button" onClick={() => props.onSelectPillar('business_space', 'parties')}>parties</button>
+      {props.children}
+    </div>
+  ),
+}));
+vi.mock('../TodayPulseView.tsx', () => ({ TodayPulseView: () => null }));
+
+import App from '../../App.tsx';
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+const party = (id: string, name: string, type: string, phone = '') => ({ id, businessId: 'biz_1', name, type, phone, creditLimitRial: 0, createdAt: '2027-01-01', version: 1 });
+const OWNER = { userId: 'usr_1', businessId: 'biz_1', active: true, isOwnerOrAdmin: true, effectiveRoleId: 'admin', activeRoles: ['admin'], permissions: [], scopes: { costPriceAllowed: true } };
+const BUYER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'buyer', activeRoles: ['buyer'] };
+const SELLER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'sales', activeRoles: ['sales'], permissions: ['sales.customer.manage'] };
+const KEEPER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'warehouse', activeRoles: ['warehouse'] };
+
+async function start(authContext: unknown) {
+  const posts: Array<Record<string, unknown>> = [];
+  stubAppServer(
+    appSnapshot({ authContext, parties: [party('c1', 'خواربار نگار', 'customer', '09121112233'), party('s1', 'پخش البرز', 'supplier')] }),
+    (url, init) => {
+      if (url !== '/api/parties' || init?.method !== 'POST') return undefined;
+      posts.push(JSON.parse(String(init.body)));
+      return { id: 'new' };
+    }
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'parties' }));
+  await screen.findByRole('heading', { level: 1 });
+  return posts;
+}
+const added = () => screen.queryAllByRole('button', { name: /^(مشتری تازه|تأمین‌کنندهٔ تازه)$/ }).map((b) => b.textContent);
+
+describe('adding a customer or a supplier from the page of both', () => {
+  it('has a button for each, and the one for a supplier opens a sheet for a supplier that posts one', async () => {
+    const posts = await start(OWNER);
+    expect(added()).toEqual(['مشتری تازه', 'تأمین‌کنندهٔ تازه']);
+    fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندهٔ تازه' }));
+    const sheet = await screen.findByRole('dialog', { name: 'تأمین‌کنندهٔ تازه' });
+    fireEvent.change(within(sheet).getByLabelText('نام تأمین‌کننده'), { target: { value: 'بازرگانی سپهر' } });
+    // The owner sets the terms, so they are offered to them behind «بیشتر».
+    fireEvent.click(within(sheet).getByRole('button', { name: /^بیشتر/ }));
+    expect(within(sheet).getByLabelText(/مهلت تسویه/)).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'ثبت تأمین‌کننده' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ name: 'بازرگانی سپهر', type: 'supplier', phone: '' });
+    expect(posts[0]).not.toHaveProperty('creditLimitRial');
+    expect(posts[0]).not.toHaveProperty('customerGroup');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('lets one who may add both turn the sheet from a customer into a supplier', async () => {
+    await start(OWNER);
+    fireEvent.click(screen.getByRole('button', { name: 'مشتری تازه' }));
+    const sheet = await screen.findByRole('dialog', { name: 'مشتری تازه' });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'تأمین‌کننده', pressed: false }));
+    expect(screen.getByRole('dialog', { name: 'تأمین‌کنندهٔ تازه' })).toBeTruthy();
+    expect(within(sheet).getByLabelText('نام تأمین‌کننده')).toBeTruthy();
+  });
+
+  it('offers a buyer suppliers only, wherever they ask from, and a seller customers only', async () => {
+    await start(BUYER);
+    expect(added()).toEqual(['تأمین‌کنندهٔ تازه']);
+    fireEvent.click(screen.getByRole('button', { name: 'add party' }));
+    const sheet = await screen.findByRole('dialog', { name: 'تأمین‌کنندهٔ تازه' });
+    // Nothing to turn it into, and no terms to set.
+    expect(within(sheet).queryByRole('button', { name: 'مشتری' })).toBeNull();
+    fireEvent.click(within(sheet).getByRole('button', { name: /^بیشتر/ }));
+    expect(within(sheet).queryByLabelText(/مهلت تسویه/)).toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+
+    await start(SELLER);
+    expect(added()).toEqual(['مشتری تازه']);
+    fireEvent.click(screen.getByRole('button', { name: 'add party' }));
+    expect(await screen.findByRole('dialog', { name: 'مشتری تازه' })).toBeTruthy();
+  });
+
+  it('offers nothing to one the server would refuse', async () => {
+    await start(KEEPER);
+    expect(added()).toEqual([]);
+  });
+
+  it('goes to the one already in the list instead of adding it again', async () => {
+    const posts = await start(OWNER);
+    fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندهٔ تازه' }));
+    const sheet = await screen.findByRole('dialog', { name: 'تأمین‌کنندهٔ تازه' });
+    fireEvent.change(within(sheet).getByLabelText('شماره تماس (اختیاری)'), { target: { value: '۰۹۱۲۱۱۱۲۲۳۳' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'باز کردن «خواربار نگار»' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts).toHaveLength(0);
+    await waitFor(() => expect(screen.getAllByText('خواربار نگار').length).toBeGreaterThan(0));
+    expect(screen.getByRole('button', { name: 'مشتری‌ها', pressed: true })).toBeTruthy();
+  });
+});

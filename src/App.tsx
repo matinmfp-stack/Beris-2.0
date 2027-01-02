@@ -54,6 +54,7 @@ import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
 import { toPersianDigits } from './engine/persian.ts';
 import { priceOffers } from './lib/priceAfterPurchase.ts';
+import { decidesPartyTerms, mayAddParty, type PartySide } from './lib/partyDraft.ts';
 import {
   checkApprovalFatigue,
   isWithinShiftWindow,
@@ -458,7 +459,7 @@ export default function App() {
     open: false,
     product: null,
   });
-  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null }>({
+  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null; kind?: PartySide }>({
     open: false,
     party: null,
   });
@@ -1654,6 +1655,11 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [orgId]);
   const enabledModules = workspace?.business.settings.enabledModules ?? EMPTY_ENABLED_MODULES;
+  /** The kinds of party this person may add, a customer first. */
+  const partySides = useMemo(
+    () => (['customer', 'supplier'] as const).filter((side) => mayAddParty(workspace?.authContext, side)),
+    [workspace?.authContext]
+  );
   const tradeWithoutGoods = workspace?.business.settings.trade?.withoutGoods === true;
   // What the menus are filtered by: the modules, plus a mark when the business keeps no goods.
   const shellFeatures = useMemo(
@@ -1927,7 +1933,9 @@ export default function App() {
 
   const handleCreateAction = (kind: 'sale' | 'purchase' | 'check' | 'settlement' | 'expense' | 'party' | 'product') => {
     if (kind === 'party') {
-      setPartyModalState({ open: true, party: null });
+      // A seller is asking for a customer and a buyer for a supplier; whoever may add neither is told so at once.
+      if (partySides.length === 0) showToast(i18n.t('افزودن مشتری یا تأمین‌کننده در دسترس شما نیست.', 'Adding customers or suppliers is not available to you.'));
+      else setPartyModalState({ open: true, party: null, kind: partySides[0] });
     } else if (kind === 'product') {
       // Where the list on screen is services (or the business keeps no goods), a new item is a service.
       const onServices = section === 'business' && workflowTab === 'inventory' && catalogueTab === 'services';
@@ -2090,7 +2098,8 @@ export default function App() {
       onClearInitialParty={() => setSelectedPartyIdForParties(null)}
       searchQuery={deferredSearchQuery}
       onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
-      onOpenNewParty={() => setPartyModalState({ open: true, party: null })}
+      mayAdd={{ customer: partySides.includes('customer'), supplier: partySides.includes('supplier') }}
+      onOpenNewParty={(kind) => setPartyModalState({ open: true, party: null, kind })}
       onEditParty={(party) => setPartyModalState({ open: true, party })}
       onOpenProductDetail={(productId) => {
         setSelectedProductIdForCatalog(productId);
@@ -3594,8 +3603,18 @@ export default function App() {
             <PartyFormModal
               open={partyModalState.open}
               party={partyModalState.party}
+              kind={partyModalState.kind}
+              sides={partySides}
               users={workspace.users}
+              parties={workspace.parties}
+              medical={enabledModules.includes('medical_supplies')}
+              decides={decidesPartyTerms(workspace.authContext)}
               onClose={() => setPartyModalState({ open: false, party: null })}
+              onOpenExisting={(partyId) => {
+                setPartyModalState({ open: false, party: null });
+                setSelectedPartyIdForParties(partyId);
+                navigateTo('business', 'parties');
+              }}
               onSave={async (payload, existing) => {
                 if (existing) {
                   await apiMutate(
@@ -3605,10 +3624,10 @@ export default function App() {
                     'ویرایش پرونده طرف‌حساب',
                     existing.version
                   );
-                  showToast(i18n.t('پرونده طرف‌حساب به‌روز شد ✓', 'Party dossier updated ✓'));
+                  showToast(i18n.t(`«${String(payload.name)}» ذخیره شد ✓`, 'Saved ✓'));
                 } else {
                   await apiMutate('/api/parties', 'POST', payload, 'ثبت پرونده طرف‌حساب');
-                  showToast(i18n.t('پرونده طرف‌حساب جدید اضافه شد ✓', 'New party added ✓'));
+                  showToast(i18n.t(`«${String(payload.name)}» ثبت شد ✓`, 'Added ✓'));
                 }
               }}
             />

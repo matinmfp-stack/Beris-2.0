@@ -62,7 +62,9 @@ interface PartiesViewProps {
   onClearInitialParty?: () => void;
   searchQuery: string;
   onInspectTrace: (trace: SourceTrace) => void;
-  onOpenNewParty: () => void;
+  /** Which of the two this person may add; the server decides the same. Nobody, when it is not said. */
+  mayAdd?: { customer: boolean; supplier: boolean };
+  onOpenNewParty: (kind: 'customer' | 'supplier') => void;
   onEditParty?: (party: Party) => void;
   onOpenSettlement: (partyId: string) => void;
   onSendMessage: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
@@ -131,6 +133,7 @@ export function PartiesView({
   onClearInitialParty,
   searchQuery,
   onInspectTrace,
+  mayAdd,
   onOpenNewParty,
   onEditParty,
   onOpenSettlement,
@@ -252,20 +255,35 @@ export function PartiesView({
     dossierWarnings.push(`${toPersianDigits(activeSummary.maxOverdueDays)} روز تأخیر سررسید`);
   }
 
+  const addable = (['customer', 'supplier'] as const).filter((side) => mayAdd?.[side]);
+
   return (
     <div className="space-y-5 pb-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">پرونده کامل مشتریان و تأمین‌کنندگان</h1>
+          <h1 className="text-2xl font-bold">مشتریان و تأمین‌کنندگان</h1>
         </div>
-        <button
-          type="button"
-          onClick={onOpenNewParty}
-          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-medium active:scale-[0.97] shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>مشتری / تأمین‌کننده جدید</span>
-        </button>
+        {/* One button for each, so that nobody is asked which of the two they mean */}
+        <div className="flex flex-wrap items-center gap-2">
+          {addable.map((side) => {
+            const main = addable.length === 1 || side === (tab === 'supplier' ? 'supplier' : 'customer');
+            return (
+              <button
+                key={side}
+                type="button"
+                onClick={() => onOpenNewParty(side)}
+                className={`inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full text-sm font-semibold cursor-pointer transition-colors ${
+                  main
+                    ? 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white'
+                    : 'border border-[var(--brand-primary)] text-[var(--brand-primary)]'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>{side === 'customer' ? 'مشتری تازه' : 'تأمین‌کنندهٔ تازه'}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Customers / Suppliers / All switch + Group Filter; duplicates and the page note wait inside */}
@@ -288,6 +306,7 @@ export function PartiesView({
                 <button
                   key={t.id}
                   type="button"
+                  aria-pressed={tab === t.id}
                   onClick={() => setTab(t.id)}
                   className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     tab === t.id ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-secondary)]'

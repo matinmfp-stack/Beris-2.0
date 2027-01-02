@@ -150,6 +150,54 @@ const JOBS = {
     await shot(page, 'transfer-ten-sent');
     return { ...(await effort(page)), told, lines: goods.length, moved: !refused && (await page.locator('[data-transfer-line]').count()) === 0, refused, problems: page.problems };
   },
+  // The owner adds five new customers, each with a name and a number, one after the other.
+  'customers-in-a-row': async (browser) => {
+    const run = String(Date.now()).slice(-4);
+    const people = ['سوپرمارکت نسیم', 'خواربار امید', 'فروشگاه بهاران', 'هایپر آفتاب', 'مینی‌مارکت صدف'].map((name, i) => ({ name: `${name} ${run}`, phone: `0935${run}${100 + i}` }));
+    const page = await open(browser, 'owner');
+    if (process.env.PHONE) await page.locator('nav').last().getByRole('button', { name: /^مشتریان$|^طرف‌حساب/ }).first().click();
+    else {
+      await page.getByRole('button', { name: /^فضای کسب‌وکار/ }).first().click().catch(() => {});
+      await page.getByRole('button', { name: 'مشتریان و تأمین‌کنندگان', exact: true }).first().click();
+    }
+    await page.getByRole('button', { name: /^مشتری تازه$|مشتری \/ تأمین‌کننده جدید/ }).first().waitFor();
+    const sheetButton = page.getByRole('button', { name: 'مشتری تازه', exact: true });
+    const short = (await sheetButton.count()) > 0;
+    if (short) {
+      // The sheet is opened once and kept open with Ctrl+Enter.
+      await sheetButton.click();
+      const sheet = page.getByRole('dialog', { name: 'مشتری تازه' });
+      for (const [i, person] of people.entries()) {
+        await sheet.getByLabel('نام مشتری').waitFor();
+        await page.keyboard.type(person.name);
+        await page.keyboard.press('Tab');
+        await page.keyboard.type(person.phone);
+        if (i === 0) await shot(page, 'customers-in-a-row-sheet');
+        await page.keyboard.press(i < people.length - 1 ? 'Control+Enter' : 'Enter');
+        if (i < people.length - 1) await sheet.getByRole('status').filter({ hasText: person.name }).waitFor();
+      }
+      await sheet.waitFor({ state: 'detached' });
+    } else {
+      // The form before: opened for each, with the number two fields away from the name.
+      for (const [i, person] of people.entries()) {
+        await page.getByRole('button', { name: /مشتری \/ تأمین‌کننده جدید/ }).click();
+        const form = page.getByRole('dialog').first();
+        await form.locator('#party-name').waitFor();
+        await page.keyboard.type(person.name);
+        await form.locator('#party-phone').click();
+        await page.keyboard.type(person.phone);
+        if (i === 0) await shot(page, 'customers-in-a-row-sheet');
+        await form.getByRole('button', { name: 'ثبت طرف‌حساب' }).click();
+        await form.waitFor({ state: 'detached' });
+      }
+    }
+    await page.waitForTimeout(600);
+    await shot(page, 'customers-in-a-row-done');
+    const saved = (await api('/api/workspace', await tokenOf('owner'))).parties.filter((party) => people.some((person) => person.name === party.name));
+    // What the program put into each without being asked.
+    const madeUp = saved[0] && { group: saved[0].customerGroup ?? null, creditLimitRial: saved[0].creditLimitRial, city: saved[0].city ?? null, seller: saved[0].assignedSalespersonName ?? null };
+    return { ...(await effort(page)), short, saved: saved.length, madeUp, problems: page.problems };
+  },
 };
 
 (async () => {

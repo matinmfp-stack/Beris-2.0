@@ -83,8 +83,7 @@ describe('a received cheque', () => {
 describe('the numbers in the file of a customer', () => {
   it('are typed in toman and Persian digits, and an emptied or too large one is not replaced', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
-    render(<PartyFormModal open party={{ id: 'p', name: 'کلینیک', type: 'customer', creditLimitRial: 1_000_005, paymentTermsDays: 0, contractDiscountBps: 250 } as Party} users={[]} onClose={vi.fn()} onSave={onSave} />);
-    fireEvent.click(screen.getByRole('button', { name: /اعتبار، تعرفه/ }));
+    render(<PartyFormModal open party={{ id: 'p', name: 'کلینیک', type: 'customer', creditLimitRial: 1_000_005, paymentTermsDays: 0, contractDiscountBps: 250 } as Party} users={[]} decides onClose={vi.fn()} onSave={onSave} />);
     const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement;
     const keep = () => fireEvent.click(screen.getByRole('button', { name: /ذخیره|ثبت/ }));
     expect(field(/مهلت|تسویه/).value).toBe('۰');
