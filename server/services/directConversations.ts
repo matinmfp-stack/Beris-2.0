@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
-import { DIRECT_PREFIX, type ConversationPerson } from '../../src/types/conversations.ts';
+import { DIRECT_MAX_PEOPLE, DIRECT_PREFIX, type ConversationPerson } from '../../src/types/conversations.ts';
 import { HttpServiceError } from './invoiceLifecycleService.ts';
 
 /**
@@ -12,7 +12,7 @@ import { HttpServiceError } from './invoiceLifecycleService.ts';
  * Nothing here decides who is calling; the conversation service has resolved that and calls this
  * inside its own transaction.
  */
-export const DIRECT_MAX_PEOPLE = 12;
+export { DIRECT_MAX_PEOPLE };
 
 const PEOPLE_SQL = `SELECT u.id AS userId, u.name AS name, COALESCE(p.active, 1) AS active
    FROM conversation_members m

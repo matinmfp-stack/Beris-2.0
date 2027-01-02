@@ -50,6 +50,8 @@ export interface GroupConversationProps {
   readOnlyWhy?: string;
   /** Height of the part that scrolls. */
   logClassName?: string;
+  /** A conversation of a few colleagues, not of a group: only its words differ. */
+  direct?: boolean;
 }
 
 /**
@@ -65,6 +67,7 @@ export function GroupConversation({
   onRead,
   readOnlyWhy,
   logClassName = 'max-h-[min(58dvh,560px)] min-h-[180px]',
+  direct = false,
 }: GroupConversationProps) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -421,7 +424,8 @@ export function GroupConversation({
         className={`group flex flex-col ${m.mine ? 'items-end' : 'items-start'} ${showAuthor ? 'mt-3' : 'mt-1'}`}
       >
         {showAuthor && !m.mine && <div className="px-3 pb-0.5 text-[12px] font-medium text-[var(--text-secondary)]">{m.authorName || 'یک همکار'}</div>}
-        <div className={`flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 ${m.mine ? 'flex-row-reverse' : ''}`}>
+        {/* As wide as the conversation: the bubble's limit is a share of this row, not of the bubble itself. */}
+        <div className={`flex w-full flex-wrap items-center gap-x-1.5 gap-y-1 ${m.mine ? 'flex-row-reverse' : ''}`}>
           <div
             onClick={canAct ? () => setActiveSeq(shown ? null : m.seq) : undefined}
             className={`min-w-0 max-w-[min(78%,34rem)] rounded-[18px] px-3.5 py-2 text-[14px] leading-6 ${
@@ -537,7 +541,7 @@ export function GroupConversation({
       <div
         ref={logRef}
         role="log"
-        aria-label="گفت‌وگوی گروه"
+        aria-label={direct ? 'گفت‌وگو با همکار' : 'گفت‌وگوی گروه'}
         aria-busy={loading}
         tabIndex={0}
         onScroll={() => {
@@ -548,7 +552,7 @@ export function GroupConversation({
         {loading && <p className="p-8 text-center text-[13px] text-[var(--text-secondary)]">گفت‌وگو می‌آید…</p>}
         {!loading && messages.length === 0 && !problem?.again && (
           <div className="space-y-1 p-8 text-center text-[14px] text-[var(--text-secondary)]">
-            <p>هنوز چیزی در این گروه گفته نشده است.</p>
+            <p>{direct ? 'هنوز چیزی در این گفت‌وگو گفته نشده است.' : 'هنوز چیزی در این گروه گفته نشده است.'}</p>
             {mayPost && <p className="text-[13px]">اولین پیام را شما بنویسید.</p>}
           </div>
         )}
@@ -631,7 +635,7 @@ export function GroupConversation({
             </div>
           )}
           {namesOpen && !editing && (
-            <div role="listbox" aria-label="همکاران گروه" className="flex flex-wrap gap-1.5 rounded-2xl bg-[var(--bg-surface-muted)] p-2">
+            <div role="listbox" aria-label={direct ? 'افراد این گفت‌وگو' : 'همکاران گروه'} className="flex flex-wrap gap-1.5 rounded-2xl bg-[var(--bg-surface-muted)] p-2">
               {others.map((p) => (
                 <button
                   key={p.userId}

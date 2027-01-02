@@ -98,6 +98,8 @@ export interface ConversationPage {
 /** The conversation of a few colleagues has an id that begins with this; a group's begins with `cv_`. */
 export const DIRECT_PREFIX = 'dm_';
 export const isDirectConversation = (conversationId: string): boolean => conversationId.startsWith(DIRECT_PREFIX);
+/** The most people one such conversation holds, the person who starts it included. A larger circle is a group. */
+export const DIRECT_MAX_PEOPLE = 12;
 
 export interface ConversationPerson {
   userId: string;

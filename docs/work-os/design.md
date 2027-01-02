@@ -227,7 +227,17 @@ migration `067_direct_conversations`):
 Left of C-5 (a): no leaving and no adding (another set of people is another conversation), no name
 for a conversation of several people.
 
-Next: C-5 (b) direct conversations on screen, C-5 (c) record conversations, C-6 reactions, pins, search.
+C-5 (b), direct conversations on screen (done; `src/components/spaces/DirectTalks.tsx`):
+- They are listed under the groups, each named by the other people; starting one is a sheet with the
+  working colleagues, and asking for the same people again opens the conversation they already have.
+- The conversation itself is the group conversation screen with other words, so every ability
+  (replies, naming, files, pictures, recordings) is the same and is built once.
+- Found on the way and fixed: on a phone a short message was folded into two lines, because a bubble's
+  width limit was a share of a row no wider than the bubble. The row is now as wide as the conversation.
+Left of C-5 (b): no shortcut from a colleague's card or a group's member list; with many groups the
+part sits far down the page.
+
+Next: C-5 (c) record conversations (read = may see the record, through `recordVisibility.ts`), C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

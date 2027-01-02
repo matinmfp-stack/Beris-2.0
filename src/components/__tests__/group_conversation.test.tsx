@@ -113,6 +113,17 @@ describe('reading a group conversation', () => {
     expect(within(log()).getAllByRole('article')).toHaveLength(1);
   });
 
+  it('measures a bubble against the whole width of the conversation, so a short message is not folded on a phone', async () => {
+    // The limit of a bubble is a share of its row. A row only as wide as its bubble makes that share of
+    // the message itself, and every short message folds into two lines where nothing stands beside it.
+    await open({ messages: [message(1, { body: 'بگو.' }), own(2, { body: 'باشد.' })] });
+    for (const seq of [1, 2]) {
+      const line = row(seq).querySelector('.rounded-\\[18px\\]')?.parentElement as HTMLElement;
+      expect(line.className.split(' ')).toContain('w-full');
+      expect(line.className.split(' ')).not.toContain('max-w-full');
+    }
+  });
+
   it('says so when nothing has been said yet', async () => {
     await open();
     expect(within(log()).getByText('هنوز چیزی در این گروه گفته نشده است.')).toBeTruthy();
