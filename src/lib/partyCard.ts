@@ -101,6 +101,19 @@ function since(iso: string, todayIso: string): string {
   return `${shortDate(iso, todayIso)}، ${toPersianDigits(days)} روز پیش`;
 }
 
+/** Documents by their day, the newest first; two of one day by when they were written. */
+export function newestFirst(invoices: readonly InvoiceRecord[]): InvoiceRecord[] {
+  return invoices
+    .map((inv, index) => ({ inv, index }))
+    .sort((a, b) => b.inv.issueDateIso.localeCompare(a.inv.issueDateIso) || (b.inv.createdAt ?? '').localeCompare(a.inv.createdAt ?? '') || a.index - b.index)
+    .map((entry) => entry.inv);
+}
+
+/** A posted sale or purchase that still has something to be paid. */
+export function isUnpaid(inv: InvoiceRecord): boolean {
+  return inv.status === 'confirmed' && isInvoice(inv) && !isReturn(inv) && invoiceOpenBalanceRial(inv) > 0;
+}
+
 export interface TradeFacts {
   /** «آخرین فروش به او: دیروز», «۲ فاکتور تسویه‌نشده»; empty for somebody nobody has traded with. */
   lines: string[];
@@ -127,11 +140,7 @@ export function tradeFacts(party: Pick<Party, 'id' | 'type'>, invoices: readonly
   const sides = party.type === 'both' ? ['sale', 'purchase'] : [party.type === 'supplier' ? 'purchase' : 'sale'];
   const unpaid = money ? posted.filter((inv) => sides.includes(inv.type) && invoiceOpenBalanceRial(inv) > 0).length : 0;
   if (unpaid > 0) lines.push(`${toPersianDigits(unpaid)} فاکتور تسویه‌نشده`);
-  const newest = own
-    .map((inv, index) => ({ inv, index }))
-    .sort((a, b) => b.inv.issueDateIso.localeCompare(a.inv.issueDateIso) || (b.inv.createdAt ?? '').localeCompare(a.inv.createdAt ?? '') || a.index - b.index)
-    .map((entry) => entry.inv);
-  return { lines, recent: newest.slice(0, 3), count: own.length };
+  return { lines, recent: newestFirst(own).slice(0, 3), count: own.length };
 }
 
 const DOC_KIND_FA: Record<InvoiceRecord['type'], string> = { sale: 'فروش', purchase: 'خرید', sale_return: 'برگشت از فروش', purchase_return: 'برگشت از خرید' };
