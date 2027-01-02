@@ -1362,8 +1362,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
       requesterName: h.creatorName,
       whyAssignedFa:
         h.assignedToUserId === actor.userId
-          ? 'مستقیماً به شما در اتاق همکاری تحویل شده است'
-          : `ارجاع فعال در اتاق همکاری «${h.podName}»`,
+          ? 'مستقیماً به شما در گروه تحویل شده است'
+          : `ارجاع فعال در گروه «${h.podName}»`,
       amountRial: h.amountRial,
       impactSummaryFa: h.amountRial ? formatToman(h.amountRial) : 'کنترل و تطبیق عملیاتی بدون تغییر مستقیم دفتر کل',
       policyCompatible: evalRes.allowed && !selfBlocked,
@@ -2574,8 +2574,8 @@ export function getWorkCenterInbox(
       sourceModule: 'WorkPodHandoff',
       sourceRecordId: h.id,
       title: h.titleFa,
-      shortDescription: `${h.podName} · ${h.creatorName} ← ${h.assigneeName ?? 'اعضای غرفه'}`,
-      currentOwnerName: h.assigneeName ?? 'اعضای غرفه',
+      shortDescription: `${h.podName} · ${h.creatorName} ← ${h.assigneeName ?? 'اعضای گروه'}`,
+      currentOwnerName: h.assigneeName ?? 'اعضای گروه',
       senderName: h.creatorName,
       priority: h.priority,
       priorityScore: score,

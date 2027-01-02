@@ -116,7 +116,6 @@ describe('a refused save says so', () => {
         onUploadPhoto={vi.fn(async () => {})}
         onVerifyOcrFields={vi.fn(async () => {})}
         onHandoffOcrToPod={vi.fn(async () => {})}
-        onCreatePod={vi.fn(async () => {})}
         onCreateHandoff={vi.fn(async () => {})}
         onTransitionHandoff={refuse()}
         onAddPodNote={refuse()}

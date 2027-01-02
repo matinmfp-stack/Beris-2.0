@@ -63,9 +63,8 @@ Defined in code, in `server/services/dataClasses.ts`, with a test that fails whe
 - `/api/spaces` (list, make, rename, put a person in or change their place, take out or leave, close,
   open). The older `POST /api/os/pods` goes through the same service.
 
-## 4b. Stage B (in progress): groups on screen
+## 4b. Stage B (done): groups on screen
 
-Done:
 - Migration `064_work_space_origin` (`work_pods.origin_key`). A kind decides what a group may be tied to
   (`warehouse` → a warehouse, `branch` → an office, `department` → a department; the others to nothing).
 - `GET /api/spaces/setup` gives, in one answer, what the new-group sheet needs: working colleagues (name
@@ -82,10 +81,17 @@ Done:
   there is no group yet; afterwards they wait at the top of the new-group sheet and fill it in one press.
 - A closed group now refuses new handoffs, notes and scanned documents on the older doors too (409).
 
-Still open in B: the words «غرفه» / «اتاق‌های همکاری» on the older screens, messages and the assistant;
-the board's own "new pod" sheet; the board does not yet know a group is closed (it shows the server's
-refusal) and does not show a follower the group's handoffs (the workspace snapshot lists managers and
-members only).
+- One word, «گروه» («گروه کاری» where it could be taken for a customer or product group), on every
+  screen, server message, search result and assistant line; `src/lib/__tests__/group_words.test.ts` keeps
+  the older words out. The assistant still understands the old word when somebody types it.
+- The handoff board under the groups page is the chosen group's board ("تحویل‌های کار «name»"): it follows
+  the group opened above, shows the group's notes (they were stored before, and no screen showed them),
+  and is read only for a closed group (work under way can be finished) and for a follower. The workspace
+  snapshot carries `closed` and `followerUserIds` per group; a follower gets the board, and stops getting
+  it when taken out. The board no longer makes groups.
+
+Left: a few home figures still use the old words because their text is pinned by the golden file of
+`buildHomeDataBundle` (needs the owner's word to regenerate it).
 
 Known and kept for now: the handoff board is operational work, so whoever runs the business sees every
 group's handoffs and pinned notes in the workspace snapshot, as before. Conversations (stage C) follow
@@ -96,7 +102,7 @@ phone's navigation when there is something to read there (stage C).
 
 ## 5. What the next stages add (subject to what each stage finds)
 
-- **B. Groups on screen**: see 4b; left: the word «غرفه» replaced by «گروه» everywhere.
+- **B. Groups on screen**: done, see 4b.
 - **C. Conversations**: `conversations` (of a group, between people, or about a record),
   `conversation_messages` with a running number per conversation, replies, mentions, record links,
   earlier text kept on edit; `collab_files` with a check at every download; a mark per person for new

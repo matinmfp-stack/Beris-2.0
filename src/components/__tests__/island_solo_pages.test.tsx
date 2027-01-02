@@ -66,12 +66,12 @@ afterEach(() => {
 describe('island search and the shape of the team', () => {
   it('finds the shared rooms for a team', () => {
     render(shell(2));
-    expect(searchFor('اتاق‌های همکاری').some((text) => text.startsWith('اتاق‌های همکاری'))).toBe(true);
+    expect(searchFor('گروه‌ها').some((text) => text.startsWith('گروه‌ها'))).toBe(true);
   });
 
   it('does not find the hidden team pages for one person, and uses the menu’s own names', () => {
     render(shell(1));
-    expect(searchFor('اتاق‌های همکاری').some((text) => text.startsWith('اتاق‌های همکاری'))).toBe(false);
+    expect(searchFor('گروه‌ها').some((text) => text.startsWith('گروه‌ها'))).toBe(false);
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'کارهای من' } });
     expect(screen.queryAllByRole('option').some((option) => option.textContent?.startsWith('کارهای من'))).toBe(true);
   });

@@ -119,12 +119,12 @@ function canCreateHandoff(ctx: ResolvedBusinessContext, input: Record<string, un
   if (!ctx.activeShift) return { allowed: false, reasonFa: 'خارج از ساعات مجاز شیفت کاری.' };
   const podId = typeof input.podId === 'string' ? input.podId.trim() : '';
   if (!podId) {
-    return { allowed: false, reasonFa: 'انتخاب غرفه همکاری (Work Pod) الزامی است.' };
+    return { allowed: false, reasonFa: 'گروه کاری را انتخاب کنید.' };
   }
   if (!ctx.allowedPodIds.includes(podId)) {
-    return { allowed: false, reasonFa: 'شما عضو این غرفه همکاری نیستید و مجوز ارسال تحویل کار به آن را ندارید.' };
+    return { allowed: false, reasonFa: 'شما عضو این گروه کاری نیستید و نمی‌توانید به آن تحویل کار بفرستید.' };
   }
-  return { allowed: true, reasonFa: 'عضویت در غرفه همکاری تأیید شد.' };
+  return { allowed: true, reasonFa: 'عضویت در گروه کاری تأیید شد.' };
 }
 
 function canCreatePurchaseDraft(ctx: ResolvedBusinessContext): ToolPermissionCheckResult {
@@ -724,7 +724,7 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
     {
       id: 'submit_pod_handoff',
       nameFa: 'ثبت واقعی تحویل کار (Handoff)',
-      descriptionFa: 'ارسال تحویل کار به غرفه همکاری مجاز از طریق سرویس رسمی createPodHandoffTx پس از تأیید صریح.',
+      descriptionFa: 'ارسال تحویل کار به گروه کاری مجاز از طریق سرویس رسمی createPodHandoffTx پس از تأیید صریح.',
       operation: 'execute',
       requiredPermission: 'handoffs:create',
       riskLevel: 3,
@@ -751,7 +751,7 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
       validate: (input) => {
         const podId = String(input.podId ?? '').trim().slice(0, 60);
         const titleFa = sanitizeUntrustedDocumentText(String(input.titleFa ?? '')).trim().slice(0, 140);
-        if (!podId) return { ok: false, errorFa: 'انتخاب غرفه همکاری الزامی است.', clean: {} };
+        if (!podId) return { ok: false, errorFa: 'گروه کاری را انتخاب کنید.', clean: {} };
         if (titleFa.length < 2) return { ok: false, errorFa: 'عنوان تحویل کار حداقل باید ۲ کاراکتر باشد.', clean: {} };
         const kind = VALID_HANDOFF_KINDS.has(String(input.kind) as PodHandoffItem['kind'])
           ? (String(input.kind) as PodHandoffItem['kind'])
@@ -830,7 +830,7 @@ function buildTools(database: DatabaseSync): ToolSpec[] {
         }
 
         return {
-          summaryFa: `تحویل کار «${created.item.titleFa}» با شناسه ${created.item.id} ثبت و برای غرفه ارسال شد.`,
+          summaryFa: `تحویل کار «${created.item.titleFa}» با شناسه ${created.item.id} ثبت و برای گروه ارسال شد.`,
           output: {
             handoffId: created.item.id,
             titleFa: created.item.titleFa,

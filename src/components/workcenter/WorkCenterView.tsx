@@ -305,12 +305,12 @@ export function WorkCenterView({
   const detailsHint =
     [
       overdueCount > 0 && `${fmt(overdueCount)} ${t('عقب‌افتاده', 'overdue')}`,
-      podOverdueCount > 0 && `${fmt(podOverdueCount)} ${t('عقب‌افتاده در اتاق‌های همکاری', 'overdue in Work Pods')}`,
-      crowdedPodCount > 0 && `${fmt(crowdedPodCount)} ${t('اتاق همکاری پرکار', 'crowded Work Pods')}`,
+      podOverdueCount > 0 && `${fmt(podOverdueCount)} ${t('عقب‌افتاده در گروه‌ها', 'overdue in groups')}`,
+      crowdedPodCount > 0 && `${fmt(crowdedPodCount)} ${t('گروه پرکار', 'crowded groups')}`,
       data && !data.withinShift && t('خارج از ساعت شیفت', 'Outside shift'),
     ]
       .filter(Boolean)
-      .join(' · ') || t('وضعیت اتاق‌های همکاری و بار کاری تیم', 'Work Pod status and team workload');
+      .join('، ') || t('وضعیت گروه‌ها و بار کاری تیم', 'Group status and team workload');
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   // In a right-to-left page "next" points left.
@@ -990,7 +990,7 @@ export function WorkCenterView({
       >
         <div className="space-y-3 text-xs">
           <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">{t('غرفه همکاری (Work Pod)', 'Work Pod')}</span>
+            <span className="text-[var(--text-secondary)]">{t('گروه', 'Group')}</span>
             <select
               value={newHandoffPod}
               onChange={(e) => setNewHandoffPod(e.target.value)}
@@ -1020,7 +1020,7 @@ export function WorkCenterView({
               onChange={(e) => setNewHandoffTarget(e.target.value)}
               className="w-full min-h-[40px] rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 text-xs"
             >
-              <option value="">{t('همه اعضای غرفه', 'All pod members')}</option>
+              <option value="">{t('همهٔ اعضای گروه', 'All group members')}</option>
               {(data?.users ?? []).map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.name}

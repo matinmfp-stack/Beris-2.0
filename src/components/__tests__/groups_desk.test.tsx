@@ -342,4 +342,13 @@ describe('on a phone', () => {
     fireEvent.click(within(rows()[0]).getByRole('button', { name: 'نمایشگاه پاییز' }));
     expect(within(screen.getByRole('dialog', { name: 'نمایشگاه پاییز' })).getByRole('list', { name: 'اعضای گروه' })).toBeTruthy();
   });
+
+  it('still tells the page the first group of the list before any is pressed, then the one that was', async () => {
+    const { onChoose } = await open([group('a', 'نمایشگاه پاییز'), group('b', 'انبار ب')], SETUP, {}, false);
+    await waitFor(() => expect(onChoose).toHaveBeenLastCalledWith('b'));
+    // Nothing is opened over the list by that.
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
+    await waitFor(() => expect(onChoose).toHaveBeenLastCalledWith('a'));
+  });
 });

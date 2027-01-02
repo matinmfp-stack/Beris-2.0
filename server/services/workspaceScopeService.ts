@@ -90,17 +90,16 @@ function resolveUserAndPolicy(
 export function filterWorkPodsForActor<
   T extends {
     memberUserIds: string[];
+    followerUserIds?: string[];
     items: Array<{ createdByUserId: string; assignedToUserId?: string | null }>;
   },
 >(workPods: readonly T[], userId: string, isAdmin: boolean): T[] {
+  // Managers, members and followers read the whole board of their group; anyone else only their own items.
+  const reads = (pod: T) => isAdmin || pod.memberUserIds.includes(userId) || (pod.followerUserIds ?? []).includes(userId);
   return workPods
-    .filter((pod) =>
-      isAdmin ||
-      pod.memberUserIds.includes(userId) ||
-      pod.items.some((item) => item.createdByUserId === userId || item.assignedToUserId === userId)
-    )
+    .filter((pod) => reads(pod) || pod.items.some((item) => item.createdByUserId === userId || item.assignedToUserId === userId))
     .map((pod) => {
-      if (isAdmin || pod.memberUserIds.includes(userId)) return pod;
+      if (reads(pod)) return pod;
       return {
         ...pod,
         items: pod.items.filter(

@@ -356,7 +356,7 @@ export function createPodHandoffTx(
       | { id: string; name_fa: string; member_user_ids_json: string }
       | undefined;
     if (!pod) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
     refuseClosedSpace(db, actor.businessId, pod.id);
 
@@ -367,7 +367,7 @@ export function createPodHandoffTx(
     const actorRoleId = actorPolicy?.role ?? userRoleToRoleId(actor.role);
     const members = JSON.parse(pod.member_user_ids_json) as string[];
     if (actorRoleId !== 'admin' && actorRoleId !== 'accountant' && !members.includes(actor.userId)) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
 
     const titleFa = String(params.titleFa || '').trim();
@@ -460,7 +460,7 @@ export function createPodHandoffTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'ارجاع کار در غرفه همکاری',
+      action: 'ارجاع کار در گروه کاری',
       targetType: 'pod_handoff',
       targetId: id,
       summary: `ارجاع «${titleFa}» در «${pod.name_fa}»`,
@@ -593,7 +593,7 @@ export function transitionHandoffStageTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'تغییر وضعیت ارجاع غرفه',
+      action: 'تغییر وضعیت ارجاع گروه کاری',
       targetType: 'pod_handoff',
       targetId: row.id,
       summary: `تغییر وضعیت «${row.title_fa}» از «${statusLabelFa(row.stage)}» به «${statusLabelFa(derivedStage)}»`,
@@ -636,14 +636,14 @@ export function addPodPinnedNoteTx(
       | { id: string; name_fa: string; member_user_ids_json: string; pinned_notes_json: string }
       | undefined;
     if (!row) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
     refuseClosedSpace(db, actor.businessId, row.id);
     // The notes are shown to the pod's members and the owner; nobody else adds to them or gets them back.
     const auth = resolveActorAuth(db, actor);
     const members = JSON.parse(row.member_user_ids_json) as string[];
     if (!auth.active || (!auth.isOwnerOrAdmin && !members.includes(actor.userId))) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
 
     const notes = JSON.parse(row.pinned_notes_json) as string[];
@@ -662,7 +662,7 @@ export function addPodPinnedNoteTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'سنجاق یادداشت در غرفه',
+      action: 'یادداشت در گروه کاری',
       targetType: 'work_pod',
       targetId: row.id,
       summary: `یادداشت جدید در «${row.name_fa}» ثبت شد`,
@@ -747,7 +747,7 @@ export function handoffOcrReviewToPodTx(
         action: 'handoff_to_pod',
       });
       if (!check.allowed) {
-        throw new HttpServiceError(403, check.reasonFa || 'مجوز ارجاع به غرفه همکاری وجود ندارد.');
+        throw new HttpServiceError(403, check.reasonFa || 'اجازهٔ ارجاع به گروه را ندارید.');
       }
     }
 
@@ -773,7 +773,7 @@ export function handoffOcrReviewToPodTx(
         }
       | undefined;
     if (!podRow) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
     refuseClosedSpace(db, actor.businessId, podRow.id);
 
@@ -784,7 +784,7 @@ export function handoffOcrReviewToPodTx(
     }
     // The same people who may hand anything else into this pod.
     if (!auth.isOwnerOrAdmin && !auth.activeRoles.includes('accountant') && !memberUserIds.includes(actor.userId)) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
     let targetUserId = String(params.targetWarehouseUserId || '').trim();
     if (!targetUserId) {
@@ -875,7 +875,7 @@ export function handoffOcrReviewToPodTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'ارجاع فاکتور OCR به غرفه همکاری',
+      action: 'ارجاع فاکتور اسکن‌شده به گروه کاری',
       targetType: 'pod_handoff',
       targetId: item.id,
       summary: `ارجاع «${item.titleFa}» به «${pod.nameFa}»`,

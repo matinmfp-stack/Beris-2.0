@@ -626,7 +626,7 @@ export function MyDeskView({
                 onClick={onOpenPods}
                 className="text-xs font-medium text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <span>{t('همه غرفه‌ها', 'All Pods')}</span>
+                <span>{t('همهٔ گروه‌ها', 'All groups')}</span>
                 <ArrowIcon className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -925,7 +925,7 @@ export function MyDeskView({
                 onClick={onOpenPods}
                 className="text-[12px] font-semibold text-[var(--brand-primary)] hover:underline cursor-pointer whitespace-nowrap"
               >
-                {t('مدیریت در غرفه‌ها', 'Open Pods')}
+                {t('دیدن در گروه‌ها', 'Open groups')}
               </button>
             </div>
           )}

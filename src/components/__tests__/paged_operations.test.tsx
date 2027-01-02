@@ -208,7 +208,7 @@ describe('People, assets and shared rooms', () => {
       <WorkPodBoardView
         workspace={ws({ workPods: [{ id: 'pod', nameFa: 'اتاق', memberUserIds: [], allowedKinds: ['task'], items, pinnedNotes: [] }], podHandoffs: items })}
         activeRoleId="admin"
-        onUploadPhoto={save} onVerifyOcrFields={save} onHandoffOcrToPod={save} onCreatePod={save} onCreateHandoff={save}
+        onUploadPhoto={save} onVerifyOcrFields={save} onHandoffOcrToPod={save} onCreateHandoff={save}
         onTransitionHandoff={save} onAddPodNote={save} onOpenDetailedOcr={vi.fn()} onInspectTrace={vi.fn()}
       />
     );

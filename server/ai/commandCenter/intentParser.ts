@@ -303,7 +303,7 @@ export function parseCommandDeterministic(
     /(وظیفه|تسک|کار جدید|یادآور|پیگیری بساز|کار بزار|تسک بساز|برنامه‌ریزی|برنامه ریزی)/.test(clean) ||
     /\b(create\s+task|new\s+task|add\s+task|follow\s*up\s+task)\b/i.test(lower);
   const hitsHandoff =
-    /(تحویل کار|ارجاع بده|ارجاع کار|هندآف|هنداف|تحویل بده|ارسال برای|بفرست برای|به غرفه)/.test(clean) ||
+    /(تحویل کار|ارجاع بده|ارجاع کار|هندآف|هنداف|تحویل بده|ارسال برای|بفرست برای|به غرفه|به گروه)/.test(clean) ||
     /\b(handoff|assign\s+handoff|send\s+to\s+pod)\b/i.test(lower);
   const hitsPurchaseReq =
     /(درخواست خرید|سفارش خرید|پیش‌نویس خرید|پیشنویس خرید|سفارش تأمین|سفارش تامین|شارژ انبار|تأمین کالا|تامین کالا)/.test(clean) ||
@@ -435,7 +435,7 @@ export function parseCommandDeterministic(
           priority,
         },
         confidence: 0.72,
-        clarifyingQuestion: 'شما عضو هیچ غرفه همکاری (Work Pod) مجاز نیستید؛ ابتدا باید عضو یک غرفه باشید تا بتوانید تحویل کار ارسال کنید.',
+        clarifyingQuestion: 'شما عضو هیچ گروه کاری نیستید؛ اول باید عضو یک گروه باشید تا بتوانید تحویل کار بفرستید.',
         injectionDetected: false,
         parserSource: 'deterministic_persian',
       };

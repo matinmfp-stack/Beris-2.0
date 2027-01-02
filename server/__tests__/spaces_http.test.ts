@@ -139,6 +139,34 @@ describe('/api/spaces', () => {
     expect(srv.db.prepare('SELECT COUNT(*) AS c FROM work_pods').get()).toEqual({ c: 1 });
   });
 
+  it('gives the handoff board of a group to the people who may read it, and says when it is closed', async () => {
+    type Pod = { id: string; closed?: boolean; memberUserIds: string[]; followerUserIds?: string[]; items: Array<{ titleFa: string }>; pinnedNotes: string[] };
+    const board = async (who: string): Promise<Pod | undefined> =>
+      ((await as(who, 'GET', '/api/workspace')).body.workPods as Pod[] | undefined)?.find((pod) => pod.id === space.id);
+    const space = await make('u_sales');
+    expect((await as('u_sales', 'PUT', `/api/spaces/${space.id}/members/u_keeper`, { role: 'follower' })).status).toBe(200);
+    expect((await as('u_buyer', 'POST', `/api/os/pods/${space.id}/handoffs`, { kind: 'task', titleFa: 'چیدن میز نمایشگاه' })).status).toBe(201);
+    expect((await as('u_buyer', 'POST', `/api/os/pods/${space.id}/notes`, { noteFa: 'کلید انبار پیش نگهبان است' })).status).toBe(200);
+
+    // A follower reads what the members read, and is named as a follower, not as a member.
+    const forKeeper = await board('u_keeper');
+    expect(forKeeper).toMatchObject({ closed: false, memberUserIds: ['u_sales', 'u_buyer'], followerUserIds: ['u_keeper'], pinnedNotes: ['کلید انبار پیش نگهبان است'] });
+    expect(forKeeper?.items.map((item) => item.titleFa)).toEqual(['چیدن میز نمایشگاه']);
+    // ...but only reads: the doors that add to the board stay shut for a follower.
+    expect((await as('u_keeper', 'POST', `/api/os/pods/${space.id}/handoffs`, { kind: 'task', titleFa: 'کار من' })).status).toBe(403);
+    expect((await as('u_keeper', 'POST', `/api/os/pods/${space.id}/notes`, { noteFa: 'یادداشت من' })).status).toBe(403);
+
+    // Taken out of the group, the follower no longer gets the board.
+    expect((await as('u_sales', 'DELETE', `/api/spaces/${space.id}/members/u_keeper`)).status).toBe(200);
+    expect(await board('u_keeper')).toBeUndefined();
+
+    // Closing is told to everyone who still reads it.
+    expect((await as('u_sales', 'POST', `/api/spaces/${space.id}/archive`)).status).toBe(200);
+    expect(await board('u_buyer')).toMatchObject({ closed: true });
+    expect((await as('u_sales', 'POST', `/api/spaces/${space.id}/restore`)).status).toBe(200);
+    expect(await board('u_buyer')).toMatchObject({ closed: false });
+  });
+
   it('checks the people of a group made by the older screen as well', async () => {
     expect((await as('u_sales', 'POST', '/api/os/pods', { nameFa: 'غرفه خرید', memberUserIds: ['u_sales', 'u_x'] })).status).toBe(400);
     const made = await as('u_sales', 'POST', '/api/os/pods', { nameFa: 'غرفه خرید', memberUserIds: ['u_sales', 'u_buyer'] });

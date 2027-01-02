@@ -139,7 +139,7 @@ export const ROLE_WORKSPACES: Record<RoleId, RoleWorkspaceConfig> = {
     navItems: [
       { id: 'exceptions', labelFa: 'انحراف‌ها و تاییدها', route: '/director/exceptions', primaryActionLabelFa: 'تسک جدید' },
       { id: 'team', labelFa: 'عملکرد و شیفت تیم', route: '/director/team', primaryActionLabelFa: 'تخصیص وظیفه' },
-      { id: 'pods', labelFa: 'اتاق‌های همکاری', route: '/pods', primaryActionLabelFa: 'مشاهده گروه‌ها' },
+      { id: 'pods', labelFa: 'گروه‌ها', route: '/pods', primaryActionLabelFa: 'مشاهده گروه‌ها' },
     ],
   },
   medical_plugin: {

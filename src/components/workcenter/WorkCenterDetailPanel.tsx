@@ -499,10 +499,10 @@ export function WorkCenterDetailPanel({
                   {t('اطلاعات تحویل کار', 'Handoff Context')}
                 </div>
                 <div className="text-[var(--text-primary)] font-medium">
-                  {item.handoff.creatorName} ← {item.handoff.assigneeName ?? t('اعضای غرفه', 'Pod members')}
+                  {item.handoff.creatorName} ← {item.handoff.assigneeName ?? t('اعضای گروه', 'Group members')}
                 </div>
                 <div className="text-[var(--text-secondary)]">
-                  {t('غرفه همکاری', 'Work Pod')}: {item.handoff.podName}
+                  {t('گروه', 'Group')}: {item.handoff.podName}
                   {typeof item.handoff.amountRial === 'number' ? ` · ${formatToman(item.handoff.amountRial)}` : ''}
                 </div>
                 {item.handoff.contextNote && (

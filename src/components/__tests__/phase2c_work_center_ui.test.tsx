@@ -182,7 +182,7 @@ describe('Phase 2C: WorkCenterView UI', () => {
     render(<WorkCenterView fetchInbox={vi.fn().mockResolvedValue(makeFixture({ withinShift: false }))} />);
 
     await waitFor(() => {
-      expect(screen.getByText('۱ عقب‌افتاده · خارج از ساعت شیفت')).toBeTruthy();
+      expect(screen.getByText('۱ عقب‌افتاده، خارج از ساعت شیفت')).toBeTruthy();
     });
     expect(screen.queryByText('بار کاری فعال تیم')).toBeNull();
 

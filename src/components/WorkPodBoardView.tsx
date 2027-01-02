@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,11 +6,10 @@ import {
   CheckCircle2,
   FileText,
   Lock,
-  Plus,
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
+import { jalaliDateLabel } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import type {
   LifecycleStage,
@@ -31,17 +30,13 @@ import { SourceTraceButton } from './SourceTraceButton.tsx';
 interface WorkPodBoardViewProps {
   /** The group that is open on the groups page above; its handoffs are the ones shown. */
   chosenPodId?: string | null;
+  /** The person at the screen: somebody who only follows a group reads its board and adds nothing. */
+  myUserId?: string;
   workspace: WorkspaceSnapshot;
   activeRoleId: RoleId;
   onUploadPhoto: (imageDataUrl: string, title: string) => Promise<void>;
   onVerifyOcrFields: (reviewId: string, fieldKeys: string[]) => Promise<void>;
   onHandoffOcrToPod: (reviewId: string, podId: string, targetUserId?: string) => Promise<void>;
-  onCreatePod: (payload: {
-    nameFa: string;
-    memberUserIds: string[];
-    allowedKinds: PodHandoffItem['kind'][];
-    autoDraftForTargetRole: boolean;
-  }) => Promise<void>;
   onCreateHandoff: (
     podId: string,
     payload: {
@@ -78,12 +73,12 @@ const KIND_LABEL: Record<PodHandoffItem['kind'], string> = {
 
 export function WorkPodBoardView({
   chosenPodId,
+  myUserId,
   workspace,
   activeRoleId,
   onUploadPhoto,
   onVerifyOcrFields,
   onHandoffOcrToPod,
-  onCreatePod,
   onCreateHandoff,
   onTransitionHandoff,
   onAddPodNote,
@@ -95,10 +90,6 @@ export function WorkPodBoardView({
   const activeOcr = pendingOcr[0] ?? null;
 
   const [selectedPodId, setSelectedPodId] = useState<string>(pods[0]?.id ?? '');
-  const [newPodSheetOpen, setNewPodSheetOpen] = useState(false);
-  const [newPodName, setNewPodName] = useState('');
-  const [memberA, setMemberA] = useState(workspace.users[0]?.id ?? '');
-  const [memberB, setMemberB] = useState(workspace.users[1]?.id ?? workspace.users[0]?.id ?? '');
   const [noteInput, setNoteInput] = useState('');
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -124,25 +115,19 @@ export function WorkPodBoardView({
     </p>
   ) : null;
 
-  // The group opened on the groups page leads; pressing a group here still works on its own.
-  useEffect(() => {
-    if (chosenPodId && pods.some((p) => p.id === chosenPodId)) setSelectedPodId(chosenPodId);
-    // Follows the page's choice, not every new list of groups.
-  }, [chosenPodId]); // eslint-disable-line react-hooks/exhaustive-deps
-  const activePod: WorkPod | null = pods.find((p) => p.id === selectedPodId) ?? pods[0] ?? null;
+  // The group opened on the groups page leads. Without that page (or for a group it does not list) the board chooses by itself.
+  const led = chosenPodId != null && pods.some((p) => p.id === chosenPodId);
+  const activePod: WorkPod | null = pods.find((p) => p.id === (led ? chosenPodId : selectedPodId)) ?? pods[0] ?? null;
+  // A closed group takes nothing new; somebody who only follows reads.
+  const closed = Boolean(activePod?.closed);
+  const follows = Boolean(activePod && myUserId && (activePod.followerUserIds ?? []).includes(myUserId));
+  const mayAdd = !closed && !follows;
   const ocrDraft = useMemo(() => (activeOcr ? buildOcrDocumentDraft(activeOcr) : null), [activeOcr]);
   const usersById = useMemo(() => new Map(workspace.users.map((u) => [u.id, u] as const)), [workspace.users]);
   const warehouseUser = useMemo(
     () => workspace.users.find((u) => u.role === 'warehouse') ?? workspace.users[0] ?? null,
     [workspace.users]
   );
-
-  // Users may arrive after mount: fill the member pickers once, while they are still empty.
-  useEffect(() => {
-    if (workspace.users.length === 0) return;
-    setMemberA((prev) => prev || workspace.users[0]?.id || '');
-    setMemberB((prev) => prev || workspace.users[1]?.id || workspace.users[0]?.id || '');
-  }, [workspace.users]);
 
   // Build ONE short Persian disambiguation question when OCR has uncertainty or mismatch
   const disambiguationQuestion = activeOcr ? getSingleClarifyingQuestion(activeOcr) : null;
@@ -164,7 +149,7 @@ export function WorkPodBoardView({
   };
 
   const resolveUserName = (id?: string) => {
-    if (!id) return 'همه اعضای غرفه';
+    if (!id) return 'همهٔ اعضای گروه';
     const user: UserAccount | undefined = usersById.get(id);
     return user?.name ?? id;
   };
@@ -184,23 +169,6 @@ export function WorkPodBoardView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold">غرفه‌های همکاری بین نقش‌ها</h2>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPodError(null);
-            setNewPodSheetOpen(true);
-          }}
-          className="min-h-[40px] px-4 rounded-full bg-[var(--bg-surface-muted)] hover:bg-[var(--brand-primary-soft)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>غرفه جدید</span>
-        </button>
-      </div>
-
       <MoreDetails
         pageId="work_pods"
         hint={
@@ -209,7 +177,7 @@ export function WorkPodBoardView({
             : 'اسکن سند و تحویل به انبار'
         }
         trailing={
-          pods.length > 0 ? (
+          !led && pods.length > 1 ? (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               {pods.map((pod) => (
                 <button
@@ -222,7 +190,7 @@ export function WorkPodBoardView({
                       : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {pod.nameFa} · {toPersianDigits(pod.items.length)}
+                  {pod.nameFa} ({toPersianDigits(pod.items.length)})
                 </button>
               ))}
             </div>
@@ -343,7 +311,7 @@ export function WorkPodBoardView({
 
                   <button
                     type="button"
-                    disabled={busyId === 'handoff_ocr' || !activePod || Boolean(ocrDraft.requiresManualLock)}
+                    disabled={busyId === 'handoff_ocr' || !activePod || !mayAdd || Boolean(ocrDraft.requiresManualLock)}
                     onClick={async () => {
                       if (!activePod) return;
                       setBusyId('handoff_ocr');
@@ -359,7 +327,7 @@ export function WorkPodBoardView({
                     className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer transition-colors"
                   >
                     <Send className="w-4 h-4 shrink-0" />
-                    <span>ارسال به انبار (Work Pod)</span>
+                    <span>ارسال به انبار</span>
                   </button>
 
                   <button
@@ -393,19 +361,35 @@ export function WorkPodBoardView({
           <span>{errorMsg}</span>
         </div>
       )}
-      {!newPodSheetOpen && podErrorNote}
+      {podErrorNote}
 
-      {/* Handoff Pipeline of the chosen room */}
-      <GlassCard as="section" className="space-y-4">
-        {!activePod ? (
-          <div className="py-6 text-center text-xs text-[var(--text-secondary)]">
-            هنوز غرفه همکاری ساخته نشده است.
-          </div>
-        ) : (
+      {/* The handoffs of the chosen group. With no group there is nothing to show: the groups page says so. */}
+      {activePod && (
+      <GlassCard as="section" aria-label={`تحویل‌های کار «${activePod.nameFa}»`} className="space-y-4">
           <div className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold">تحویل‌های کار «{activePod.nameFa}»</h2>
+                {closed && (
+                  <span className="inline-flex min-h-6 items-center rounded-full bg-[var(--bg-surface-muted)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)]">
+                    بسته شده
+                  </span>
+                )}
+              </div>
+              {closed && (
+                <p className="text-xs leading-6 text-[var(--text-secondary)]">
+                  این گروه بسته شده است. کارهای در جریان را می‌توان تمام کرد؛ تحویل و یادداشت تازه نمی‌گیرد.
+                </p>
+              )}
+              {!closed && follows && (
+                <p className="text-xs leading-6 text-[var(--text-secondary)]">
+                  شما دنبال‌کنندهٔ این گروه هستید: کارها را می‌بینید، تحویل و یادداشت تازه با اعضای گروه است.
+                </p>
+              )}
+            </div>
             {activePod.items.length === 0 ? (
               <div className="py-6 text-center text-xs text-[var(--text-secondary)]">
-                موردی در این غرفه نیست؛ فاکتور اسکن‌شده را ارسال کنید یا ارجاع جدید بسازید.
+                در این گروه تحویل کاری نیست.{mayAdd ? ' فاکتور اسکن‌شده را به انبار بفرستید تا این‌جا بیاید.' : ''}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -422,13 +406,11 @@ export function WorkPodBoardView({
                         <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
                           {item.titleFa}
                         </div>
-                        <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5 tabular-nums">
+                        <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
                           <span>{KIND_LABEL[item.kind]}</span>
-                          <span aria-hidden="true">·</span>
                           <span>
                             {resolveUserName(item.createdByUserId)} ← {resolveUserName(item.assignedToUserId)}
                           </span>
-                          <span aria-hidden="true">·</span>
                           <span
                             className={
                               item.stage === 'posted' || item.stage === 'approved'
@@ -439,20 +421,14 @@ export function WorkPodBoardView({
                             {stageInfo.label}
                           </span>
                           {item.amountRial ? (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {formatToman(item.amountRial)}
-                              </span>
-                            </>
+                            <span className="font-semibold text-[var(--text-primary)]">{formatToman(item.amountRial)}</span>
                           ) : null}
-                          <span aria-hidden="true">·</span>
                           <SourceTraceButton trace={trace} onInspect={onInspectTrace} />
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {item.kind === 'purchase_invoice' && item.stage !== 'posted' && (
+                        {mayAdd && item.kind === 'purchase_invoice' && item.stage !== 'posted' && (
                           <button
                             type="button"
                             disabled={busyId === `draft_${item.id}`}
@@ -471,7 +447,7 @@ export function WorkPodBoardView({
                             پیش‌نویس رسید انبار
                           </button>
                         )}
-                        {stageInfo.next ? (
+                        {follows ? null : stageInfo.next ? (
                           <button
                             type="button"
                             disabled={busyId === item.id}
@@ -500,7 +476,20 @@ export function WorkPodBoardView({
               </div>
             )}
 
-            {/* Quick Note Pin */}
+            {/* The notes of the group, newest first, and a line to add one. */}
+            {activePod.pinnedNotes.length > 0 && (
+              <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-3">
+                <div className="text-xs text-[var(--text-secondary)]">یادداشت‌های گروه</div>
+                <ul aria-label="یادداشت‌های گروه" className="space-y-1">
+                  {[...activePod.pinnedNotes].reverse().map((note, index) => (
+                    <li key={`${activePod.pinnedNotes.length - index}`} className="rounded-2xl bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px] leading-6 text-[var(--text-primary)]">
+                      {note}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {mayAdd && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -510,13 +499,13 @@ export function WorkPodBoardView({
                   setNoteInput('');
                 });
               }}
-              className="pt-3 border-t border-[var(--border-hairline)] flex items-center gap-2"
+              className={`flex items-center gap-2 ${activePod.pinnedNotes.length > 0 ? '' : 'border-t border-[var(--border-hairline)] pt-3'}`}
             >
               <input
                 type="text"
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
-                placeholder="یادداشت کوتاه برای هماهنگی این غرفه…"
+                placeholder="یادداشت کوتاه برای هماهنگی این گروه…"
                 className="flex-1 min-h-[40px] px-3.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
               />
               <button
@@ -527,82 +516,11 @@ export function WorkPodBoardView({
                 ثبت یادداشت
               </button>
             </form>
+            )}
           </div>
-        )}
       </GlassCard>
+      )}
 
-      {/* New WorkPod Sheet */}
-      <GlassSheet
-        open={newPodSheetOpen}
-        title="ساخت غرفه همکاری جدید"
-        subtitle="اتصال مستقیم دو نقش برای تحویل پیش‌نویس بدون نمایش کل سیستم"
-        onClose={() => setNewPodSheetOpen(false)}
-        footer={
-          <button
-            type="button"
-            disabled={busyId === 'create_pod' || newPodName.trim().length < 2}
-            onClick={() =>
-              void runInPod('create_pod', async () => {
-                await onCreatePod({
-                  nameFa: newPodName.trim(),
-                  memberUserIds: Array.from(new Set([memberA, memberB].filter(Boolean))),
-                  allowedKinds: ['purchase_invoice', 'warehouse_receipt', 'check_notice', 'price_alert', 'task'],
-                  autoDraftForTargetRole: true,
-                });
-                setNewPodName('');
-                setNewPodSheetOpen(false);
-              })
-            }
-            className="w-full min-h-[46px] rounded-full bg-[var(--brand-primary)] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
-          >
-            ساخت غرفه
-          </button>
-        }
-      >
-        <div className="space-y-3 text-xs">
-          {podErrorNote}
-          <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">نام غرفه</span>
-            <input
-              type="text"
-              value={newPodName}
-              onChange={(e) => setNewPodName(e.target.value)}
-              placeholder="مثلاً فروش ↔ مالی"
-              className="w-full min-h-[42px] px-3.5 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">عضو اول</span>
-            <select
-              value={memberA}
-              onChange={(e) => setMemberA(e.target.value)}
-              className="w-full min-h-[42px] px-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-            >
-              {workspace.users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[var(--text-secondary)]">عضو دوم</span>
-            <select
-              value={memberB}
-              onChange={(e) => setMemberB(e.target.value)}
-              className="w-full min-h-[42px] px-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm"
-            >
-              {workspace.users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </GlassSheet>
-
-      {/* Inline Decision Twin Sheet before approving/posting handoff */}
       <GlassSheet
         open={Boolean(confirmItem)}
         title="تأیید مرحله نهایی در جریان کار"

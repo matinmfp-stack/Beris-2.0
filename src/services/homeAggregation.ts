@@ -293,7 +293,7 @@ function isSensitiveAuditLog(log: AuditLogEntry, role: RoleId): boolean {
   if (role === 'admin' || role === 'accountant' || role === 'medical_plugin') return true;
   const hay = `${log.action} ${log.targetType} ${log.summary}`.toLowerCase();
   if (role === 'warehouse') {
-    return /انبار|کالا|بچ|موجودی|خرید|inventory|product|batch|warehouse|ocr|pod|handoff|غرفه/.test(hay);
+    return /انبار|کالا|بچ|موجودی|خرید|inventory|product|batch|warehouse|ocr|pod|handoff|غرفه|گروه کاری/.test(hay);
   }
   if (role === 'sales') {
     return !/حقوق|payroll|سیاست|policy|قفل دوره|مالیات|backup|پشتیبان/.test(hay);

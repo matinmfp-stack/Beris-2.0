@@ -1091,16 +1091,6 @@ export default function App() {
     }
   };
 
-  const handleCreatePod = async (payload: {
-    nameFa: string;
-    memberUserIds: string[];
-    allowedKinds: Array<'purchase_invoice' | 'warehouse_receipt' | 'check_notice' | 'price_alert' | 'task'>;
-    autoDraftForTargetRole: boolean;
-  }) => {
-    await apiMutate('/api/os/pods', 'POST', payload, 'ساخت غرفه همکاری');
-    showToast(`غرفه «${payload.nameFa}» ایجاد شد ✓`);
-  };
-
   /** `false` when it was not posted, so the screen that asked stays open. */
   const handleConfirmDraft = async (invoiceId: string): Promise<void | false> => {
     const targetInv = workspace?.invoices.find((i) => i.id === invoiceId);
@@ -2460,7 +2450,7 @@ export default function App() {
                     onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                     onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                     onCreatePodHandoff={async (podId, payload) => {
-                      await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'واگذاری تسک در غرفه همکاری');
+                      await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'واگذاری کار در گروه');
                       showToast(i18n.t('تسک به همکار واگذار شد ✓', 'Task assigned ✓'));
                     }}
                     onOpenOnboardingImport={(mode) => {
@@ -2492,7 +2482,7 @@ export default function App() {
                           label: `${isSolo ? i18n.t('منتظر تأیید شما', 'Waiting for you') : i18n.t('صف تأییدها', 'Approvals')}${approvalBadgeCount > 0 ? ` (${i18n.formatNum(approvalBadgeCount)})` : ''}`,
                           icon: ShieldCheck,
                         },
-                        { id: 'pods' as const, label: i18n.t('غرفه‌های همکاری', 'Work Pods'), icon: Users },
+                        { id: 'pods' as const, label: i18n.t('گروه‌ها', 'Groups'), icon: Users },
                         {
                           id: 'ocr' as const,
                           label: `${i18n.t('مرکز اسناد و OCR', 'Documents & OCR')}${pendingReviewsCount > 0 ? ` (${i18n.formatNum(pendingReviewsCount)})` : ''}`,
@@ -2617,6 +2607,7 @@ export default function App() {
                     {workflowTab === 'pods' && (
                       <WorkPodBoardView
                         chosenPodId={chosenGroupId}
+                        myUserId={currentUser?.id}
                         workspace={workspace}
                         activeRoleId={effectiveRoleId}
                         onUploadPhoto={handlePhotoUploadDirect}
@@ -2629,14 +2620,13 @@ export default function App() {
                             `/api/os/review-queue/${reviewId}/handoff-to-pod`,
                             'POST',
                             { podId, targetWarehouseUserId },
-                            'ارجاع فاکتور OCR به غرفه همکاری'
+                            'ارجاع فاکتور اسکن‌شده به گروه'
                           );
                           showToast('فاکتور اسکن‌شده به‌عنوان پیش‌نویس تحویل انبار شد ✓');
                         }}
-                        onCreatePod={handleCreatePod}
                         onCreateHandoff={async (podId, payload) => {
-                          await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'ثبت ارجاع غرفه همکاری');
-                          showToast('ارجاع جدید در غرفه ثبت شد ✓');
+                          await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'ثبت ارجاع در گروه');
+                          showToast('ارجاع تازه در گروه ثبت شد ✓');
                         }}
                         onTransitionHandoff={(itemId, nextStage) =>
                           transitionHandoff(
@@ -2647,8 +2637,8 @@ export default function App() {
                           )
                         }
                         onAddPodNote={async (podId, noteFa) => {
-                          await apiMutate(`/api/os/pods/${podId}/notes`, 'POST', { noteFa }, 'سنجاق یادداشت غرفه');
-                          showToast('یادداشت در غرفه سنجاق شد ✓');
+                          await apiMutate(`/api/os/pods/${podId}/notes`, 'POST', { noteFa }, 'یادداشت گروه');
+                          showToast('یادداشت در گروه ثبت شد ✓');
                         }}
                         onOpenDetailedOcr={() => {
                           setWorkflowTab('ocr');
@@ -2675,9 +2665,9 @@ export default function App() {
                             `/api/os/review-queue/${reviewId}/handoff-to-pod`,
                             'POST',
                             { podId, targetWarehouseUserId },
-                            'ارجاع فاکتور OCR به غرفه همکاری'
+                            'ارجاع فاکتور اسکن‌شده به گروه'
                           );
-                          showToast(i18n.t('فاکتور اسکن‌شده به غرفه همکاری ارجاع شد ✓', 'Scanned invoice handed off to pod ✓'));
+                          showToast(i18n.t('فاکتور اسکن‌شده به گروه ارجاع شد ✓', 'Scanned invoice handed off to the group ✓'));
                         }}
                         onResolveItem={async (id, decision, edited) => {
                           const runResolve = async () => {

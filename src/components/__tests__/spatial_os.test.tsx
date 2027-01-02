@@ -368,7 +368,6 @@ describe('Spatial Future OS UX Components', () => {
         onUploadPhoto={vi.fn()}
         onVerifyOcrFields={vi.fn()}
         onHandoffOcrToPod={vi.fn()}
-        onCreatePod={vi.fn()}
         onCreateHandoff={vi.fn()}
         onTransitionHandoff={vi.fn()}
         onAddPodNote={vi.fn()}
@@ -383,7 +382,7 @@ describe('Spatial Future OS UX Components', () => {
     expect(screen.getByText('یک پرسش کوتاه پیش از ارسال:')).toBeTruthy();
     expect(screen.getByText(/آیا مقدار «مبلغ کل»/)).toBeTruthy();
 
-    const handoffBtn = screen.getByRole('button', { name: /ارسال به انبار \(Work Pod\)/ });
+    const handoffBtn = screen.getByRole('button', { name: /^ارسال به انبار$/ });
     expect((handoffBtn as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -887,7 +886,6 @@ describe('Spatial Future OS UX Components', () => {
         onUploadPhoto={vi.fn()}
         onVerifyOcrFields={onVerifyOcrFields}
         onHandoffOcrToPod={vi.fn()}
-        onCreatePod={vi.fn()}
         onCreateHandoff={vi.fn()}
         onTransitionHandoff={vi.fn()}
         onAddPodNote={vi.fn()}

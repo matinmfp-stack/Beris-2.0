@@ -108,11 +108,15 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
   const chosen =
     (spaces ?? []).find((s) => s.id === chosenId) ?? (wide ? (view.open[0]?.space ?? (closedShown ? view.closed[0]?.space : undefined)) : undefined) ?? null;
   const chosenKey = chosen?.id ?? null;
+  // What the page shows under the list follows the open group; on a phone, before any is pressed, the first of the list.
+  const shownKey = chosenKey ?? view.open[0]?.space.id ?? null;
   useEffect(() => {
-    onChoose?.(chosenKey);
     setCardProblem(null);
-    // The page is told when another group is opened, not on every drawing.
-  }, [chosenKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [chosenKey]);
+  useEffect(() => {
+    onChoose?.(shownKey);
+    // The page is told when another group is to be shown, not on every drawing.
+  }, [shownKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const jobOf = useMemo(() => new Map(setup.colleagues.map((c) => [c.userId, roleLabelFa(c.role)] as const)), [setup.colleagues]);
 

@@ -290,7 +290,7 @@ export function registerWorkCenterRoutes(app: Express): void {
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
     const { podId, kind, titleFa, assignedToUserId, amountRial, contextNote, priority, dueDateIso } = req.body ?? {};
     if (!podId) {
-      res.status(400).json({ error: 'انتخاب غرفه کاری (Work Pod) الزامی است.' });
+      res.status(400).json({ error: 'گروه کاری را انتخاب کنید.' });
       return;
     }
     try {

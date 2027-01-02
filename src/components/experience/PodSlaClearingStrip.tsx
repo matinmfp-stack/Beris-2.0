@@ -79,12 +79,12 @@ export function PodSlaClearingStrip({ authToken }: PodSlaClearingStripProps) {
 
   return (
     <section
-      aria-label={t('پایش SLA اتاق‌های همکاری', 'Work-Pod SLA Clearing')}
+      aria-label={t('پایش SLA گروه‌ها', 'Group SLA clearing')}
       className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums"
     >
       <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)] shrink-0">
         <GitBranch className="w-4 h-4 text-[var(--brand-primary)]" />
-        <span>{t('وضعیت SLA اتاق‌های همکاری', 'Work-Pod SLA Clearing')}</span>
+        <span>{t('وضعیت SLA گروه‌ها', 'Group SLA clearing')}</span>
         <span className="text-[12px] font-normal text-[var(--text-secondary)]">
           ({fmt(data.totalOpen)} {t('باز', 'open')} · {fmt(data.totalOverdue)} {t('عقب‌افتاده', 'overdue')})
         </span>
