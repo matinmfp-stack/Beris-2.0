@@ -25,6 +25,7 @@ import { listStockClaims } from './stockClaimsService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { heldDraftsFor } from './heldDraftService.ts';
 import { listOpenPriceReviews } from './priceReviewService.ts';
+import { listHeldStockCounts } from './stockCountRequestService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -390,6 +391,9 @@ export function getUserScopedWorkspaceSnapshot(
   // 17. Questions left by dearer purchases, for the two who may set a sale price and see what goods cost.
   const priceReviews = seesWholeBusiness(authContext) && costVisible ? listOpenPriceReviews(targetDb, actor.businessId) : undefined;
 
+  // 18. Counts that wait for an approval: the reader's own, and those the reader may decide.
+  const stockCounts = listHeldStockCounts(targetDb, actor, authContext);
+
   return {
     business: full.business,
     businesses,
@@ -400,6 +404,7 @@ export function getUserScopedWorkspaceSnapshot(
     products,
     productSuppliers,
     priceReviews,
+    stockCounts: stockCounts.length > 0 ? stockCounts : undefined,
     warehouses,
     transferTargets,
     batches,

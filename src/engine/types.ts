@@ -210,6 +210,36 @@ export interface PriceReview {
   createdAtIso: string;
 }
 
+/** A stock count worth more than its counter may correct alone. It waits for someone who may approve a correction. */
+export interface HeldStockCount {
+  id: string;
+  warehouseId: string;
+  warehouseName: string;
+  countedBy: string;
+  countedByName: string;
+  notes: string;
+  createdAt: string;
+  /** `sent_back` is shown to the counter only, with the words it came back with. */
+  status: 'waiting' | 'sent_back';
+  returnNote?: string;
+  returnedByName?: string;
+  /** The reader counted it. */
+  mine: boolean;
+  /** The reader may post it or send it back. */
+  mayDecide: boolean;
+  rows: HeldStockCountRow[];
+}
+
+export interface HeldStockCountRow {
+  productId: string;
+  name: string;
+  unit: string;
+  /** What the program held at the moment the row was counted. */
+  bookQty: number;
+  countedQty: number;
+  countedAt: string;
+}
+
 export interface ProductSupplierLink {
   id: string;
   businessId: string;

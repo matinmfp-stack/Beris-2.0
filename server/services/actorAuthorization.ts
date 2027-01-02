@@ -203,11 +203,13 @@ export function assertAdjustmentValue(
   actor: LifecycleActor,
   ctx: EffectivePermissionContext,
   amountRial: number,
-  refusalFa = 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.'
+  refusalFa = 'ارزش این اصلاح موجودی از سقف مجاز برای ثبت یک‌نفره بیشتر است؛ ثبت آن با مالک کسب‌وکار است.',
+  /** Who found the difference, when somebody else posts it. */
+  creatorUserId: string = actor.userId
 ): SodException | null {
   return enforceSegregationOfDuties(db, actor, ctx, {
     action: 'inventory.adjustment.approve',
-    creatorUserId: actor.userId,
+    creatorUserId,
     amountRial,
     refusalFa,
   });

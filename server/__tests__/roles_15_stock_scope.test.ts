@@ -51,7 +51,11 @@ it('finding 15: an adjustment lands in a warehouse the person works in', async (
 it('finding 15: corrections above ten million rial are left to the owner, whose exception is logged', async () => {
   const url = '/api/products/prd_x/adjust';
   expect(await post('u_both', url, { mode: 'in', qty: 20, warehouseId: 'wh_a' })).toBe(403);
-  expect(await post('u_both', '/api/inventory/stocktake', { warehouseId: 'wh_b', counts: [{ productId: 'prd_x', countedQty: 20 }] })).toBe(403);
+  // A count above the value is not posted either: it is kept for the owner and no stock moves.
+  const movesBefore = srv.db.prepare('SELECT COUNT(*) AS n FROM inventory_movements').get();
+  expect(await post('u_both', '/api/inventory/stocktake', { warehouseId: 'wh_b', counts: [{ productId: 'prd_x', countedQty: 20 }] })).toBe(202);
+  expect(srv.db.prepare('SELECT COUNT(*) AS n FROM inventory_movements').get()).toEqual(movesBefore);
+  expect(srv.db.prepare("SELECT status, counted_by FROM stock_count_requests").all()).toEqual([{ status: 'waiting', counted_by: 'u_both' }]);
   expect(await post('u_owner', url, { mode: 'in', qty: 20 })).toBe(200);
   expect(lastMove()).toEqual({ w: 'wh_a', q: 20 });
   const log = srv.db.prepare('SELECT after_json FROM audit_logs ORDER BY rowid DESC LIMIT 1').get() as { after_json: string };

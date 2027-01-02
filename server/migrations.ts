@@ -2016,6 +2016,31 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // A count worth more than its counter may correct alone waits here for the owner. Rows are closed, never deleted.
+    id: 62,
+    name: '062_stock_count_requests',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS stock_count_requests (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          warehouse_id TEXT NOT NULL,
+          counted_by TEXT NOT NULL,
+          counted_by_name TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          rows_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'waiting',
+          created_at TEXT NOT NULL,
+          settled_at TEXT,
+          settled_by TEXT,
+          settled_by_name TEXT,
+          settle_note TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_stock_count_requests_open ON stock_count_requests(business_id, status);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {
