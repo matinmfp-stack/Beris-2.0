@@ -85,7 +85,7 @@ export interface NavigationItem {
   mobileVisibility: 'drawer' | 'bottom' | 'hidden';
   order: number;
   shortcut?: string;
-  badgeKey?: 'approvals' | 'finance' | 'ocr' | 'conflicts';
+  badgeKey?: 'approvals' | 'finance' | 'ocr' | 'conflicts' | 'talk';
 }
 
 export interface NavigationGroup {
@@ -204,6 +204,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationItem[] = [
     visibility: 'visible',
     mobileVisibility: 'drawer',
     order: 22,
+    badgeKey: 'talk',
   },
   {
     id: 'wc_ocr_review',

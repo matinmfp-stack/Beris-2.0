@@ -77,6 +77,21 @@ export function mergeMessages(have: readonly ConversationMessage[], more: readon
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+export interface TalkTotals {
+  /** Conversations this person reads. */
+  groups: number;
+  unread: number;
+  mentions: number;
+}
+
+/** What is new in all of a person's conversations together: what the menu and the phone bar count. */
+export function talkTotals(list: ReadonlyArray<{ unread: number; mentions: number }>): TalkTotals {
+  return list.reduce<TalkTotals>(
+    (sum, c) => ({ groups: sum.groups + 1, unread: sum.unread + c.unread, mentions: sum.mentions + c.mentions }),
+    { groups: 0, unread: 0, mentions: 0 }
+  );
+}
+
 /** The first message of somebody else after the last one this person saw. */
 export function firstNewSeq(messages: readonly ConversationMessage[], lastReadSeq: number): number | null {
   const first = messages.find((m) => m.seq > lastReadSeq && m.kind === 'text' && !m.mine && !m.removed);

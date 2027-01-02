@@ -155,6 +155,56 @@ describe('reading a group conversation', () => {
     }
   });
 
+  describe('while the reader has gone up to older messages', () => {
+    /** The log as a real screen would have it: taller than its window, and the reader at its top. */
+    const goneUp = () => {
+      const el = log();
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 1000 });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: 300 });
+      el.scrollTop = 0;
+      return el;
+    };
+    const moved = (mark: string) => <GroupConversation token="tok" conversationId={CV} myUserId="me" people={PEOPLE} talk={mark} />;
+
+    it('does not call what arrives below read, and offers a way down to it', async () => {
+      const { talk, rerender, sent } = await open({ messages: [message(1), message(2)], lastReadSeq: 2 });
+      const el = goneUp();
+      talk.messages.push(message(3), message(4));
+      rerender(moved('t1'));
+      const down = await screen.findByRole('button', { name: '۲ پیام تازه' });
+      expect(sent()).toEqual([]);
+      expect(el.scrollTop).toBe(0);
+
+      fireEvent.click(down);
+      await waitFor(() => expect(sent()).toEqual([{ method: 'POST', url: `/api/conversations/${CV}/read`, body: { seq: 4 } }]));
+      expect(el.scrollTop).toBe(1000);
+      expect(screen.queryByRole('button', { name: /پیام تازه$/ })).toBeNull();
+    });
+
+    it('keeps counting while more arrives, and counts only what others wrote', async () => {
+      const { talk, rerender } = await open({ messages: [message(1), message(2)], lastReadSeq: 2 });
+      goneUp();
+      talk.messages.push(message(3));
+      rerender(moved('t1'));
+      expect(await screen.findByRole('button', { name: '۱ پیام تازه' })).toBeTruthy();
+      talk.messages.push(own(4), message(5));
+      rerender(moved('t2'));
+      expect(await screen.findByRole('button', { name: '۲ پیام تازه' })).toBeTruthy();
+    });
+
+    it('calls them read once the reader comes down to them by hand', async () => {
+      const { talk, rerender, sent } = await open({ messages: [message(1), message(2)], lastReadSeq: 2 });
+      const el = goneUp();
+      talk.messages.push(message(3));
+      rerender(moved('t1'));
+      await screen.findByRole('button', { name: '۱ پیام تازه' });
+      el.scrollTop = 700;
+      fireEvent.scroll(el);
+      await waitFor(() => expect(sent()).toEqual([{ method: 'POST', url: `/api/conversations/${CV}/read`, body: { seq: 3 } }]));
+      expect(screen.queryByRole('button', { name: /پیام تازه$/ })).toBeNull();
+    });
+  });
+
   it('shows the newest page alone when too much was said to join it to what is on screen', async () => {
     const { talk, rerender } = await open({ messages: [message(1), message(2)], lastReadSeq: 2, page: 2 });
     talk.messages.push(message(3), message(4), message(5), message(6));

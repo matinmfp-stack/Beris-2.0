@@ -140,9 +140,16 @@ C-3, the screen (done):
 - The count of new messages stands beside each group in the list and goes once the conversation is
   open and read. The page learns that something was said from `talk` in the pulse.
 
-Left of C-3: the count outside the groups page (side menu, phone bar), a sign at the foot when new
-messages arrive while the reader has scrolled up.
-Next: C-4 files, C-5 direct and record conversations, C-6 reactions, pins, search.
+- The same count is on every page: the app reads `GET /api/conversations` when `talk` moves and hands
+  the sum to the shell. The side menu counts it beside the groups item and, with the approvals, on the
+  work centre. On a phone it is counted on the tab that leads to the groups; a role whose bar had no
+  such tab gets a fifth one once the person is in a group.
+- A message that arrives below a reader who has gone up to older ones is not read: a button at the
+  foot of the log counts them and leads down; reading is told to the server when the reader is there.
+
+Left of C-3: the handoff board still stands under the groups page; stages D and E decide its place.
+Next: C-4 files (a: the store and its doors, b: attaching on the screen, c: voice), C-5 direct and
+record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

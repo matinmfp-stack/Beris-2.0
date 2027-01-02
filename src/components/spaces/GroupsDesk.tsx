@@ -13,6 +13,7 @@ import {
   type GroupDraft,
   type GroupRow,
 } from '../../lib/groupDesk.ts';
+import { talkTotals, type TalkTotals } from '../../lib/conversationView.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import { conversationIdOfSpace, type ConversationSummary } from '../../types/conversations.ts';
 import {
@@ -67,13 +68,17 @@ interface GroupsDeskProps {
   onChoose?: (spaceId: string | null) => void;
   /** The person's own mark from the server's pulse: it moves when something is said in a group they read. */
   talk?: string;
+  /** What is new in all of this person's groups together, each time it was read: the menu counts it. */
+  onNews?: (totals: TalkTotals) => void;
 }
 
 /**
  * Work groups as a desk: the groups a person is in, the one that is open beside them, and a short sheet that makes
  * a new one. Who may do what is decided by the server; the buttons here only follow what it answered.
  */
-export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk }: GroupsDeskProps) {
+export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, onNews }: GroupsDeskProps) {
+  const onNewsRef = useRef(onNews);
+  onNewsRef.current = onNews;
   const wide = useMediaQuery('(min-width: 1180px)');
   const [spaces, setSpaces] = useState<Space[] | null>(null);
   const [setup, setSetup] = useState<SpaceSetup>(NO_SETUP);
@@ -122,7 +127,9 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk }: 
       try {
         const got = await fetchApiJson<{ conversations: ConversationSummary[] }>({ url: '/api/conversations', token, signal });
         if (signal?.aborted) return;
-        setNews(new Map((got.conversations ?? []).map((c) => [c.spaceId, { unread: c.unread, mentions: c.mentions }] as const)));
+        const list = got.conversations ?? [];
+        setNews(new Map(list.map((c) => [c.spaceId, { unread: c.unread, mentions: c.mentions }] as const)));
+        onNewsRef.current?.(talkTotals(list));
       } catch {
         // The list of groups is right without the counts; they are asked again with the next thing said.
       }

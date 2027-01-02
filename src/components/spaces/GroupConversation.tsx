@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, AtSign, Check, Pencil, Reply, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Check, Pencil, Reply, Trash2, X } from 'lucide-react';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
@@ -73,6 +73,8 @@ export function GroupConversation({
   const [busy, setBusy] = useState(false);
   const [activeSeq, setActiveSeq] = useState<number | null>(null);
   const [earlierTexts, setEarlierTexts] = useState<Record<string, MessageRevision[]>>({});
+  /** Messages of others that arrived under where the reader is, while they were up at older ones. */
+  const [below, setBelow] = useState(0);
 
   const logRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
@@ -116,6 +118,7 @@ export function GroupConversation({
         const got = await fetchApiJson<ConversationPage>({ url: `${path}/messages`, token, signal });
         if (signal?.aborted) return;
         const nearEnd = stuckToEnd(logRef.current);
+        const known = lastSeq.current;
         setMessages((have) => {
           // Too much was said to join it to what is on screen: show the newest page alone.
           const apart = have.length > 0 && got.messages.length > 0 && got.messages[0].seq > have[have.length - 1].seq + 1;
@@ -129,11 +132,16 @@ export function GroupConversation({
           const mark = firstNewSeq(got.messages, got.lastReadSeq);
           setNewFrom(mark);
           scrollTo.current = mark === null ? 'end' : 'new';
+          setBelow(0);
         } else if (nearEnd) {
           scrollTo.current = 'end';
+        } else {
+          // The reader is up at older messages: what arrived stays unread until they come down to it.
+          const fresh = got.messages.filter((m) => m.seq > known && m.kind === 'text' && !m.mine && !m.removed).length;
+          if (fresh > 0) setBelow((n) => n + fresh);
         }
         setProblem((now) => (now?.again ? null : now));
-        void markRead(got.lastSeq);
+        if (first || nearEnd) void markRead(got.lastSeq);
       } catch (err) {
         if (!signal?.aborted) setProblem({ text: said(err), again: true });
       } finally {
@@ -158,6 +166,7 @@ export function GroupConversation({
     setNamesOpen(false);
     setActiveSeq(null);
     setEarlierTexts({});
+    setBelow(0);
     sendKey.current = null;
     heldDraft.current = '';
     readSeq.current = 0;
@@ -195,6 +204,17 @@ export function GroupConversation({
     }
     scrollTo.current = null;
   }, [messages]);
+
+  /** The reader is at the newest message again, by hand or by the button: what was under them is read now. */
+  const atEnd = () => {
+    setBelow(0);
+    void markRead(lastSeq.current);
+  };
+  const goToEnd = () => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+    atEnd();
+  };
 
   // The box grows with what is typed, up to a few lines.
   useLayoutEffect(() => {
@@ -255,6 +275,7 @@ export function GroupConversation({
         const apart = done.message.seq > lastSeq.current + 1;
         lastSeq.current = Math.max(lastSeq.current, done.message.seq);
         scrollTo.current = 'end';
+        setBelow(0);
         put([done.message]);
         setText('');
         setReplyTo(null);
@@ -453,6 +474,9 @@ export function GroupConversation({
         aria-label="گفت‌وگوی گروه"
         aria-busy={loading}
         tabIndex={0}
+        onScroll={() => {
+          if ((below > 0 || lastSeq.current > readSeq.current) && stuckToEnd(logRef.current)) atEnd();
+        }}
         className={`relative overflow-y-auto overscroll-contain rounded-2xl px-1 pb-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary)] ${logClassName}`}
       >
         {loading && <p className="p-8 text-center text-[13px] text-[var(--text-secondary)]">گفت‌وگو می‌آید…</p>}
@@ -495,6 +519,18 @@ export function GroupConversation({
             )}
           </div>
         ))}
+        {below > 0 && (
+          <div className="pointer-events-none sticky bottom-2 z-10 flex justify-center pt-2">
+            <button
+              type="button"
+              onClick={goToEnd}
+              className="pointer-events-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--brand-primary)] px-4 text-[13px] font-semibold text-white shadow-[0_6px_20px_rgba(0,0,0,0.22)]"
+            >
+              <ArrowDown className="h-4 w-4" aria-hidden />
+              {formatNumberFa(below)} پیام تازه
+            </button>
+          </div>
+        )}
       </div>
 
       {problem && !problem.again && (

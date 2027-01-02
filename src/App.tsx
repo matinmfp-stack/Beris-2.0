@@ -282,6 +282,7 @@ function scheduleIdle(callback: () => void): void {
 }
 
 import { HttpJsonError, safeReadJson } from './lib/http.ts';
+import { talkTotals, type TalkTotals } from './lib/conversationView.ts';
 import { watchWorkspace } from './lib/liveWorkspace.ts';
 import {
   createIdempotencyKey,
@@ -773,6 +774,21 @@ export default function App() {
   // The same request carries this person's own mark for conversations: it moves when something is
   // said in a group they read, and only the conversation screens load again for it.
   const [talkMark, setTalkMark] = useState<string | undefined>(undefined);
+  // What is new in all the groups this person reads: the menu and the phone bar count it on every page.
+  const [talkNews, setTalkNews] = useState<TalkTotals>({ groups: 0, unread: 0, mentions: 0 });
+  useEffect(() => {
+    if (!token) {
+      setTalkNews({ groups: 0, unread: 0, mentions: 0 });
+      return;
+    }
+    const controller = new AbortController();
+    fetchApiJson<{ conversations?: Array<{ unread: number; mentions: number }> }>({ url: '/api/conversations', token, signal: controller.signal })
+      .then((got) => {
+        if (!controller.signal.aborted) setTalkNews(talkTotals(got.conversations ?? []));
+      })
+      .catch(() => undefined); // The count is asked again with the next thing said.
+    return () => controller.abort();
+  }, [token, talkMark]);
   useEffect(() => {
     if (!token) return;
     return watchWorkspace({
@@ -2210,6 +2226,8 @@ export default function App() {
           workflowBadgeCount={pendingReviewsCount}
           approvalBadgeCount={approvalBadgeCount}
           financeBadgeCount={dueSoonChecksCount}
+          talkBadgeCount={talkNews.unread}
+          talkGroupCount={talkNews.groups}
           notificationCount={unreadNotificationCount + syncConflicts.length}
           onOpenNotifications={() => setNotifOpen(true)}
           onCloseNotifications={() => setNotifOpen(false)}
@@ -2605,7 +2623,7 @@ export default function App() {
                     )}
 
                     {workflowTab === 'pods' && token && currentUser && (
-                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} talk={talkMark} />
+                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} talk={talkMark} onNews={setTalkNews} />
                     )}
 
                     {workflowTab === 'pods' && (

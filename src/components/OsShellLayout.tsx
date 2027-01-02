@@ -37,6 +37,7 @@ import {
   WifiOff,
   X,
   Bot,
+  MessagesSquare,
 } from 'lucide-react';
 import { useWorkspaceContext } from '../contexts/WorkspaceContext.tsx';
 import type { RoleId } from '../engine/osContracts.ts';
@@ -128,7 +129,34 @@ interface MobileNavTab {
   badge?: number;
 }
 
-function getMobileTabsForRole(
+/** What is said in the groups a person reads, as the bar counts it. */
+interface TalkCount {
+  groups: number;
+  unread: number;
+}
+
+/**
+ * The tabs of the phone bar for a role, with what is new in the person's groups: counted on the tab that already
+ * leads to the groups, or on a tab of their own for a role whose bar has none, once the person is in a group.
+ */
+export function getMobileTabsForRole(
+  role: RoleId,
+  approvalBadge: number,
+  financeBadge: number,
+  isEn: boolean,
+  talk: TalkCount = { groups: 0, unread: 0 }
+): MobileNavTab[] {
+  const tabs = roleMobileTabs(role, approvalBadge, financeBadge, isEn);
+  const toGroups = tabs.find((tab) => tab.pillar === 'work_center' && tab.subTarget === 'pods');
+  if (toGroups) {
+    toGroups.badge = (toGroups.badge ?? 0) + talk.unread;
+    return tabs;
+  }
+  if (talk.groups === 0) return tabs;
+  return [...tabs, { id: 'groups', label: isEn ? 'Groups' : 'گروه‌ها', icon: MessagesSquare, pillar: 'work_center', subTarget: 'pods', badge: talk.unread }];
+}
+
+function roleMobileTabs(
   role: RoleId,
   approvalBadge: number,
   financeBadge: number,
@@ -221,6 +249,10 @@ interface OsShellLayoutProps {
   workflowBadgeCount: number;
   approvalBadgeCount?: number;
   financeBadgeCount: number;
+  /** Messages this person has not read, in all the groups they read. */
+  talkBadgeCount?: number;
+  /** How many groups this person reads: with one or more, the phone bar has a way to them. */
+  talkGroupCount?: number;
   notificationCount?: number;
   /** Called when the island's "needs attention" segment opens (the app refreshes notifications). */
   onOpenNotifications?: () => void;
@@ -311,6 +343,8 @@ export function OsShellLayout({
   workflowBadgeCount,
   approvalBadgeCount,
   financeBadgeCount,
+  talkBadgeCount = 0,
+  talkGroupCount = 0,
   notificationCount = 0,
   onOpenNotifications,
   onCloseNotifications,
@@ -464,8 +498,8 @@ export function OsShellLayout({
   const dockEvent =
     capsuleEvent && mayShowEvent(capsuleEvent, grantedPermissions) && isCapsuleEventInAudience(capsuleEvent, islandPerson) ? capsuleEvent : null;
   const mobileTabs = useMemo(
-    () => getMobileTabsForRole(activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn),
-    [activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn]
+    () => getMobileTabsForRole(activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn, { groups: talkGroupCount, unread: talkBadgeCount }),
+    [activeRoleId, effectiveWorkBadge, financeBadgeCount, isEn, talkGroupCount, talkBadgeCount]
   );
 
   // Single Source of Truth navigation groups filtered by server-derived permissions,
@@ -572,13 +606,14 @@ export function OsShellLayout({
   const activePillarMeta = getPillarMeta(activePillar);
 
   const badgeForPillar = (id: OsPillarId) => {
-    if (id === 'work_center') return effectiveWorkBadge;
+    if (id === 'work_center') return effectiveWorkBadge + talkBadgeCount;
     if (id === 'business_space') return financeBadgeCount;
     return 0;
   };
 
-  const badgeForKey = (key?: 'approvals' | 'finance' | 'ocr' | 'conflicts') => {
+  const badgeForKey = (key?: 'approvals' | 'finance' | 'ocr' | 'conflicts' | 'talk') => {
     if (key === 'approvals') return effectiveWorkBadge;
+    if (key === 'talk') return talkBadgeCount;
     if (key === 'finance') return financeBadgeCount;
     if (key === 'ocr') return workflowBadgeCount;
     return 0;
@@ -1336,7 +1371,7 @@ export function OsShellLayout({
             /* Role-adaptive mobile tab bar: part of the island surface on phones. */
             <nav
               aria-label={tr('ناوبری پایین موبایل', 'Mobile bottom navigation')}
-              className="md:hidden h-[56px] grid grid-cols-4 items-center gap-1"
+              className={`md:hidden h-[56px] grid ${visibleMobileTabs.length > 4 ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-1`}
             >
               {visibleMobileTabs.map((tab) => {
                 const Icon = tab.icon;
@@ -1358,8 +1393,8 @@ export function OsShellLayout({
                     <Icon className="w-[18px] h-[18px]" strokeWidth={1.75} />
                     <span className="truncate max-w-full px-1">{tab.label}</span>
                     {(tab.badge ?? 0) > 0 && !active && (
-                      <span className="absolute top-1 end-3 text-[12px] font-semibold text-[var(--island-gold)] tabular-nums">
-                        {fmtNum(tab.badge!)}
+                      <span className={`absolute top-1 ${visibleMobileTabs.length > 4 ? 'end-1.5' : 'end-3'} text-[12px] font-semibold text-[var(--island-gold)] tabular-nums`}>
+                        {tab.badge! > 99 ? `${fmtNum(99)}+` : fmtNum(tab.badge!)}
                       </span>
                     )}
                   </button>

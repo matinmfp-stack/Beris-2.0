@@ -107,12 +107,13 @@ async function open(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<s
   const server = serverWith(spaces, setup, refuse, said);
   const onSaved = vi.fn();
   const onChoose = vi.fn();
-  const desk = (talk: string) => <GroupsDesk token="tok" myUserId="me" stamp={1} onSaved={onSaved} onChoose={onChoose} talk={talk} />;
+  const onNews = vi.fn();
+  const desk = (talk: string) => <GroupsDesk token="tok" myUserId="me" stamp={1} onSaved={onSaved} onChoose={onChoose} talk={talk} onNews={onNews} />;
   const view = render(desk('t0'));
   await screen.findByRole('button', { name: 'گروه تازه' });
   /** The person's own mark moved: something was said somewhere they read. */
   const somethingSaid = () => view.rerender(desk(`t${Date.now()}`));
-  return { ...server, onSaved, onChoose, somethingSaid };
+  return { ...server, onSaved, onChoose, onNews, somethingSaid };
 }
 
 const rows = (label = 'گروه‌های باز') => within(screen.getByRole('list', { name: label })).getAllByRole('listitem');
@@ -491,6 +492,14 @@ describe('what is new in the groups', () => {
     fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
     await waitFor(() => expect(calls).toEqual([expect.objectContaining({ method: 'POST', url: '/api/conversations/cv_a/read', body: { seq: 2 } })]));
     await waitFor(() => expect(badge(rows()[1])).toBeNull());
+  });
+
+  it('tells the page how much is new in all my groups, and again once one is read', async () => {
+    const said: Said = { summaries: [summary('a', { unread: 2, lastSeq: 2 }), summary('b', { unread: 4, mentions: 1, lastSeq: 4 })], messages: { a: [message(1), message(2)] } };
+    const { onNews } = await open([group('a', 'نمایشگاه پاییز'), group('b', 'انبار ب')], SETUP, {}, true, said);
+    await waitFor(() => expect(onNews).toHaveBeenLastCalledWith({ groups: 2, unread: 6, mentions: 1 }));
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
+    await waitFor(() => expect(onNews).toHaveBeenLastCalledWith({ groups: 2, unread: 4, mentions: 1 }));
   });
 
   it('leaves the list as it is when the counts cannot be read', async () => {

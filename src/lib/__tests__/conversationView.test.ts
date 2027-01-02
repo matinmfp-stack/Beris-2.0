@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ConversationEvent, ConversationMessage } from '../../types/conversations.ts';
-import { asksForName, dayWords, eventWords, firstNewSeq, mentionIdsIn, mergeMessages, replyPreview, timeWords, withDays, withName } from '../conversationView.ts';
+import { asksForName, dayWords, eventWords, firstNewSeq, mentionIdsIn, mergeMessages, replyPreview, talkTotals, timeWords, withDays, withName } from '../conversationView.ts';
 
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'سارا', body: `پیام ${seq}`, removed: false, edited: false,
@@ -110,5 +110,14 @@ describe('answering and naming', () => {
     expect(mentionIdsIn('@سارا و @نیما رضایی ببینید', picked)).toEqual(['u2', 'u3']);
     expect(mentionIdsIn('سارا این را ببین', picked)).toEqual([]);
     expect(mentionIdsIn('@سارا @سارا', [picked[0], picked[0]])).toEqual(['u2']);
+  });
+});
+
+describe('what is new in all of a person\'s conversations', () => {
+  const one = (unread: number, mentions = 0) => ({ unread, mentions });
+
+  it('adds up the groups, the new messages and the times the person was named', () => {
+    expect(talkTotals([])).toEqual({ groups: 0, unread: 0, mentions: 0 });
+    expect(talkTotals([one(3, 1), one(0), one(2)])).toEqual({ groups: 3, unread: 5, mentions: 1 });
   });
 });
