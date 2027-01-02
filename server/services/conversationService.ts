@@ -1,0 +1,370 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
+import {
+  CONVERSATION_EVENT_TYPES,
+  conversationIdOfSpace,
+  MESSAGE_MAX_CHARS,
+  type ConversationEvent,
+  type ConversationEventType,
+  type ConversationMessage,
+  type ConversationPage,
+  type ConversationSummary,
+  type MessageRevision,
+  type NewMessage,
+} from '../../src/types/conversations.ts';
+import { resolveEffectiveAuthContext } from './authorizationService.ts';
+import { ensureSpaceConversation, nextSeq } from './conversationLog.ts';
+import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
+import { readableSpaces, spaceAccessFor, spaceReaderIds, type SpaceAccess } from './spaceService.ts';
+import { runInTransaction } from './transaction.ts';
+
+/**
+ * What is said in a work group. Who may read and write is never decided here: it is the group's own
+ * answer (`spaceAccessFor`), asked again at every call, so a person taken out of a group, or whose
+ * account is turned off, loses the conversation at once.
+ *
+ *  - Only the people of the group read it. Whoever runs the business is told to join first.
+ *  - A follower reads and does not write. A closed group takes nothing new and nothing in it changes.
+ *  - A message is changed or taken back by its writer only. The earlier text is kept beside it.
+ *  - Nothing here reads or changes an invoice, a customer, stock or money.
+ */
+const PAGE_DEFAULT = 50;
+const PAGE_MAX = 100;
+const MENTIONS_MAX = 20;
+
+interface ConversationRow {
+  id: string;
+  last_seq: number;
+  last_message_at_iso: string | null;
+}
+interface MessageRow {
+  id: string;
+  conversation_id: string;
+  seq: number;
+  kind: string;
+  author_user_id: string | null;
+  body: string;
+  reply_to_seq: number | null;
+  mentions_json: string;
+  event_json: string | null;
+  created_at_iso: string;
+  edited_at_iso: string | null;
+  removed_at_iso: string | null;
+}
+const MESSAGE_COLUMNS =
+  'id, conversation_id, seq, kind, author_user_id, body, reply_to_seq, mentions_json, event_json, created_at_iso, edited_at_iso, removed_at_iso';
+
+interface Known {
+  id: string;
+  spaceId: string;
+  access: SpaceAccess;
+  /** Not there until the first thing is written in the conversation. */
+  row: ConversationRow | undefined;
+}
+
+const notFound = (): HttpServiceError => new HttpServiceError(404, 'گفت‌وگو پیدا نشد.');
+
+/** The conversation, if this person reads it. Anything else is "not found", or "join first" for whoever arranges the group. */
+function known(db: DatabaseSync, ctx: EffectivePermissionContext, conversationId: unknown): Known {
+  const id = typeof conversationId === 'string' ? conversationId : '';
+  if (!ctx.active || !id.startsWith('cv_')) throw notFound();
+  const spaceId = id.slice(3);
+  const access = spaceAccessFor(db, ctx, spaceId);
+  if (!access.found || conversationIdOfSpace(spaceId) !== id) throw notFound();
+  if (!access.mayRead) throw new HttpServiceError(403, 'برای خواندن گفت‌وگوی این گروه، اول عضو آن شوید.');
+  const row = db.prepare('SELECT id, last_seq, last_message_at_iso FROM conversations WHERE id = ? AND business_id = ?').get(id, ctx.businessId) as
+    | ConversationRow
+    | undefined;
+  return { id, spaceId, access, row };
+}
+
+function mustWrite(conv: Known): void {
+  if (conv.access.archived) throw new HttpServiceError(409, 'این گروه بسته شده است و چیز تازه‌ای در آن نوشته نمی‌شود.');
+  if (!conv.access.mayPost) throw new HttpServiceError(403, 'دنبال‌کنندهٔ گروه فقط می‌خواند.');
+}
+
+function cleanBody(value: unknown): string {
+  if (typeof value !== 'string') throw new HttpServiceError(400, 'متن پیام را بنویسید.');
+  const body = value.trim();
+  if (!body) throw new HttpServiceError(400, 'متن پیام را بنویسید.');
+  if (body.length > MESSAGE_MAX_CHARS) throw new HttpServiceError(400, 'این پیام بیش از اندازه بلند است.');
+  return body;
+}
+
+const parseIds = (json: string): string[] => {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+function namesOf(db: DatabaseSync, businessId: string): Map<string, string> {
+  const rows = db.prepare('SELECT id, name FROM users WHERE business_id = ?').all(businessId) as Array<{ id: string; name: string }>;
+  return new Map(rows.map((u) => [u.id, u.name]));
+}
+
+function eventOf(row: MessageRow, names: Map<string, string>): ConversationEvent | undefined {
+  if (row.kind !== 'event' || !row.event_json) return undefined;
+  try {
+    const raw = JSON.parse(row.event_json) as { type?: unknown; userId?: unknown };
+    if (!CONVERSATION_EVENT_TYPES.includes(raw.type as ConversationEventType)) return undefined;
+    const userId = typeof raw.userId === 'string' ? raw.userId : null;
+    return {
+      type: raw.type as ConversationEventType,
+      userId,
+      userName: userId ? (names.get(userId) ?? '') : '',
+      byUserId: row.author_user_id,
+      byName: row.author_user_id ? (names.get(row.author_user_id) ?? '') : '',
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string): ConversationMessage {
+  const removed = row.removed_at_iso !== null;
+  const event = eventOf(row, names);
+  return {
+    id: row.id,
+    seq: row.seq,
+    kind: row.kind === 'event' ? 'event' : 'text',
+    authorUserId: row.author_user_id,
+    authorName: row.author_user_id ? (names.get(row.author_user_id) ?? '') : '',
+    // What was taken back is given to nobody, whatever the row still holds.
+    body: removed ? '' : row.body,
+    removed,
+    edited: !removed && row.edited_at_iso !== null,
+    replyToSeq: row.reply_to_seq,
+    mentionUserIds: removed ? [] : parseIds(row.mentions_json),
+    ...(event ? { event } : {}),
+    createdAtIso: row.created_at_iso,
+    mine: row.author_user_id === myUserId,
+  };
+}
+
+const lastReadOf = (db: DatabaseSync, businessId: string, conversationId: string, userId: string): number =>
+  (
+    db.prepare('SELECT last_read_seq FROM conversation_reads WHERE conversation_id = ? AND business_id = ? AND user_id = ?').get(
+      conversationId, businessId, userId
+    ) as { last_read_seq: number } | undefined
+  )?.last_read_seq ?? 0;
+
+const wholeNumber = (value: unknown): number | null => {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+
+/** The conversations this person may read, with what is new in each for them. */
+export function listConversations(db: DatabaseSync, actor: LifecycleActor): ConversationSummary[] {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const rowOf = db.prepare('SELECT id, last_seq, last_message_at_iso FROM conversations WHERE id = ? AND business_id = ?');
+  const newFor = db.prepare(
+    `SELECT COUNT(*) AS unread,
+            COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM json_each(m.mentions_json) WHERE value = ?) THEN 1 ELSE 0 END), 0) AS mentions
+     FROM conversation_messages m
+     WHERE m.conversation_id = ? AND m.business_id = ? AND m.seq > ? AND m.kind = 'text' AND m.removed_at_iso IS NULL
+       AND (m.author_user_id IS NULL OR m.author_user_id <> ?)`
+  );
+  return readableSpaces(db, ctx).map((space) => {
+    const id = conversationIdOfSpace(space.id);
+    const row = rowOf.get(id, ctx.businessId) as ConversationRow | undefined;
+    const lastReadSeq = row ? lastReadOf(db, ctx.businessId, id, ctx.userId) : 0;
+    const counts = row
+      ? (newFor.get(ctx.userId, id, ctx.businessId, lastReadSeq, ctx.userId) as { unread: number; mentions: number })
+      : { unread: 0, mentions: 0 };
+    return {
+      id,
+      kind: 'space' as const,
+      spaceId: space.id,
+      lastSeq: row?.last_seq ?? 0,
+      lastReadSeq,
+      unread: counts.unread,
+      mentions: counts.mentions,
+      lastMessageAtIso: row?.last_message_at_iso ?? null,
+      mayPost: space.mayPost,
+    };
+  });
+}
+
+export interface PageRequest {
+  /** Messages before this number (going back). */
+  beforeSeq?: unknown;
+  /** Messages after this number (what came since). */
+  afterSeq?: unknown;
+  limit?: unknown;
+}
+
+/** A page of one conversation, oldest first. With no request: the newest messages. */
+export function readConversation(db: DatabaseSync, actor: LifecycleActor, conversationId: string, request: PageRequest = {}): ConversationPage {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const conv = known(db, ctx, conversationId);
+  const limit = Math.min(Math.max(wholeNumber(request.limit) ?? PAGE_DEFAULT, 1), PAGE_MAX);
+  const after = wholeNumber(request.afterSeq);
+  const before = wholeNumber(request.beforeSeq);
+  let rows: MessageRow[] = [];
+  if (conv.row) {
+    if (after !== null) {
+      rows = db
+        .prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`)
+        .all(conv.id, ctx.businessId, after, limit) as unknown as MessageRow[];
+    } else {
+      rows = (
+        db
+          .prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
+          .all(conv.id, ctx.businessId, before ?? Number.MAX_SAFE_INTEGER, limit) as unknown as MessageRow[]
+      ).reverse();
+    }
+  }
+  const names = namesOf(db, ctx.businessId);
+  return {
+    conversationId: conv.id,
+    messages: rows.map((row) => toMessage(row, names, ctx.userId)),
+    lastSeq: conv.row?.last_seq ?? 0,
+    lastReadSeq: conv.row ? lastReadOf(db, ctx.businessId, conv.id, ctx.userId) : 0,
+    hasEarlier: rows.length > 0 && rows[0].seq > 1,
+    mayPost: conv.access.mayPost,
+  };
+}
+
+export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversationId: string, input: NewMessage): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const conv = known(db, ctx, conversationId);
+    mustWrite(conv);
+    const body = cleanBody(input.body);
+    const clientKey = typeof input.clientKey === 'string' && input.clientKey.trim() ? input.clientKey.trim().slice(0, 80) : null;
+    const names = namesOf(db, ctx.businessId);
+
+    // Sent again from a weak connection: the message that is already there is the answer.
+    if (clientKey && conv.row) {
+      const sent = db
+        .prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND author_user_id = ? AND client_key = ?`)
+        .get(conv.id, ctx.businessId, ctx.userId, clientKey) as MessageRow | undefined;
+      if (sent) return toMessage(sent, names, ctx.userId);
+    }
+
+    let replyToSeq: number | null = null;
+    if (input.replyToSeq !== undefined && input.replyToSeq !== null) {
+      replyToSeq = wholeNumber(input.replyToSeq);
+      const there =
+        replyToSeq !== null &&
+        db
+          .prepare(`SELECT 1 FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND seq = ? AND kind = 'text'`)
+          .get(conv.id, ctx.businessId, replyToSeq);
+      if (!there) throw new HttpServiceError(400, 'پیامی که به آن پاسخ می‌دهید پیدا نشد.');
+    }
+
+    let mentions: string[] = [];
+    if (input.mentionUserIds !== undefined && input.mentionUserIds !== null) {
+      if (!Array.isArray(input.mentionUserIds) || input.mentionUserIds.length > MENTIONS_MAX) {
+        throw new HttpServiceError(400, 'فهرست کسانی که نام برده‌اید درست نیست.');
+      }
+      mentions = Array.from(new Set(input.mentionUserIds.map(String)));
+      const readers = new Set(spaceReaderIds(db, ctx.businessId, conv.spaceId));
+      if (mentions.some((id) => !readers.has(id))) throw new HttpServiceError(400, 'کسی که نام برده‌اید در این گروه نیست.');
+    }
+
+    const nowIso = new Date().toISOString();
+    ensureSpaceConversation(db, ctx.businessId, conv.spaceId, nowIso);
+    const seq = nextSeq(db, ctx.businessId, conv.id, nowIso);
+    const id = `msg_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO conversation_messages (id, business_id, conversation_id, seq, kind, author_user_id, body, reply_to_seq, mentions_json, client_key, created_at_iso)
+       VALUES (?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, ?)`
+    ).run(id, ctx.businessId, conv.id, seq, ctx.userId, body, replyToSeq, JSON.stringify(mentions), clientKey, nowIso);
+    return toMessage(messageRow(db, ctx.businessId, id)!, names, ctx.userId);
+  });
+}
+
+const messageRow = (db: DatabaseSync, businessId: string, messageId: unknown): MessageRow | undefined =>
+  db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE id = ? AND business_id = ?`).get(String(messageId ?? ''), businessId) as
+    | MessageRow
+    | undefined;
+
+/** A message this person may read, with its conversation. One they may not read is "not found", whoever they are. */
+function knownMessage(db: DatabaseSync, ctx: EffectivePermissionContext, messageId: unknown): { message: MessageRow; conv: Known } {
+  const gone = new HttpServiceError(404, 'پیام پیدا نشد.');
+  const message = ctx.active ? messageRow(db, ctx.businessId, messageId) : undefined;
+  if (!message || message.kind !== 'text') throw gone;
+  try {
+    return { message, conv: known(db, ctx, message.conversation_id) };
+  } catch {
+    throw gone;
+  }
+}
+
+function ownMessage(db: DatabaseSync, ctx: EffectivePermissionContext, messageId: unknown, refusal: string): { message: MessageRow; conv: Known } {
+  const found = knownMessage(db, ctx, messageId);
+  if (found.message.author_user_id !== ctx.userId) throw new HttpServiceError(403, refusal);
+  mustWrite(found.conv);
+  return found;
+}
+
+const keepEarlierText = (db: DatabaseSync, businessId: string, message: MessageRow, reason: 'edit' | 'remove', nowIso: string): void => {
+  db.prepare('INSERT INTO conversation_message_revisions (id, business_id, message_id, body, reason, replaced_at_iso) VALUES (?, ?, ?, ?, ?, ?)').run(
+    `rev_${crypto.randomUUID()}`, businessId, message.id, message.body, reason, nowIso
+  );
+};
+
+/** The writer changes their own message. The text it had stays readable for the people of the group. */
+export function editMessageTx(db: DatabaseSync, actor: LifecycleActor, messageId: string, input: { body: unknown }): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const { message } = ownMessage(db, ctx, messageId, 'پیام را فقط نویسنده‌اش تغییر می‌دهد.');
+    if (message.removed_at_iso !== null) throw new HttpServiceError(409, 'این پیام برداشته شده است.');
+    const body = cleanBody(input.body);
+    if (body !== message.body) {
+      const nowIso = new Date().toISOString();
+      keepEarlierText(db, ctx.businessId, message, 'edit', nowIso);
+      db.prepare('UPDATE conversation_messages SET body = ?, edited_at_iso = ? WHERE id = ? AND business_id = ?').run(body, nowIso, message.id, ctx.businessId);
+    }
+    return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
+  });
+}
+
+/** The writer takes their own message back. Its place in the conversation stays; its text is given to nobody. */
+export function removeMessageTx(db: DatabaseSync, actor: LifecycleActor, messageId: string): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const { message } = ownMessage(db, ctx, messageId, 'پیام را فقط نویسنده‌اش برمی‌دارد.');
+    if (message.removed_at_iso === null) {
+      const nowIso = new Date().toISOString();
+      keepEarlierText(db, ctx.businessId, message, 'remove', nowIso);
+      db.prepare("UPDATE conversation_messages SET body = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(nowIso, message.id, ctx.businessId);
+    }
+    return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
+  });
+}
+
+/** What a changed message said before, oldest first. Nothing for a message that was taken back. */
+export function messageRevisions(db: DatabaseSync, actor: LifecycleActor, messageId: string): MessageRevision[] {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const { message } = knownMessage(db, ctx, messageId);
+  if (message.removed_at_iso !== null) return [];
+  const rows = db
+    .prepare(
+      `SELECT body, replaced_at_iso FROM conversation_message_revisions
+       WHERE message_id = ? AND business_id = ? AND reason = 'edit' ORDER BY replaced_at_iso, rowid`
+    )
+    .all(message.id, ctx.businessId) as Array<{ body: string; replaced_at_iso: string }>;
+  return rows.map((r) => ({ body: r.body, replacedAtIso: r.replaced_at_iso }));
+}
+
+/** Remembers how far this person has read. It only moves forward, and never past the last message. */
+export function markConversationReadTx(db: DatabaseSync, actor: LifecycleActor, conversationId: string, seq: unknown): { lastReadSeq: number } {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const conv = known(db, ctx, conversationId);
+    if (!conv.row) return { lastReadSeq: 0 };
+    const upTo = Math.min(wholeNumber(seq) ?? 0, conv.row.last_seq);
+    db.prepare(
+      `INSERT INTO conversation_reads (conversation_id, business_id, user_id, last_read_seq, updated_at_iso) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (conversation_id, user_id) DO UPDATE SET
+         last_read_seq = MAX(last_read_seq, excluded.last_read_seq), updated_at_iso = excluded.updated_at_iso`
+    ).run(conv.id, ctx.businessId, ctx.userId, upTo, new Date().toISOString());
+    return { lastReadSeq: lastReadOf(db, ctx.businessId, conv.id, ctx.userId) };
+  });
+}

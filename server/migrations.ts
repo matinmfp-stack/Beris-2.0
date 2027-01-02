@@ -2102,6 +2102,63 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // What people say to each other in a work group. Chat is not the audit log: its writer can change a
+    // message or take it back, and the earlier text is kept beside it. Each message has a running number
+    // in its conversation, and each person has the number of the last one they have seen.
+    id: 65,
+    name: '065_conversations',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS conversations (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          space_id TEXT,
+          last_seq INTEGER NOT NULL DEFAULT 0,
+          last_message_at_iso TEXT,
+          created_at_iso TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_space ON conversations(business_id, space_id) WHERE space_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'text',
+          author_user_id TEXT,
+          body TEXT NOT NULL DEFAULT '',
+          reply_to_seq INTEGER,
+          mentions_json TEXT NOT NULL DEFAULT '[]',
+          event_json TEXT,
+          client_key TEXT,
+          created_at_iso TEXT NOT NULL,
+          edited_at_iso TEXT,
+          removed_at_iso TEXT,
+          UNIQUE (conversation_id, seq)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_messages_key
+          ON conversation_messages(conversation_id, author_user_id, client_key) WHERE client_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS conversation_message_revisions (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          replaced_at_iso TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_revisions_message ON conversation_message_revisions(message_id, replaced_at_iso);
+        CREATE TABLE IF NOT EXISTS conversation_reads (
+          conversation_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          last_read_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at_iso TEXT NOT NULL,
+          PRIMARY KEY (conversation_id, user_id)
+        );
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

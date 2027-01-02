@@ -22,6 +22,7 @@ import {
 } from '../../src/types/spaces.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
+import { sayInSpace, startReadingFromNow } from './conversationLog.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -112,6 +113,38 @@ export function activeSpaceMemberIds(db: DatabaseSync, businessId: string, space
       )
       .all(spaceId, businessId) as Array<{ user_id: string }>
   ).map((m) => m.user_id);
+}
+
+/** Everybody who reads the group now and whose account is on: managers, members and followers. */
+export function spaceReaderIds(db: DatabaseSync, businessId: string, spaceId: string): string[] {
+  return (
+    db
+      .prepare(
+        `SELECT m.user_id FROM work_space_members m
+         JOIN users u ON u.id = m.user_id AND u.business_id = m.business_id
+         LEFT JOIN user_policies p ON p.user_id = u.id AND p.business_id = u.business_id
+         WHERE m.space_id = ? AND m.business_id = ? AND m.removed_at_iso IS NULL AND COALESCE(p.active, 1) = 1
+         ORDER BY m.added_at_iso, m.rowid`
+      )
+      .all(spaceId, businessId) as Array<{ user_id: string }>
+  ).map((m) => m.user_id);
+}
+
+/** The groups this person reads, with whether they may write in each. */
+export function readableSpaces(db: DatabaseSync, ctx: EffectivePermissionContext): Array<{ id: string; mayPost: boolean }> {
+  if (!ctx.active) return [];
+  const rows = db
+    .prepare(
+      `SELECT ${SPACE_COLUMNS.split(', ').map((c) => `p.${c}`).join(', ')}, m.role AS my_role FROM work_space_members m
+       JOIN work_pods p ON p.id = m.space_id AND p.business_id = m.business_id
+       WHERE m.business_id = ? AND m.user_id = ? AND m.removed_at_iso IS NULL
+       ORDER BY p.name_fa`
+    )
+    .all(ctx.businessId, ctx.userId) as unknown as Array<SpaceRow & { my_role: SpaceRole }>;
+  return rows
+    .map((row) => ({ id: row.id, access: rightsOf(ctx, row, SPACE_ROLES.includes(row.my_role) ? row.my_role : null) }))
+    .filter((s) => s.access.mayRead)
+    .map((s) => ({ id: s.id, mayPost: s.access.mayPost }));
 }
 
 function workingActor(db: DatabaseSync, actor: LifecycleActor): EffectivePermissionContext {
@@ -365,6 +398,9 @@ export function setSpaceMemberTx(db: DatabaseSync, actor: LifecycleActor, spaceI
            role = excluded.role, added_by_user_id = excluded.added_by_user_id, added_at_iso = excluded.added_at_iso,
            removed_at_iso = NULL, removed_by_user_id = NULL`
       ).run(row.id, ctx.businessId, person.id, role, ctx.userId, nowIso);
+      // Nobody comes into a group unseen: it is said in the group, and what was said before is not "new" for them.
+      startReadingFromNow(db, ctx.businessId, row.id, person.id, nowIso);
+      sayInSpace(db, ctx.businessId, row.id, { type: person.id === ctx.userId ? 'joined' : 'added', userId: person.id, byUserId: ctx.userId }, nowIso);
     }
     syncLegacyMembers(db, ctx.businessId, row.id);
     const place = SPACE_ROLE_FA[role];
@@ -396,6 +432,7 @@ export function removeSpaceMemberTx(db: DatabaseSync, actor: LifecycleActor, spa
     db.prepare(
       'UPDATE work_space_members SET removed_at_iso = ?, removed_by_user_id = ? WHERE space_id = ? AND business_id = ? AND user_id = ?'
     ).run(new Date().toISOString(), ctx.userId, row.id, ctx.businessId, String(userId));
+    sayInSpace(db, ctx.businessId, row.id, { type: self ? 'left' : 'removed', userId: String(userId), byUserId: ctx.userId });
     syncLegacyMembers(db, ctx.businessId, row.id);
     record(
       db, actor, row.id, 'بیرون رفتن از گروه کاری',
@@ -415,6 +452,7 @@ export function archiveSpaceTx(db: DatabaseSync, actor: LifecycleActor, spaceId:
     db.prepare('UPDATE work_pods SET archived_at_iso = ?, archived_by_user_id = ?, updated_at = ? WHERE id = ? AND business_id = ?').run(
       nowIso, ctx.userId, nowIso, row.id, ctx.businessId
     );
+    sayInSpace(db, ctx.businessId, row.id, { type: 'closed', userId: null, byUserId: ctx.userId }, nowIso);
     record(db, actor, row.id, 'بستن گروه کاری', `گروه «${row.name_fa}» بسته شد`);
     return spaceOf(db, ctx, spaceRow(db, ctx.businessId, row.id)!);
   });
@@ -429,6 +467,7 @@ export function restoreSpaceTx(db: DatabaseSync, actor: LifecycleActor, spaceId:
     db.prepare('UPDATE work_pods SET archived_at_iso = NULL, archived_by_user_id = NULL, updated_at = ? WHERE id = ? AND business_id = ?').run(
       new Date().toISOString(), row.id, ctx.businessId
     );
+    sayInSpace(db, ctx.businessId, row.id, { type: 'reopened', userId: null, byUserId: ctx.userId });
     record(db, actor, row.id, 'باز کردن گروه کاری', `گروه «${row.name_fa}» دوباره باز شد`);
     return spaceOf(db, ctx, spaceRow(db, ctx.businessId, row.id)!);
   });

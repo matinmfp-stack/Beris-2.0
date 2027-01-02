@@ -100,6 +100,28 @@ group's handoffs and pinned notes in the workspace snapshot, as before. Conversa
 On a phone the groups page is reached through the work centre's tab strip; it gets its own place in the
 phone's navigation when there is something to read there (stage C).
 
+## 4c. Stage C (in progress): conversations
+
+C-1, the service (done):
+- Migration `065_conversations`: `conversations`, `conversation_messages` (running number per conversation,
+  reply, mentions, a key made by the sender's device), `conversation_message_revisions` (earlier texts),
+  `conversation_reads` (how far each person has read). All four are `shared_team`.
+- A group's conversation has the id `cv_<group id>`; its row is made with the first thing written, so
+  groups made earlier, or seeded, need no data migration.
+- `server/services/conversationService.ts` never decides who may read or write: it asks the group
+  (`spaceAccessFor`) at every call. Whoever runs the business gets "join first" (403); everybody else who
+  is not of the group gets "not found", also for a single message's id.
+- The group's own events (joined, added, left, removed, closed, reopened) are written into its
+  conversation by `spaceService` through `conversationLog.ts`, inside the same transaction.
+- Edit and take-back are the writer's only. An edit keeps the earlier text for the group's people. A
+  take-back blanks the message row and gives its text to nobody; the text is kept in the revisions table,
+  which no route reads (how long it is kept is the owner's decision).
+- "New" for a person: other people's messages after the last one they saw, and how many of those name
+  them. Reading marks only move forward. A newcomer reads the history with nothing marked new.
+
+Next: C-2 routes and a mark per person (carried by the existing pulse request), C-3 the screen, C-4
+files, C-5 direct and record conversations, C-6 reactions, pins, search.
+
 ## 5. What the next stages add (subject to what each stage finds)
 
 - **B. Groups on screen**: done, see 4b.
@@ -135,3 +157,4 @@ For the owner, when the stage is reached:
 - Should a full backup hold direct messages between two colleagues? (Default: only the maker's own.)
 - How long are messages of a closed group kept?
 - May a group manager remove other people's messages?
+- Is the text of a taken-back message kept, and for how long? (Now: kept, read by no route.)
