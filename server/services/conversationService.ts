@@ -10,14 +10,17 @@ import {
   type ConversationMessage,
   type ConversationPage,
   type ConversationSummary,
+  type MessageFile,
   type MessageRevision,
   type NewMessage,
 } from '../../src/types/conversations.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
+import { knownConversation as known, mustWriteIn as mustWrite, type ConversationRow, type KnownConversation as Known } from './conversationAccess.ts';
+import { attachFiles, filesByMessage, wantedFileIds } from './conversationFiles.ts';
 import { ensureSpaceConversation, nextSeq } from './conversationLog.ts';
 import { markConversationChanged, markPersonRead, talkMarkOf } from './conversationMark.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { readableSpaces, spaceAccessFor, spaceReaderIds, type SpaceAccess } from './spaceService.ts';
+import { readableSpaces, spaceReaderIds } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
 
 /**
@@ -34,11 +37,6 @@ const PAGE_DEFAULT = 50;
 const PAGE_MAX = 100;
 const MENTIONS_MAX = 20;
 
-interface ConversationRow {
-  id: string;
-  last_seq: number;
-  last_message_at_iso: string | null;
-}
 interface MessageRow {
   id: string;
   conversation_id: string;
@@ -56,39 +54,11 @@ interface MessageRow {
 const MESSAGE_COLUMNS =
   'id, conversation_id, seq, kind, author_user_id, body, reply_to_seq, mentions_json, event_json, created_at_iso, edited_at_iso, removed_at_iso';
 
-interface Known {
-  id: string;
-  spaceId: string;
-  access: SpaceAccess;
-  /** Not there until the first thing is written in the conversation. */
-  row: ConversationRow | undefined;
-}
-
-const notFound = (): HttpServiceError => new HttpServiceError(404, 'گفت‌وگو پیدا نشد.');
-
-/** The conversation, if this person reads it. Anything else is "not found", or "join first" for whoever arranges the group. */
-function known(db: DatabaseSync, ctx: EffectivePermissionContext, conversationId: unknown): Known {
-  const id = typeof conversationId === 'string' ? conversationId : '';
-  if (!ctx.active || !id.startsWith('cv_')) throw notFound();
-  const spaceId = id.slice(3);
-  const access = spaceAccessFor(db, ctx, spaceId);
-  if (!access.found || conversationIdOfSpace(spaceId) !== id) throw notFound();
-  if (!access.mayRead) throw new HttpServiceError(403, 'برای خواندن گفت‌وگوی این گروه، اول عضو آن شوید.');
-  const row = db.prepare('SELECT id, last_seq, last_message_at_iso FROM conversations WHERE id = ? AND business_id = ?').get(id, ctx.businessId) as
-    | ConversationRow
-    | undefined;
-  return { id, spaceId, access, row };
-}
-
-function mustWrite(conv: Known): void {
-  if (conv.access.archived) throw new HttpServiceError(409, 'این گروه بسته شده است و چیز تازه‌ای در آن نوشته نمی‌شود.');
-  if (!conv.access.mayPost) throw new HttpServiceError(403, 'دنبال‌کنندهٔ گروه فقط می‌خواند.');
-}
-
-function cleanBody(value: unknown): string {
-  if (typeof value !== 'string') throw new HttpServiceError(400, 'متن پیام را بنویسید.');
-  const body = value.trim();
-  if (!body) throw new HttpServiceError(400, 'متن پیام را بنویسید.');
+/** The text of a message. It may be empty only when the message carries a file. */
+function cleanBody(value: unknown, mayBeEmpty = false): string {
+  if (typeof value !== 'string' && !(mayBeEmpty && (value === undefined || value === null))) throw new HttpServiceError(400, 'متن پیام را بنویسید.');
+  const body = typeof value === 'string' ? value.trim() : '';
+  if (!body && !mayBeEmpty) throw new HttpServiceError(400, 'متن پیام را بنویسید.');
   if (body.length > MESSAGE_MAX_CHARS) throw new HttpServiceError(400, 'این پیام بیش از اندازه بلند است.');
   return body;
 }
@@ -125,7 +95,7 @@ function eventOf(row: MessageRow, names: Map<string, string>): ConversationEvent
   }
 }
 
-function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string): ConversationMessage {
+function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string, files: MessageFile[] = []): ConversationMessage {
   const removed = row.removed_at_iso !== null;
   const event = eventOf(row, names);
   return {
@@ -141,6 +111,8 @@ function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string
     replyToSeq: row.reply_to_seq,
     mentionUserIds: removed ? [] : parseIds(row.mentions_json),
     ...(event ? { event } : {}),
+    // Nor is what it carried.
+    files: removed ? [] : files,
     createdAtIso: row.created_at_iso,
     mine: row.author_user_id === myUserId,
   };
@@ -226,9 +198,10 @@ export function readConversation(db: DatabaseSync, actor: LifecycleActor, conver
     }
   }
   const names = namesOf(db, ctx.businessId);
+  const files = filesByMessage(db, ctx.businessId, rows.map((row) => row.id));
   return {
     conversationId: conv.id,
-    messages: rows.map((row) => toMessage(row, names, ctx.userId)),
+    messages: rows.map((row) => toMessage(row, names, ctx.userId, files.get(row.id))),
     lastSeq: conv.row?.last_seq ?? 0,
     lastReadSeq: conv.row ? lastReadOf(db, ctx.businessId, conv.id, ctx.userId) : 0,
     hasEarlier: rows.length > 0 && rows[0].seq > 1,
@@ -241,7 +214,8 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
     const ctx = resolveEffectiveAuthContext(db, actor);
     const conv = known(db, ctx, conversationId);
     mustWrite(conv);
-    const body = cleanBody(input.body);
+    const fileIds = wantedFileIds(input.fileIds);
+    const body = cleanBody(input.body, fileIds.length > 0);
     const clientKey = typeof input.clientKey === 'string' && input.clientKey.trim() ? input.clientKey.trim().slice(0, 80) : null;
     const names = namesOf(db, ctx.businessId);
 
@@ -250,7 +224,7 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
       const sent = db
         .prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND author_user_id = ? AND client_key = ?`)
         .get(conv.id, ctx.businessId, ctx.userId, clientKey) as MessageRow | undefined;
-      if (sent) return toMessage(sent, names, ctx.userId);
+      if (sent) return toMessage(sent, names, ctx.userId, filesByMessage(db, ctx.businessId, [sent.id]).get(sent.id));
     }
 
     let replyToSeq: number | null = null;
@@ -282,7 +256,8 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
       `INSERT INTO conversation_messages (id, business_id, conversation_id, seq, kind, author_user_id, body, reply_to_seq, mentions_json, client_key, created_at_iso)
        VALUES (?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, ?)`
     ).run(id, ctx.businessId, conv.id, seq, ctx.userId, body, replyToSeq, JSON.stringify(mentions), clientKey, nowIso);
-    return toMessage(messageRow(db, ctx.businessId, id)!, names, ctx.userId);
+    attachFiles(db, { businessId: ctx.businessId, conversationId: conv.id, userId: ctx.userId, messageId: id, nowIso }, fileIds);
+    return oneMessage(db, ctx.businessId, id, names, ctx.userId);
   });
 }
 
@@ -290,6 +265,9 @@ const messageRow = (db: DatabaseSync, businessId: string, messageId: unknown): M
   db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE id = ? AND business_id = ?`).get(String(messageId ?? ''), businessId) as
     | MessageRow
     | undefined;
+
+const oneMessage = (db: DatabaseSync, businessId: string, messageId: string, names: Map<string, string>, myUserId: string): ConversationMessage =>
+  toMessage(messageRow(db, businessId, messageId)!, names, myUserId, filesByMessage(db, businessId, [messageId]).get(messageId));
 
 /** A message this person may read, with its conversation. One they may not read is "not found", whoever they are. */
 function knownMessage(db: DatabaseSync, ctx: EffectivePermissionContext, messageId: unknown): { message: MessageRow; conv: Known } {
@@ -329,7 +307,7 @@ export function editMessageTx(db: DatabaseSync, actor: LifecycleActor, messageId
       db.prepare('UPDATE conversation_messages SET body = ?, edited_at_iso = ? WHERE id = ? AND business_id = ?').run(body, nowIso, message.id, ctx.businessId);
       markConversationChanged(message.conversation_id);
     }
-    return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
+    return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
   });
 }
 
@@ -344,7 +322,7 @@ export function removeMessageTx(db: DatabaseSync, actor: LifecycleActor, message
       db.prepare("UPDATE conversation_messages SET body = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(nowIso, message.id, ctx.businessId);
       markConversationChanged(message.conversation_id);
     }
-    return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
+    return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
   });
 }
 

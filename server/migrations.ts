@@ -2159,6 +2159,50 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // Work OS stage C: files that go with a message (pictures, recordings, papers). A file arrives in
+    // pieces, so a broken connection loses one piece and not the file; it belongs to one message, and
+    // is handed out only to whoever may read that message. Its bytes are kept here, beside its row:
+    // no name that a sender chose ever becomes a path on the disk.
+    id: 66,
+    name: '066_conversation_files',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS collab_files (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          message_id TEXT,
+          position INTEGER NOT NULL DEFAULT 0,
+          uploader_user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          mime TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL DEFAULT 'file',
+          voice INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER,
+          chunk_count INTEGER NOT NULL,
+          sha256 TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          client_key TEXT,
+          created_at_iso TEXT NOT NULL,
+          completed_at_iso TEXT,
+          attached_at_iso TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_collab_files_message ON collab_files(message_id) WHERE message_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_collab_files_waiting ON collab_files(business_id, uploader_user_id) WHERE message_id IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_collab_files_key
+          ON collab_files(conversation_id, uploader_user_id, client_key) WHERE client_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS collab_file_chunks (
+          file_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          idx INTEGER NOT NULL,
+          bytes BLOB NOT NULL,
+          PRIMARY KEY (file_id, idx)
+        );
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

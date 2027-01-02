@@ -14,6 +14,12 @@ const MAX_UNPACKED_BYTES = 400 * 1024 * 1024;
 
 /** Everything else is in the file. These hold no business data: sign-ins, retry answers and bookkeeping of the app itself. */
 export const NOT_IN_BACKUP = new Set(tablesOfClass('system'));
+/**
+ * The bytes of files sent in conversations. They are not text and can be many times the size of all the
+ * rest, so a backup holds which files there were (name, size, message) and not the files themselves;
+ * the backup screen says so, and a file whose bytes are not here answers "not in this installation".
+ */
+export const BYTES_NOT_IN_BACKUP = new Set(['collab_file_chunks']);
 /** What a person and the assistant told each other is theirs, so a backup holds only what belongs to whoever made it. */
 export const PRIVATE_TO_USER = new Set(tablesOfClass('private_personal'));
 
@@ -45,7 +51,7 @@ export interface RestoreResult {
 const tableNames = (db: DatabaseSync): string[] =>
   (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>)
     .map((t) => t.name)
-    .filter((name) => !NOT_IN_BACKUP.has(name));
+    .filter((name) => !NOT_IN_BACKUP.has(name) && !BYTES_NOT_IN_BACKUP.has(name));
 const columnNames = (db: DatabaseSync, table: string): string[] =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 const ownerColumn = (table: string): string => (table === 'businesses' ? 'id' : 'business_id');

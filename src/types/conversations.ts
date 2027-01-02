@@ -5,6 +5,45 @@
  */
 export const MESSAGE_MAX_CHARS = 4000;
 
+/** The largest file a message carries, how it travels (in pieces, so a broken connection loses one piece), and how many go with one message. */
+export const FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const FILE_CHUNK_BYTES = 256 * 1024;
+export const MESSAGE_MAX_FILES = 10;
+
+/** Decided by the server from the bytes of the file, never from what the sender called it. */
+export type MessageFileKind = 'image' | 'audio' | 'video' | 'file';
+
+export interface MessageFile {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  kind: MessageFileKind;
+  /** Of a recording, as its sender measured it. */
+  durationMs: number | null;
+}
+
+/** A file on its way to the server: which pieces have arrived, so sending goes on from where it stopped. */
+export interface UploadTicket {
+  id: string;
+  chunkBytes: number;
+  chunkCount: number;
+  /** Numbers of the pieces the server holds, from 0. */
+  have: number[];
+  /** All of it arrived and was accepted; it can go with a message. */
+  ready: boolean;
+}
+
+export interface NewUpload {
+  name: unknown;
+  size: unknown;
+  /** A recording made in the app, to be played in place. */
+  voice?: unknown;
+  durationMs?: unknown;
+  /** Made once by the sender's device for each file, so asking again starts no second one. */
+  clientKey?: unknown;
+}
+
 /** Things that happened to the group itself, said in its conversation so nobody joins or leaves unseen. */
 export const CONVERSATION_EVENT_TYPES = ['joined', 'added', 'left', 'removed', 'closed', 'reopened'] as const;
 export type ConversationEventType = (typeof CONVERSATION_EVENT_TYPES)[number];
@@ -33,6 +72,8 @@ export interface ConversationMessage {
   replyToSeq: number | null;
   mentionUserIds: string[];
   event?: ConversationEvent;
+  /** What was sent with the message. Nothing once the message is taken back. */
+  files: MessageFile[];
   createdAtIso: string;
   mine: boolean;
 }
@@ -67,6 +108,8 @@ export interface NewMessage {
   body: unknown;
   replyToSeq?: unknown;
   mentionUserIds?: unknown;
+  /** Files that have fully arrived (`UploadTicket.ready`) and go with this message. With one or more, the text may be empty. */
+  fileIds?: unknown;
   /** Made once by the sender's device for each message, so sending again makes no second message. */
   clientKey?: unknown;
 }

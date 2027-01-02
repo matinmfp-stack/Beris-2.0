@@ -148,7 +148,35 @@ C-3, the screen (done):
   foot of the log counts them and leads down; reading is told to the server when the reader is there.
 
 Left of C-3: the handoff board still stands under the groups page; stages D and E decide its place.
-Next: C-4 files (a: the store and its doors, b: attaching on the screen, c: voice), C-5 direct and
+
+C-4 (a), the file store (done; `server/services/conversationFiles.ts`, migration 066):
+- A file travels in pieces of 256 KB (25 MB a file, ten files a message). The screen asks which
+  pieces arrived and sends the rest; the same start asked twice is one file.
+- Bytes are kept in the database beside the file's row (`collab_file_chunks`). No name chosen by a
+  sender is ever a path. The name is kept for showing only, cleaned of folders and unseen characters.
+- What a file is, is read by the server from its first bytes and must agree with the ending of its
+  name. Accepted: pictures, recordings, films, PDF, Word, Excel, PowerPoint, plain text and csv.
+  Programs, pages, svg, packed folders and anything unknown are refused, and a file whose bytes
+  disagree with its name is thrown away at once. There is no virus scan; an old Word or Excel file can
+  carry macros. This is said to the owner, not hidden.
+- A file belongs to one message of its own sender: fully arrived, the author's, in this conversation,
+  not sent before. A message with a file may have no text.
+- Handing out is asked at every request (`openFile`): same business, file complete, tied to a message
+  that was not taken back, and the asker reads the group now. Anybody else gets "not found": whoever
+  runs the business without being a member, a colleague outside, another business, an account turned
+  off, a person taken out a moment ago.
+- A file leaves as something to keep: attachment, `nosniff`, `no-store`, and a policy that lets it run
+  nothing. The screen fetches it with the sign-in and shows it from the browser's memory.
+- Limits: 30 starts a minute a person, 20 unsent files a person, unfinished files older than a day
+  are swept, 2 GB a business (`BERIS_FILES_QUOTA_MB`).
+- All doors are under `/api/conversations`, so a travelling file moves nobody's screen; the message
+  that carries it moves `talk` for the group's people only.
+- The bytes are **not** in a full backup (names, sizes and messages are); the backup screen says so,
+  and a file whose bytes are not in an installation answers 410. Whether a backup should hold them is
+  the owner's decision.
+- Access is asked in one place for messages and files: `server/services/conversationAccess.ts`.
+
+Next: C-4 (b) attaching on the screen with real progress and retry, (c) voice; C-5 direct and
 record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)

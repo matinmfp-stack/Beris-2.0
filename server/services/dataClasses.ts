@@ -24,6 +24,7 @@ export const DATA_CLASS: Readonly<Record<string, DataClass>> = Object.fromEntrie
     'ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories',
   ]),
   ...of('shared_team', [
+    'collab_file_chunks', 'collab_files',
     'conversation_message_revisions', 'conversation_messages', 'conversation_reads', 'conversations',
     'work_pods', 'work_space_members',
   ]),

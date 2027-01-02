@@ -4,7 +4,7 @@ import { asksForName, dayWords, eventWords, firstNewSeq, mentionIdsIn, mergeMess
 
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'سارا', body: `پیام ${seq}`, removed: false, edited: false,
-  replyToSeq: null, mentionUserIds: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
+  replyToSeq: null, mentionUserIds: [], files: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
 });
 const event = (type: ConversationEvent['type'], over: Partial<ConversationEvent> = {}): ConversationEvent => ({
   type, userId: 'u2', userName: 'سارا', byUserId: 'u1', byName: 'رضا', ...over,

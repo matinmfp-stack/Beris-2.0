@@ -59,3 +59,8 @@ it('a failed download is reported, never saved as if it were a backup', async ()
   expect((await screen.findByRole('alert')).textContent).toContain('نشست شما پایان');
   expect(click).not.toHaveBeenCalled();
 });
+
+it('says what is not in the file, so nobody counts on it for the files of conversations', () => {
+  render(<BackupSection token="t" onRestored={async () => {}} />);
+  expect(screen.getByText(/فایل‌های فرستاده‌شده در گفت‌وگوها .* در فایل نیست/)).toBeTruthy();
+});

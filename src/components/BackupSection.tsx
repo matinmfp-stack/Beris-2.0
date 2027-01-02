@@ -39,8 +39,8 @@ export function BackupSection({
       </div>
       <p className="text-sm text-[var(--text-secondary)]">
         {t(
-          'همهٔ اطلاعات این کسب‌وکار در یک فایل ذخیره می‌شود. هر کس فایل را داشته باشد حساب‌ها را می‌بیند؛ آن را جای امنی بیرون از این کامپیوتر نگه دارید. رمزها و گفتگوی همکاران با دستیار در فایل نیست.',
-          'Everything in this business goes into one file. Whoever has it can read the accounts, so keep it somewhere safe off this computer. Passwords and your team’s chats with the assistant are not in it.'
+          'همهٔ اطلاعات این کسب‌وکار در یک فایل ذخیره می‌شود. هر کس فایل را داشته باشد حساب‌ها را می‌بیند؛ آن را جای امنی بیرون از این کامپیوتر نگه دارید. رمزها، گفتگوی همکاران با دستیار و فایل‌های فرستاده‌شده در گفت‌وگوها (عکس، صدا، سند) در فایل نیست.',
+          'Everything in this business goes into one file. Whoever has it can read the accounts, so keep it somewhere safe off this computer. Passwords, your team’s chats with the assistant, and files sent in conversations (pictures, recordings, documents) are not in it.'
         )}
       </p>
       <button
