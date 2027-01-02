@@ -283,6 +283,8 @@ function scheduleIdle(callback: () => void): void {
 
 import { HttpJsonError, safeReadJson } from './lib/http.ts';
 import { talkTotals, type TalkTotals } from './lib/conversationView.ts';
+import { TalkContext, type TalkSession } from './contexts/TalkContext.tsx';
+import type { ConversationSummary } from './types/conversations.ts';
 import { watchWorkspace } from './lib/liveWorkspace.ts';
 import {
   createIdempotencyKey,
@@ -776,19 +778,32 @@ export default function App() {
   const [talkMark, setTalkMark] = useState<string | undefined>(undefined);
   // What is new in all the groups this person reads: the menu and the phone bar count it on every page.
   const [talkNews, setTalkNews] = useState<TalkTotals>({ groups: 0, unread: 0, mentions: 0 });
+  // The same list, kept whole: the «گفت‌وگو» button on a customer, an invoice, goods or a task shows what is new about it.
+  const [talkList, setTalkList] = useState<ConversationSummary[]>([]);
+  // Moved by a screen that has just read something, so the counts are asked again without waiting for the pulse.
+  const [talkAsked, setTalkAsked] = useState(0);
   useEffect(() => {
     if (!token) {
       setTalkNews({ groups: 0, unread: 0, mentions: 0 });
+      setTalkList([]);
       return;
     }
     const controller = new AbortController();
-    fetchApiJson<{ conversations?: Array<{ unread: number; mentions: number }> }>({ url: '/api/conversations', token, signal: controller.signal })
+    fetchApiJson<{ conversations?: ConversationSummary[] }>({ url: '/api/conversations', token, signal: controller.signal })
       .then((got) => {
-        if (!controller.signal.aborted) setTalkNews(talkTotals(got.conversations ?? []));
+        if (controller.signal.aborted) return;
+        const list = got.conversations ?? [];
+        setTalkList(list);
+        setTalkNews(talkTotals(list));
       })
       .catch(() => undefined); // The count is asked again with the next thing said.
     return () => controller.abort();
-  }, [token, talkMark]);
+  }, [token, talkMark, talkAsked]);
+  const myUserId = currentUser?.id;
+  const talkSession = useMemo<TalkSession | null>(
+    () => (token && myUserId ? { token, myUserId, talk: talkMark, list: talkList, refresh: () => setTalkAsked((n) => n + 1) } : null),
+    [token, myUserId, talkMark, talkList]
+  );
   useEffect(() => {
     if (!token) return;
     return watchWorkspace({
@@ -2193,6 +2208,7 @@ export default function App() {
     <I18nContext.Provider value={i18n}>
       <SaleCreditContext.Provider value={saleCreditSource}>
       <MotionConfig reducedMotion="user">
+        <TalkContext.Provider value={talkSession}>
         <WorkspaceProvider
           activeUser={activeUserValue!}
           activeRoleId={effectiveRoleId}
@@ -3788,6 +3804,7 @@ export default function App() {
 
           {/* Live workspace notifications & undo actions flow through the bottom Dynamic Island. */}
         </WorkspaceProvider>
+        </TalkContext.Provider>
       </MotionConfig>
       </SaleCreditContext.Provider>
     </I18nContext.Provider>

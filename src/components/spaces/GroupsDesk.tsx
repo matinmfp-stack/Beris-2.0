@@ -13,8 +13,9 @@ import {
   type GroupDraft,
   type GroupRow,
 } from '../../lib/groupDesk.ts';
-import { talkTotals, type TalkTotals } from '../../lib/conversationView.ts';
+import { DIRECT_TALK_WORDS, talkTotals, type TalkTotals } from '../../lib/conversationView.ts';
 import { directRows, type DirectRow } from '../../lib/directTalk.ts';
+import { recordRows, type RecordRow } from '../../lib/recordTalk.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import { conversationIdOfSpace, type ConversationSummary } from '../../types/conversations.ts';
 import {
@@ -33,6 +34,8 @@ import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
 import { DirectTalkList, NewDirectSheet } from './DirectTalks.tsx';
 import { GroupConversation } from './GroupConversation.tsx';
+import { RecordTalkBody, RecordTalkList } from './RecordTalks.tsx';
+import { TalkBadge } from './TalkRows.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
 const MAIN_BUTTON = 'min-h-11 cursor-pointer rounded-full bg-[var(--brand-primary)] px-5 text-[13px] font-semibold text-white disabled:opacity-50';
@@ -98,12 +101,15 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const [news, setNews] = useState<ReadonlyMap<string, { unread: number; mentions: number }>>(new Map());
   /** Which side of the open group is shown; another group opens on its conversation again. */
   const [sideOf, setSideOf] = useState<{ id: string | null; side: 'talk' | 'people' }>({ id: null, side: 'talk' });
-  /** What I write with one or a few colleagues, outside any group. */
+  /** What I read outside any group: with one or a few colleagues, and about a customer, an invoice, goods or a task. */
   const [talks, setTalks] = useState<ConversationSummary[]>([]);
   /** The one of them that is open; while it is, no group is shown beside the list. */
   const [directId, setDirectId] = useState<string | null>(null);
   const [phoneDirectOpen, setPhoneDirectOpen] = useState(false);
   const [directSheet, setDirectSheet] = useState(false);
+  /** The record conversation that is open; like a direct one, it takes the place of the group beside the list. */
+  const [recordKey, setRecordKey] = useState<string | null>(null);
+  const [phoneRecordOpen, setPhoneRecordOpen] = useState(false);
   const makeKey = useRef(createIdempotencyKey());
 
   const load = useCallback(
@@ -136,8 +142,8 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         const got = await fetchApiJson<{ conversations: ConversationSummary[] }>({ url: '/api/conversations', token, signal });
         if (signal?.aborted) return;
         const list = got.conversations ?? [];
-        // A direct conversation has no group: it has its own list under the groups.
-        setTalks(list.filter((c) => c.kind === 'direct'));
+        // What has no group has its own lists under the groups.
+        setTalks(list.filter((c) => c.kind !== 'space'));
         setNews(new Map(list.flatMap((c) => (c.spaceId !== null ? [[c.spaceId, { unread: c.unread, mentions: c.mentions }] as const] : []))));
         onNewsRef.current?.(talkTotals(list));
       } catch {
@@ -163,6 +169,11 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const allDirects = useMemo(() => directRows(talks, myUserId), [talks, myUserId]);
   const shownDirects = useMemo(() => directRows(talks, myUserId, typed), [talks, myUserId, typed]);
   const chosenDirect = allDirects.find((d) => d.id === directId) ?? null;
+  const allRecords = useMemo(() => recordRows(talks), [talks]);
+  const shownRecords = useMemo(() => recordRows(talks, typed), [talks, typed]);
+  const chosenRecord = allRecords.find((r) => r.id === recordKey) ?? null;
+  /** A conversation outside the groups is open beside the list. */
+  const aside = chosenDirect !== null || chosenRecord !== null;
   // What the page shows under the list follows the open group; on a phone, before any is pressed, the first of the list.
   const shownKey = chosenKey ?? view.open[0]?.space.id ?? null;
   useEffect(() => {
@@ -223,11 +234,18 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const pick = (space: Space) => {
     setChosenId(space.id);
     setDirectId(null);
+    setRecordKey(null);
     if (!wide) setPhoneOpen(true);
   };
   const pickDirect = (row: DirectRow) => {
     setDirectId(row.id);
+    setRecordKey(null);
     if (!wide) setPhoneDirectOpen(true);
+  };
+  const pickRecord = (row: RecordRow) => {
+    setRecordKey(row.id);
+    setDirectId(null);
+    if (!wide) setPhoneRecordOpen(true);
   };
   /** The conversation with these colleagues: the server gives the one they have, or a new one. */
   const startDirect = async (userIds: string[]) => {
@@ -235,14 +253,14 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     const made = got.conversation;
     setTalks((now) => (now.some((c) => c.id === made.id) ? now.map((c) => (c.id === made.id ? made : c)) : [made, ...now]));
     setDirectId(made.id);
+    setRecordKey(null);
     setDirectSheet(false);
     if (!wide) setPhoneDirectOpen(true);
   };
 
   const row = ({ space, about, mine }: GroupRow) => {
-    const isChosen = wide && !chosenDirect && chosen?.id === space.id;
+    const isChosen = wide && !aside && chosen?.id === space.id;
     const fresh = news.get(space.id);
-    const count = fresh && fresh.unread > 0 ? formatNumberFa(fresh.unread) : null;
     return (
       <li
         key={space.id}
@@ -265,15 +283,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
           </button>
           <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">{about}</div>
         </div>
-        {fresh && count && (
-          <span
-            role="img"
-            aria-label={fresh.mentions > 0 ? `${count} پیام تازه، از شما نام برده‌اند` : `${count} پیام تازه`}
-            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[var(--brand-primary)] px-1.5 text-[12px] font-semibold leading-none text-white tabular-nums"
-          >
-            {`${fresh.mentions > 0 ? '@ ' : ''}${fresh.unread > 99 ? `${formatNumberFa(99)}+` : count}`}
-          </span>
-        )}
+        {fresh && <TalkBadge unread={fresh.unread} mentions={fresh.mentions} />}
         <span className={`${CHIP} text-[var(--text-secondary)] ${space.my.role ? 'bg-[var(--bg-surface-muted)]' : 'border border-dashed border-[var(--border-control)]'}`}>
           {mine}
         </span>
@@ -468,7 +478,20 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       talk={talk}
       onRead={() => void loadNews()}
       logClassName={logClassName}
-      direct
+      words={DIRECT_TALK_WORDS}
+    />
+  );
+
+  const recordBody = (row: RecordRow, logClassName: string) => (
+    <RecordTalkBody
+      key={row.id}
+      token={token}
+      myUserId={myUserId}
+      type={row.record.type}
+      id={row.record.id}
+      talk={talk}
+      onRead={() => void loadNews()}
+      logClassName={logClassName}
     />
   );
 
@@ -511,7 +534,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
           <input
             type="search"
             aria-label="جست‌وجو در گروه‌ها و گفت‌وگوها"
-            placeholder="نام گروه یا نام همکار"
+            placeholder="نام گروه، همکار، مشتری یا کالا"
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
             className="min-h-11 w-full rounded-full border border-[var(--border-control)] bg-[var(--bg-surface)] ps-10 pe-4 text-[14px] outline-none focus:border-[var(--brand-primary)]"
@@ -519,7 +542,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         </label>
       )}
 
-      <div className={wide && (chosen || chosenDirect) ? 'grid grid-cols-[minmax(240px,320px)_minmax(0,1fr)] items-start gap-4' : ''}>
+      <div className={wide && (chosen || aside) ? 'grid grid-cols-[minmax(240px,320px)_minmax(0,1fr)] items-start gap-4' : ''}>
         <div className="space-y-3">
           <div className="soft-card space-y-0.5 p-2">
             {spaces !== null && total === 0 && !problem && (
@@ -564,7 +587,22 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
               onStart={() => setDirectSheet(true)}
             />
           )}
+
+          {/* Shown once somebody has written about a record this person follows; it starts on the record's own screen. */}
+          {allRecords.length > 0 && !(typed.trim() !== '' && shownRecords.length === 0) && (
+            <RecordTalkList rows={shownRecords} chosenId={wide ? (chosenRecord?.id ?? null) : null} onPick={pickRecord} />
+          )}
         </div>
+
+        {wide && chosenRecord && (
+          <section aria-label={`گفت‌وگو دربارهٔ ${chosenRecord.title}`} className="soft-card space-y-3 p-4">
+            <div className="min-w-0">
+              <h3 title={chosenRecord.title} className="truncate text-[16px] font-bold">{chosenRecord.title}</h3>
+              <p className="text-[12px] leading-5 text-[var(--text-secondary)]">{chosenRecord.about}</p>
+            </div>
+            {recordBody(chosenRecord, 'max-h-[max(220px,calc(100dvh-29rem))] min-h-[180px]')}
+          </section>
+        )}
 
         {wide && chosenDirect && (
           <section aria-label={`گفت‌وگو با ${chosenDirect.title}`} className="soft-card space-y-3 p-4">
@@ -576,7 +614,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
           </section>
         )}
 
-        {wide && !chosenDirect && chosen && (
+        {wide && !aside && chosen && (
           <section aria-label={`گروه ${chosen.name}`} className="soft-card space-y-3 p-4">
             <div className="flex items-center justify-between gap-3">
               <h3 className="min-w-0 truncate text-[16px] font-bold">{chosen.name}</h3>
@@ -591,6 +629,11 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       {!wide && chosenDirect && (
         <GlassSheet open={phoneDirectOpen} title={chosenDirect.title} subtitle={chosenDirect.about} onClose={() => setPhoneDirectOpen(false)}>
           {phoneDirectOpen && directBody(chosenDirect, 'max-h-[46dvh] min-h-[160px]')}
+        </GlassSheet>
+      )}
+      {!wide && chosenRecord && (
+        <GlassSheet open={phoneRecordOpen} title={chosenRecord.title} subtitle={chosenRecord.about} onClose={() => setPhoneRecordOpen(false)}>
+          {phoneRecordOpen && recordBody(chosenRecord, 'max-h-[46dvh] min-h-[160px]')}
         </GlassSheet>
       )}
       <NewDirectSheet open={directSheet} colleagues={others} onClose={() => setDirectSheet(false)} onStart={startDirect} />

@@ -252,7 +252,23 @@ C-5 (c-1), the conversation of a record, on the server (done; `server/services/r
 Left of C-5 (c-1): no way to stop following; the list looks at a person's sixty latest record
 conversations; the conversation of a deleted record stays stored and unreachable.
 
-Next: C-5 (c-2) the conversation on the record's own screen and in the groups page, C-6 reactions, pins, search.
+C-5 (c-2), the conversation of a record, on screen (done; `src/components/spaces/RecordTalks.tsx`):
+- One button, "گفت‌وگو", in six places: the card and the page of a customer or supplier, the page of a
+  product, the invoice sheet beside the list, the invoice panel and the task panel. It carries the
+  count of what is new on that record, fed from one list the app already holds (`TalkContext`), so a
+  button asks the server nothing until it is pressed.
+- On a page the conversation opens in a sheet drawn at the end of the page (a portal): opened from a
+  card that sticks while the list scrolls, the sheet stayed under the bar at the top. Inside the
+  frosted side panels it opens in place under the button, because such a panel confines a fixed sheet.
+- The screen is the group conversation with the words handed in (`words`), and one line above it says
+  who reads: every colleague who may see the record. "Not for you" and "not there" are the same
+  sentence, with no box to write in and nothing to retry.
+- The groups page lists these conversations as a third part, found by the same search.
+Left of C-5 (c-2): no button on the goods card beside the list; with many groups the part sits far
+down the page; a seller has no goods page in the menu and reaches a product's conversation only from
+the groups page.
+
+Next: C-6 reactions, pins, bookmarks, search, moving a message with its source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

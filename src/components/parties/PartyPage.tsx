@@ -16,7 +16,8 @@ import { DateInput } from '../forms/DateInput.tsx';
 import { MoneyInput } from '../forms/MoneyInput.tsx';
 import { goToUnreadNumber } from '../forms/TypedNumberInput.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
-import { PartyButtons, PartyFollowUp, PartyMoney, PartyWho } from './PartyCard.tsx';
+import { RecordTalkButton } from '../spaces/RecordTalks.tsx';
+import { PartyButtons, PartyFollowUp, PartyMoney, PartyWho, TALK_BUTTON } from './PartyCard.tsx';
 
 const money = (rial: number) => formatToman(rial, { withUnit: false });
 const QUIET = 'text-[var(--text-secondary)]';
@@ -478,6 +479,7 @@ export function PartyPage({
         <DebtAge balance={balance} owed={owed} />
         <div className="flex flex-wrap items-center gap-2">
           <PartyButtons balance={balance} may={may} onSettle={onSettle} onEdit={onEdit}>
+            <RecordTalkButton type="party" id={party.id} label={party.name} className={TALK_BUTTON} />
             {balance && (
               <button type="button" onClick={() => onInspectTrace(balance.trace)} className="min-h-11 cursor-pointer rounded-full px-3 text-[13px] font-medium text-[var(--brand-primary)] lg:min-h-10">
                 این مبلغ از کجاست؟

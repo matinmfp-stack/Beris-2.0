@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, AtSign, Check, Mic, Paperclip, Pencil, Reply, Trash
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
+  GROUP_TALK_WORDS,
   asksForName,
   eventWords,
   firstNewSeq,
@@ -12,6 +13,7 @@ import {
   timeWords,
   withDays,
   withName,
+  type TalkWords,
 } from '../../lib/conversationView.ts';
 import { FileUrls } from '../../lib/fileUpload.ts';
 import { durationWords } from '../../lib/messageFiles.ts';
@@ -50,8 +52,8 @@ export interface GroupConversationProps {
   readOnlyWhy?: string;
   /** Height of the part that scrolls. */
   logClassName?: string;
-  /** A conversation of a few colleagues, not of a group: only its words differ. */
-  direct?: boolean;
+  /** The words that differ between a group, a few colleagues and a record; a group's when not given. */
+  words?: TalkWords;
 }
 
 /**
@@ -67,7 +69,7 @@ export function GroupConversation({
   onRead,
   readOnlyWhy,
   logClassName = 'max-h-[min(58dvh,560px)] min-h-[180px]',
-  direct = false,
+  words = GROUP_TALK_WORDS,
 }: GroupConversationProps) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -541,7 +543,7 @@ export function GroupConversation({
       <div
         ref={logRef}
         role="log"
-        aria-label={direct ? 'گفت‌وگو با همکار' : 'گفت‌وگوی گروه'}
+        aria-label={words.log}
         aria-busy={loading}
         tabIndex={0}
         onScroll={() => {
@@ -552,7 +554,7 @@ export function GroupConversation({
         {loading && <p className="p-8 text-center text-[13px] text-[var(--text-secondary)]">گفت‌وگو می‌آید…</p>}
         {!loading && messages.length === 0 && !problem?.again && (
           <div className="space-y-1 p-8 text-center text-[14px] text-[var(--text-secondary)]">
-            <p>{direct ? 'هنوز چیزی در این گفت‌وگو گفته نشده است.' : 'هنوز چیزی در این گروه گفته نشده است.'}</p>
+            <p>{words.empty}</p>
             {mayPost && <p className="text-[13px]">اولین پیام را شما بنویسید.</p>}
           </div>
         )}
@@ -635,7 +637,7 @@ export function GroupConversation({
             </div>
           )}
           {namesOpen && !editing && (
-            <div role="listbox" aria-label={direct ? 'افراد این گفت‌وگو' : 'همکاران گروه'} className="flex flex-wrap gap-1.5 rounded-2xl bg-[var(--bg-surface-muted)] p-2">
+            <div role="listbox" aria-label={words.names} className="flex flex-wrap gap-1.5 rounded-2xl bg-[var(--bg-surface-muted)] p-2">
               {others.map((p) => (
                 <button
                   key={p.userId}

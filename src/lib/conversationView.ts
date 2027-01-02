@@ -29,6 +29,25 @@ export function eventWords(event: ConversationEvent): string {
   }
 }
 
+/** The few words of a conversation that depend on what it belongs to: a group, a few colleagues, one record. */
+export interface TalkWords {
+  /** The name of the part that holds what was said. */
+  log: string;
+  /** Said while nothing has been written. */
+  empty: string;
+  /** The name of the list of people who can be named in a message. */
+  names: string;
+}
+
+export const GROUP_TALK_WORDS: TalkWords = { log: 'گفت‌وگوی گروه', empty: 'هنوز چیزی در این گروه گفته نشده است.', names: 'همکاران گروه' };
+export const DIRECT_TALK_WORDS: TalkWords = { log: 'گفت‌وگو با همکار', empty: 'هنوز چیزی در این گفت‌وگو گفته نشده است.', names: 'افراد این گفت‌وگو' };
+/** `what` is the server's word for the kind of record: customer, invoice, goods, task. */
+export const recordTalkWords = (what: string): TalkWords => ({
+  log: `گفت‌وگوی این ${what}`,
+  empty: `هنوز کسی دربارهٔ این ${what} چیزی ننوشته است.`,
+  names: `همکارانی که این ${what} را می‌بینند`,
+});
+
 /** The day of a message as people say it, taken as the day is in Tehran. */
 export function dayWords(iso: string, now: Date = new Date()): string {
   const day = todayIsoDate(new Date(iso));

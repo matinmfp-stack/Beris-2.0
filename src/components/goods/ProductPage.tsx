@@ -9,6 +9,7 @@ import { shortDate } from '../../lib/invoiceList.ts';
 import { marginOf, percentFa } from '../../lib/productDraft.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { ListPager, usePagedList } from '../os/ListPager.tsx';
+import { RecordTalkButton } from '../spaces/RecordTalks.tsx';
 import { LINE, MovementRow, QUIET, STOCK_CLASS, StockFacts, TradeFacts, count, hasTradeFacts, money, useProductFacts } from './productFacts.tsx';
 
 interface ProductPageProps {
@@ -153,10 +154,13 @@ export function ProductPage({ product, workspace, onBack, onEdit, onAdjust, adju
           <ArrowRight className="size-4" aria-hidden />
           <span>بازگشت به فهرست کالاها</span>
         </button>
-        <button type="button" onClick={onEdit} className={`${bar} bg-[var(--brand-primary)] font-semibold text-white`}>
-          <Edit3 className="size-3.5" aria-hidden />
-          <span>ویرایش کالا</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <RecordTalkButton type="product" id={product.id} label={product.name} className={`${bar} border border-[var(--border-hairline)] bg-[var(--bg-surface)]`} />
+          <button type="button" onClick={onEdit} className={`${bar} bg-[var(--brand-primary)] font-semibold text-white`}>
+            <Edit3 className="size-3.5" aria-hidden />
+            <span>ویرایش کالا</span>
+          </button>
+        </div>
       </div>
 
       {note}

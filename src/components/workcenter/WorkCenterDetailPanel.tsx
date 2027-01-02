@@ -25,6 +25,7 @@ import type {
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { SaleCreditLine } from '../os/SaleCreditLine.tsx';
+import { RecordTalkInline } from '../spaces/RecordTalks.tsx';
 import { ApprovalDocument } from './ApprovalDocument.tsx';
 import { PurchaseDifference } from './PurchaseDifference.tsx';
 
@@ -229,6 +230,9 @@ export function WorkCenterDetailPanel({
                   </div>
                 )}
               </section>
+
+              {/* What colleagues wrote about this task; it opens here, in the panel. */}
+              <RecordTalkInline key={item.task.id} type="task" id={item.task.id} />
 
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
                 <div className="text-[12px] font-semibold text-[var(--text-secondary)]">

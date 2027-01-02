@@ -241,7 +241,8 @@ describe('starting a conversation with a colleague', () => {
     fireEvent.click(start);
     const pane = await screen.findByRole('region', { name: 'گفت‌وگو با سارا' });
     expect(calls.filter((c) => c.url === '/api/conversations/direct').map((c) => c.body)).toEqual([{ userIds: ['u3'] }]);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    // The sheet leaves with a short movement, so it is waited for.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(within(talkRows()[0]).getByRole('button', { name: 'سارا' })).toBeTruthy();
     expect(talkRows()[0].getAttribute('aria-current')).toBe('true');
     expect(await within(pane).findByRole('textbox', { name: 'پیام شما' })).toBeTruthy();

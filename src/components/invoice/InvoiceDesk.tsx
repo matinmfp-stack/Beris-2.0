@@ -24,6 +24,7 @@ import {
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { SourceTraceButton } from '../SourceTraceButton.tsx';
+import { RecordTalkButton } from '../spaces/RecordTalks.tsx';
 import { Sheet, SHEET_WORDS } from './InvoiceSheet.tsx';
 import { PriceChangeNote } from './PriceChangeNote.tsx';
 
@@ -399,6 +400,12 @@ function ChosenInvoice({
         <button type="button" onClick={onOpen} className="min-h-10 flex-1 cursor-pointer rounded-full border border-[var(--border-control)] bg-[var(--bg-surface-solid)] px-5 text-[13px] font-medium">
           همهٔ جزئیات
         </button>
+        <RecordTalkButton
+          type="invoice"
+          id={inv.id}
+          label={`${words.title} ${inv.number}`}
+          className="min-h-10 flex-1 cursor-pointer rounded-full border border-[var(--border-control)] bg-[var(--bg-surface-solid)] px-5 text-[13px] font-medium"
+        />
         {trace}
       </div>
 

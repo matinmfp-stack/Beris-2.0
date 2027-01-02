@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { roleLabelFa } from '../../engine/auditText.ts';
-import { createPersianMatcher, formatNumberFa } from '../../engine/persian.ts';
+import { createPersianMatcher } from '../../engine/persian.ts';
 import { newDirectProblem, type DirectRow } from '../../lib/directTalk.ts';
 import type { SpaceColleague } from '../../types/spaces.ts';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
+import { TalkRows } from './TalkRows.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
 const MAIN_BUTTON = 'min-h-11 cursor-pointer rounded-full bg-[var(--brand-primary)] px-5 text-[13px] font-semibold text-white disabled:opacity-50';
@@ -44,45 +45,7 @@ export function DirectTalkList({
       {rows.length === 0 ? (
         <p className="px-3 py-4 text-[13px] leading-6 text-[var(--text-secondary)]">هنوز با همکاری گفت‌وگو نکرده‌اید.</p>
       ) : (
-        <ul aria-label="گفت‌وگوهای من با همکاران" className="space-y-0.5">
-          {rows.map((row) => {
-            const isChosen = chosenId === row.id;
-            const count = row.unread > 0 ? formatNumberFa(row.unread) : null;
-            return (
-              <li
-                key={row.id}
-                aria-current={isChosen ? 'true' : undefined}
-                onClick={() => onPick(row)}
-                className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors ${
-                  isChosen ? 'bg-[var(--brand-primary-soft)]' : 'hover:bg-[var(--bg-surface-muted)]'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onPick(row);
-                    }}
-                    className="block max-w-full cursor-pointer truncate text-start text-[14px] font-semibold"
-                  >
-                    {row.title}
-                  </button>
-                  <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">{row.about}</div>
-                </div>
-                {count && (
-                  <span
-                    role="img"
-                    aria-label={row.mentions > 0 ? `${count} پیام تازه، از شما نام برده‌اند` : `${count} پیام تازه`}
-                    className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[var(--brand-primary)] px-1.5 text-[12px] font-semibold leading-none text-white tabular-nums"
-                  >
-                    {`${row.mentions > 0 ? '@ ' : ''}${row.unread > 99 ? `${formatNumberFa(99)}+` : count}`}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <TalkRows label="گفت‌وگوهای من با همکاران" rows={rows} chosenId={chosenId} onPick={onPick} />
       )}
     </section>
   );

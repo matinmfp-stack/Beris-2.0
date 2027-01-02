@@ -36,6 +36,7 @@ import { PriceChangeNote } from './invoice/PriceChangeNote.tsx';
 import { ReverseInvoice } from './ReverseInvoice.tsx';
 import { PagedItems } from './os/ListPager.tsx';
 import { SaleCreditLine } from './os/SaleCreditLine.tsx';
+import { RecordTalkInline } from './spaces/RecordTalks.tsx';
 
 export type DetailPanelItem =
   | { kind: 'trace'; trace: SourceTrace }
@@ -364,6 +365,9 @@ export function DetailPanel({
                     صدور: {jalaliDateLabel(item.invoice.issueDateIso)} · سررسید: {jalaliDateLabel(item.invoice.dueDateIso)}
                   </div>
                 </div>
+
+                {/* What colleagues wrote about this invoice; it opens here, in the panel. */}
+                <RecordTalkInline key={item.invoice.id} type="invoice" id={item.invoice.id} />
 
                 <div className="space-y-2">
                   <PagedItems items={item.invoice.lines} pageSize={6} resetKey={item.invoice.id}>{(l, idx) => (

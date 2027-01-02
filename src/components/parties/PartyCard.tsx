@@ -7,6 +7,7 @@ import { toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { docLine, moneyLines, partyKind, settleWord, tradeFacts, type PartyMay } from '../../lib/partyCard.ts';
 import type { OwedAge } from '../../lib/partyOwed.ts';
+import { RecordTalkButton } from '../spaces/RecordTalks.tsx';
 
 const money = (rial: number) => formatToman(rial, { withUnit: false });
 const BOX = 'rounded-2xl bg-[var(--bg-surface-solid)] px-4 py-3 text-[13px] leading-6';
@@ -102,6 +103,8 @@ export function PartyFollowUp({ party }: { party: Party }) {
 }
 
 const ROUND = 'min-h-11 cursor-pointer whitespace-nowrap rounded-full px-5 text-[13px] font-semibold lg:min-h-10';
+/** The way into what colleagues wrote about this party: as tall as the buttons beside it. */
+export const TALK_BUTTON = `${ROUND} border border-[var(--border-control)] font-medium`;
 
 /** The buttons of one party: only those the server takes from this person. */
 export function PartyButtons({
@@ -207,6 +210,7 @@ export function PartyCard({ party, balance, owed, invoices, today, may, onSettle
           <button type="button" onClick={onOpen} className={`${ROUND} border border-[var(--border-control)] font-medium`}>
             همهٔ جزئیات
           </button>
+          <RecordTalkButton type="party" id={party.id} label={party.name} className={TALK_BUTTON} />
         </PartyButtons>
       </div>
     </section>
