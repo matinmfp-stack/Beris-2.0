@@ -65,6 +65,20 @@ export interface ConversationEvent {
   byName: string;
 }
 
+/** The reactions the app offers, in the order it shows them. Nothing else is taken. */
+export const REACTIONS = ['👍', '✅', '🙏', '❤️', '😂', '👀'] as const;
+/** The most messages pinned in one conversation at a time. */
+export const PINS_MAX = 20;
+
+export interface MessageReaction {
+  emoji: string;
+  count: number;
+  /** The asker is one of them. */
+  mine: boolean;
+  /** Who reacted, in the order they did. */
+  names: string[];
+}
+
 export interface ConversationMessage {
   id: string;
   /** The running number of the message in its conversation, from 1. */
@@ -81,8 +95,22 @@ export interface ConversationMessage {
   event?: ConversationEvent;
   /** What was sent with the message. Nothing once the message is taken back. */
   files: MessageFile[];
+  /** What readers answered with one tap. Nothing once the message is taken back. */
+  reactions: MessageReaction[];
+  /** Kept at the top of the conversation for everybody who reads it. */
+  pinned: boolean;
+  /** Kept by the asker for themselves. Nobody else is ever told. */
+  bookmarked: boolean;
   createdAtIso: string;
   mine: boolean;
+}
+
+/** A message pinned in a conversation, with who pinned it. */
+export interface PinnedMessage {
+  message: ConversationMessage;
+  pinnedByUserId: string;
+  pinnedByName: string;
+  pinnedAtIso: string;
 }
 
 export interface ConversationPage {
@@ -160,6 +188,18 @@ export interface ConversationSummary {
   mentions: number;
   lastMessageAtIso: string | null;
   mayPost: boolean;
+}
+
+/** A message the asker kept for themselves, with where it was said. */
+export interface BookmarkedMessage {
+  conversationId: string;
+  kind: ConversationSummary['kind'];
+  spaceId: string | null;
+  record?: RecordRef & { label: string; what: string };
+  /** The people of a direct conversation; empty otherwise. */
+  people: ConversationPerson[];
+  message: ConversationMessage;
+  savedAtIso: string;
 }
 
 export interface NewMessage {

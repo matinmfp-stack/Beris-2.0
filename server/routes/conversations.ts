@@ -5,7 +5,9 @@ import { db } from '../db.ts';
 import { completeUploadTx, discardUploadTx, openFile, putChunkTx, startUploadTx, uploadTicket } from '../services/conversationFiles.ts';
 import {
   editMessageTx,
+  listBookmarks,
   listConversations,
+  listPins,
   markConversationReadTx,
   messageRevisions,
   openDirectConversationTx,
@@ -13,6 +15,9 @@ import {
   readConversation,
   recordTalkInfo,
   removeMessageTx,
+  setBookmarkTx,
+  setPinTx,
+  setReactionTx,
 } from '../services/conversationService.ts';
 import { HttpServiceError, type LifecycleActor } from '../services/invoiceLifecycleService.ts';
 
@@ -31,54 +36,31 @@ const actorOf = (req: AuthenticatedRequest): LifecycleActor => {
   return { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role };
 };
 
-/** One person may write this many messages in a minute; the count is theirs, not their office's address. */
-const WRITES_PER_MINUTE = 40;
 const MINUTE_MS = 60_000;
-const writes = new Map<string, number[]>();
-function mayWriteNow(actor: LifecycleActor, now = Date.now()): boolean {
-  const key = `${actor.businessId}\n${actor.userId}`;
-  const recent = (writes.get(key) ?? []).filter((at) => at > now - MINUTE_MS);
-  if (recent.length >= WRITES_PER_MINUTE) {
-    writes.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  writes.set(key, recent);
-  if (writes.size > 5000) for (const [k, times] of writes) if (times[times.length - 1] <= now - MINUTE_MS) writes.delete(k);
-  return true;
+/** A count of what one person did in the last minute. The count is theirs, not their office's address. */
+function perMinute(limit: number): (actor: LifecycleActor, now?: number) => boolean {
+  const times = new Map<string, number[]>();
+  return (actor, now = Date.now()) => {
+    const key = `${actor.businessId}\n${actor.userId}`;
+    const recent = (times.get(key) ?? []).filter((at) => at > now - MINUTE_MS);
+    if (recent.length >= limit) {
+      times.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    times.set(key, recent);
+    if (times.size > 5000) for (const [k, at] of times) if (at[at.length - 1] <= now - MINUTE_MS) times.delete(k);
+    return true;
+  };
 }
-
-/** One person may begin this many files in a minute. */
-const UPLOADS_PER_MINUTE = 30;
-const uploads = new Map<string, number[]>();
-function mayUploadNow(actor: LifecycleActor, now = Date.now()): boolean {
-  const key = `${actor.businessId}\n${actor.userId}`;
-  const recent = (uploads.get(key) ?? []).filter((at) => at > now - MINUTE_MS);
-  if (recent.length >= UPLOADS_PER_MINUTE) {
-    uploads.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  uploads.set(key, recent);
-  if (uploads.size > 5000) for (const [k, times] of uploads) if (times[times.length - 1] <= now - MINUTE_MS) uploads.delete(k);
-  return true;
-}
-
-/** One person may ask for this many direct conversations in a minute. */
-const OPENS_PER_MINUTE = 20;
-const opens = new Map<string, number[]>();
-function mayOpenNow(actor: LifecycleActor, now = Date.now()): boolean {
-  const key = `${actor.businessId}\n${actor.userId}`;
-  const recent = (opens.get(key) ?? []).filter((at) => at > now - MINUTE_MS);
-  if (recent.length >= OPENS_PER_MINUTE) {
-    opens.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  opens.set(key, recent);
-  if (opens.size > 5000) for (const [k, times] of opens) if (times[times.length - 1] <= now - MINUTE_MS) opens.delete(k);
-  return true;
-}
+/** One person may write this many messages in a minute, */
+const mayWriteNow = perMinute(40);
+/** begin this many files, */
+const mayUploadNow = perMinute(30);
+/** ask for this many direct conversations, */
+const mayOpenNow = perMinute(20);
+/** and put or take this many reactions, pins and bookmarks. */
+const mayMarkNow = perMinute(60);
 
 /** One piece of a file, as bytes. Read only after the caller is known, and never more than one piece. */
 const readPiece = express.raw({ type: 'application/octet-stream', limit: FILE_CHUNK_BYTES });
@@ -120,6 +102,9 @@ export function registerConversationRoutes(app: Express): void {
       refuse(res, err);
     }
   });
+
+  // What the caller kept for themselves, in the conversations they read now. Nobody else has a door to it.
+  app.get('/api/conversations/bookmarks', requireAuth, answer(200, (actor) => ({ bookmarks: listBookmarks(db, actor) })));
 
   // The conversation of one record (a customer or supplier, an invoice, a product, a task), for whoever may see the record.
   app.get('/api/conversations/record/:type/:recordId', requireAuth, answer(200, (actor, req) =>
@@ -167,6 +152,28 @@ export function registerConversationRoutes(app: Express): void {
   app.get('/api/conversations/messages/:messageId/revisions', requireAuth, answer(200, (actor, req) => ({
     revisions: messageRevisions(db, actor, req.params.messageId),
   })));
+
+  // A reaction, a pin and a bookmark on one message. Each is put or taken by the same door, so doing it twice changes nothing.
+  const mark = (work: (actor: LifecycleActor, messageId: string, body: Record<string, unknown>) => unknown) =>
+    (req: AuthenticatedRequest, res: Response): void => {
+      const actor = actorOf(req);
+      if (!mayMarkNow(actor)) {
+        res.status(429).json({ error: 'چند کار پشت سر هم خواسته شد. چند لحظه صبر کنید.' });
+        return;
+      }
+      try {
+        res.status(200).json({ message: work(actor, req.params.messageId, (req.body ?? {}) as Record<string, unknown>) });
+      } catch (err) {
+        refuse(res, err);
+      }
+    };
+  app.put('/api/conversations/messages/:messageId/reaction', requireAuth, mark((actor, id, body) =>
+    setReactionTx(db, actor, id, { emoji: body.emoji, on: body.on })
+  ));
+  app.put('/api/conversations/messages/:messageId/pin', requireAuth, mark((actor, id, body) => setPinTx(db, actor, id, { on: body.on })));
+  app.put('/api/conversations/messages/:messageId/bookmark', requireAuth, mark((actor, id, body) => setBookmarkTx(db, actor, id, { on: body.on })));
+
+  app.get('/api/conversations/:id/pins', requireAuth, answer(200, (actor, req) => ({ pins: listPins(db, actor, req.params.id) })));
 
   // Files. All of them sit under /api/conversations, so a file on its way moves nobody's screen.
   app.post('/api/conversations/:id/files', requireAuth, (req: AuthenticatedRequest, res) => {

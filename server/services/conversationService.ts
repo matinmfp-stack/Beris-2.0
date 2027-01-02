@@ -6,7 +6,10 @@ import {
   conversationIdOfRecord,
   conversationIdOfSpace,
   MESSAGE_MAX_CHARS,
+  PINS_MAX,
+  REACTIONS,
   RECORD_TYPES,
+  type BookmarkedMessage,
   type ConversationEvent,
   type ConversationEventType,
   type ConversationMessage,
@@ -15,6 +18,7 @@ import {
   type MessageFile,
   type MessageRevision,
   type NewMessage,
+  type PinnedMessage,
   type RecordTalkInfo,
 } from '../../src/types/conversations.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
@@ -30,6 +34,19 @@ import { ensureRecordConversation, ensureSpaceConversation, nextSeq } from './co
 import { markConversationChanged, markPersonRead, talkMarkOf } from './conversationMark.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { directConversationIds, directPeople, findOrMakeDirect } from './directConversations.ts';
+import {
+  bookmarkRows,
+  dropMarksOf,
+  isPinned,
+  marksByMessage,
+  pinCount,
+  pinRows,
+  putBookmark,
+  putPin,
+  putReaction,
+  type MarkPlace,
+  type MessageMarks,
+} from './messageMarks.ts';
 import { followedRecordConversations, followRecordConversation, recordReaders } from './recordConversations.ts';
 import { readableSpaces } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
@@ -44,6 +61,8 @@ import { runInTransaction } from './transaction.ts';
  *    read by whoever may see the record. Both answers come from `knownConversation`.
  *  - A follower reads and does not write. A closed group takes nothing new and nothing in it changes.
  *  - A message is changed or taken back by its writer only. The earlier text is kept beside it.
+ *  - A reaction and a pin are made by whoever may write there and seen by every reader. A bookmark is
+ *    made by any reader and shown to that person alone.
  *  - Nothing here reads or changes an invoice, a customer, stock or money.
  */
 const NOT_A_READER: Record<Known['kind'], string> = {
@@ -54,6 +73,8 @@ const NOT_A_READER: Record<Known['kind'], string> = {
 const PAGE_DEFAULT = 50;
 const PAGE_MAX = 100;
 const MENTIONS_MAX = 20;
+/** How many of a person's bookmarks are shown: the newest. */
+const BOOKMARKS_SHOWN = 200;
 
 interface MessageRow {
   id: string;
@@ -113,7 +134,7 @@ function eventOf(row: MessageRow, names: Map<string, string>): ConversationEvent
   }
 }
 
-function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string, files: MessageFile[] = []): ConversationMessage {
+function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string, files: MessageFile[] = [], marks: MessageMarks): ConversationMessage {
   const removed = row.removed_at_iso !== null;
   const event = eventOf(row, names);
   return {
@@ -131,9 +152,18 @@ function toMessage(row: MessageRow, names: Map<string, string>, myUserId: string
     ...(event ? { event } : {}),
     // Nor is what it carried.
     files: removed ? [] : files,
+    ...marks,
     createdAtIso: row.created_at_iso,
     mine: row.author_user_id === myUserId,
   };
+}
+
+/** These rows as one person reads them: each with what it carried and what readers put on it. */
+function toMessages(db: DatabaseSync, businessId: string, myUserId: string, rows: MessageRow[], names: Map<string, string>): ConversationMessage[] {
+  const ids = rows.map((row) => row.id);
+  const files = filesByMessage(db, businessId, ids);
+  const marks = marksByMessage(db, businessId, myUserId, ids, names);
+  return rows.map((row) => toMessage(row, names, myUserId, files.get(row.id), marks.get(row.id)!));
 }
 
 const lastReadOf = (db: DatabaseSync, businessId: string, conversationId: string, userId: string): number =>
@@ -261,11 +291,9 @@ export function readConversation(db: DatabaseSync, actor: LifecycleActor, conver
       ).reverse();
     }
   }
-  const names = namesOf(db, ctx.businessId);
-  const files = filesByMessage(db, ctx.businessId, rows.map((row) => row.id));
   return {
     conversationId: conv.id,
-    messages: rows.map((row) => toMessage(row, names, ctx.userId, files.get(row.id))),
+    messages: toMessages(db, ctx.businessId, ctx.userId, rows, namesOf(db, ctx.businessId)),
     lastSeq: conv.row?.last_seq ?? 0,
     lastReadSeq: conv.row ? lastReadOf(db, ctx.businessId, conv.id, ctx.userId) : 0,
     hasEarlier: rows.length > 0 && rows[0].seq > 1,
@@ -288,7 +316,7 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
       const sent = db
         .prepare(`SELECT ${MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ? AND business_id = ? AND author_user_id = ? AND client_key = ?`)
         .get(conv.id, ctx.businessId, ctx.userId, clientKey) as MessageRow | undefined;
-      if (sent) return toMessage(sent, names, ctx.userId, filesByMessage(db, ctx.businessId, [sent.id]).get(sent.id));
+      if (sent) return toMessages(db, ctx.businessId, ctx.userId, [sent], names)[0];
     }
 
     let replyToSeq: number | null = null;
@@ -335,7 +363,7 @@ const messageRow = (db: DatabaseSync, businessId: string, messageId: unknown): M
     | undefined;
 
 const oneMessage = (db: DatabaseSync, businessId: string, messageId: string, names: Map<string, string>, myUserId: string): ConversationMessage =>
-  toMessage(messageRow(db, businessId, messageId)!, names, myUserId, filesByMessage(db, businessId, [messageId]).get(messageId));
+  toMessages(db, businessId, myUserId, [messageRow(db, businessId, messageId)!], names)[0];
 
 /** A message this person may read, with its conversation. One they may not read is "not found", whoever they are. */
 function knownMessage(db: DatabaseSync, ctx: EffectivePermissionContext, messageId: unknown): { message: MessageRow; conv: Known } {
@@ -388,6 +416,7 @@ export function removeMessageTx(db: DatabaseSync, actor: LifecycleActor, message
       const nowIso = new Date().toISOString();
       keepEarlierText(db, ctx.businessId, message, 'remove', nowIso);
       db.prepare("UPDATE conversation_messages SET body = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(nowIso, message.id, ctx.businessId);
+      dropMarksOf(db, ctx.businessId, message.id);
       markConversationChanged(message.conversation_id);
     }
     return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
@@ -406,6 +435,116 @@ export function messageRevisions(db: DatabaseSync, actor: LifecycleActor, messag
     )
     .all(message.id, ctx.businessId) as Array<{ body: string; replaced_at_iso: string }>;
   return rows.map((r) => ({ body: r.body, replacedAtIso: r.replaced_at_iso }));
+}
+
+const yesOrNo = (value: unknown): boolean => {
+  if (typeof value !== 'boolean') throw new HttpServiceError(400, 'درخواست کامل نیست. دوباره تلاش کنید.');
+  return value;
+};
+
+/** A message its writer took back carries nothing new. */
+const mustStand = (message: MessageRow): void => {
+  if (message.removed_at_iso !== null) throw new HttpServiceError(409, 'این پیام برداشته شده است.');
+};
+
+const placeOf = (ctx: EffectivePermissionContext, message: MessageRow): MarkPlace => ({
+  businessId: ctx.businessId,
+  conversationId: message.conversation_id,
+  messageId: message.id,
+  userId: ctx.userId,
+  nowIso: new Date().toISOString(),
+});
+
+/** One person answers a message with one of the reactions the app offers, or takes their own back. Every reader sees it. */
+export function setReactionTx(db: DatabaseSync, actor: LifecycleActor, messageId: string, input: { emoji: unknown; on: unknown }): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const { message, conv } = knownMessage(db, ctx, messageId);
+    mustWrite(conv);
+    mustStand(message);
+    const emoji = REACTIONS.find((offered) => offered === input.emoji);
+    if (!emoji) throw new HttpServiceError(400, 'این واکنش در فهرست نیست.');
+    if (putReaction(db, placeOf(ctx, message), emoji, yesOrNo(input.on))) markConversationChanged(conv.id);
+    return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
+  });
+}
+
+/** Keeps a message at the top of its conversation for every reader, or lets it go. Whoever may write there may do either. */
+export function setPinTx(db: DatabaseSync, actor: LifecycleActor, messageId: string, input: { on: unknown }): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const { message, conv } = knownMessage(db, ctx, messageId);
+    mustWrite(conv);
+    mustStand(message);
+    const on = yesOrNo(input.on);
+    if (on && !isPinned(db, ctx.businessId, message.id) && pinCount(db, ctx.businessId, conv.id) >= PINS_MAX) {
+      throw new HttpServiceError(409, `در هر گفت‌وگو تا ${PINS_MAX.toLocaleString('fa-IR')} پیام سنجاق می‌شود. اول یکی را بردارید.`);
+    }
+    if (putPin(db, placeOf(ctx, message), on)) markConversationChanged(conv.id);
+    return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
+  });
+}
+
+/** The pinned messages of a conversation, for whoever reads it: the newest pin first. */
+export function listPins(db: DatabaseSync, actor: LifecycleActor, conversationId: string): PinnedMessage[] {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const conv = known(db, ctx, conversationId);
+  const names = namesOf(db, ctx.businessId);
+  const pins = pinRows(db, ctx.businessId, conv.id);
+  // A pin always has its message: taking a message back takes its pin with it.
+  const messages = toMessages(db, ctx.businessId, ctx.userId, pins.map((pin) => messageRow(db, ctx.businessId, pin.message_id)!), names);
+  return pins.map((pin, i) => ({
+    message: messages[i],
+    pinnedByUserId: pin.pinned_by_user_id,
+    pinnedByName: names.get(pin.pinned_by_user_id) ?? '',
+    pinnedAtIso: pin.pinned_at_iso,
+  }));
+}
+
+/** A reader keeps a message for themselves, or lets it go. Nobody else is told, so it changes nothing for the others. */
+export function setBookmarkTx(db: DatabaseSync, actor: LifecycleActor, messageId: string, input: { on: unknown }): ConversationMessage {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const { message } = knownMessage(db, ctx, messageId);
+    mustStand(message);
+    putBookmark(db, placeOf(ctx, message), yesOrNo(input.on));
+    return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
+  });
+}
+
+/**
+ * What this person kept, the newest first, each with where it was said. Whether they still read that
+ * conversation is asked now: a bookmark in one they have left shows nothing until they are back in it.
+ */
+export function listBookmarks(db: DatabaseSync, actor: LifecycleActor): BookmarkedMessage[] {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const names = namesOf(db, ctx.businessId);
+  const asked = new Map<string, Known | null>();
+  const readable = (conversationId: string): Known | null => {
+    if (!asked.has(conversationId)) {
+      try {
+        asked.set(conversationId, known(db, ctx, conversationId));
+      } catch {
+        asked.set(conversationId, null);
+      }
+    }
+    return asked.get(conversationId)!;
+  };
+  const kept = bookmarkRows(db, ctx.businessId, ctx.userId, BOOKMARKS_SHOWN).flatMap((saved) => {
+    const row = messageRow(db, ctx.businessId, saved.message_id);
+    const conv = row ? readable(row.conversation_id) : null;
+    return row && conv ? [{ saved, row, conv }] : [];
+  });
+  const messages = toMessages(db, ctx.businessId, ctx.userId, kept.map((k) => k.row), names);
+  return kept.map(({ saved, conv }, i) => ({
+    conversationId: conv.id,
+    kind: conv.kind,
+    spaceId: conv.spaceId,
+    ...(conv.record ? { record: { type: conv.record.type, id: conv.record.id, label: conv.record.label, what: conv.record.what } } : {}),
+    people: conv.kind === 'direct' ? directPeople(db, ctx.businessId, conv.id) : [],
+    message: messages[i],
+    savedAtIso: saved.created_at_iso,
+  }));
 }
 
 /** Remembers how far this person has read. It only moves forward, and never past the last message. */

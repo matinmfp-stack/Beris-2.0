@@ -21,11 +21,12 @@ const of = (kind: DataClass, tables: string[]): Array<[string, DataClass]> => ta
 
 export const DATA_CLASS: Readonly<Record<string, DataClass>> = Object.fromEntries([
   ...of('private_personal', [
-    'ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories',
+    'ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories', 'conversation_bookmarks',
   ]),
   ...of('shared_team', [
     'collab_file_chunks', 'collab_files',
-    'conversation_members', 'conversation_message_revisions', 'conversation_messages', 'conversation_reads', 'conversations',
+    'conversation_members', 'conversation_message_revisions', 'conversation_messages', 'conversation_pins',
+    'conversation_reactions', 'conversation_reads', 'conversations',
     'work_pods', 'work_space_members',
   ]),
   ...of('immutable_audit', [

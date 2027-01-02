@@ -2224,6 +2224,42 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // Work OS stage C: what readers put on a message. A reaction and a pin are the conversation's own
+    // and seen by all its readers. A bookmark is one person's: it has a user_id and is read by that
+    // person alone, so it is kept apart from the other two.
+    id: 68,
+    name: '068_message_marks',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS conversation_reactions (
+          message_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          created_at_iso TEXT NOT NULL,
+          PRIMARY KEY (message_id, user_id, emoji)
+        );
+        CREATE TABLE IF NOT EXISTS conversation_pins (
+          message_id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          pinned_by_user_id TEXT NOT NULL,
+          pinned_at_iso TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_pins_conversation ON conversation_pins(conversation_id, pinned_at_iso);
+        CREATE TABLE IF NOT EXISTS conversation_bookmarks (
+          user_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          created_at_iso TEXT NOT NULL,
+          PRIMARY KEY (user_id, message_id)
+        );
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

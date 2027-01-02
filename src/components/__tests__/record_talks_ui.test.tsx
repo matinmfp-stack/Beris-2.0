@@ -12,7 +12,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'رضا', body: `پیام ${seq}`, removed: false, edited: false,
-  replyToSeq: null, mentionUserIds: [], files: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
+  replyToSeq: null, mentionUserIds: [], files: [], reactions: [], pinned: false, bookmarked: false,
+  createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
 });
 const followed = (type: 'party' | 'invoice' | 'product' | 'task', id: string, label: string, what: string, over: Partial<ConversationSummary> = {}): ConversationSummary => ({
   id: `rc_${type}_${id}`, kind: 'record', spaceId: null, people: [], record: { type, id, label, what }, lastSeq: 0, lastReadSeq: 0, unread: 0, mentions: 0,

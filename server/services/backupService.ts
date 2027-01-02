@@ -24,7 +24,7 @@ export const BYTES_NOT_IN_BACKUP = new Set(['collab_file_chunks']);
 export const PRIVATE_TO_USER = new Set(tablesOfClass('private_personal'));
 /**
  * What a few colleagues write to each other is read by them alone, so a backup holds such a
- * conversation (its row, people, messages, earlier texts, read marks and file rows) only when whoever
+ * conversation (its row, people, messages, earlier texts, read marks, reactions, pins and file rows) only when whoever
  * makes the backup is one of its people. Each table is named here with the way to its conversation.
  */
 export const OF_A_CONVERSATION: Readonly<Record<string, string>> = {
@@ -32,6 +32,8 @@ export const OF_A_CONVERSATION: Readonly<Record<string, string>> = {
   conversation_members: 'conversation_id',
   conversation_messages: 'conversation_id',
   conversation_reads: 'conversation_id',
+  conversation_reactions: 'conversation_id',
+  conversation_pins: 'conversation_id',
   collab_files: 'conversation_id',
   conversation_message_revisions: '(SELECT m.conversation_id FROM conversation_messages m WHERE m.id = conversation_message_revisions.message_id)',
 };

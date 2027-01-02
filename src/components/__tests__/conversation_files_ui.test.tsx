@@ -14,7 +14,8 @@ const PEOPLE = [{ userId: 'me', name: 'من' }, { userId: 'u2', name: 'سارا'
 
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'سارا', body: `پیام ${seq}`, removed: false, edited: false,
-  replyToSeq: null, mentionUserIds: [], files: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
+  replyToSeq: null, mentionUserIds: [], files: [], reactions: [], pinned: false, bookmarked: false,
+  createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
 });
 const own = (seq: number, over: Partial<ConversationMessage> = {}) => message(seq, { authorUserId: 'me', authorName: 'من', mine: true, ...over });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });

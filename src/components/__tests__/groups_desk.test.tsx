@@ -41,7 +41,8 @@ const summary = (spaceId: string, over: Partial<ConversationSummary> = {}): Conv
 });
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'رضا', body: `پیام ${seq}`, removed: false, edited: false,
-  replyToSeq: null, mentionUserIds: [], files: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
+  replyToSeq: null, mentionUserIds: [], files: [], reactions: [], pinned: false, bookmarked: false,
+  createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
 });
 
 /** A small stand-in for the server: it keeps the groups and answers the way the real routes do. */

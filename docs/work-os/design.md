@@ -268,7 +268,19 @@ Left of C-5 (c-2): no button on the goods card beside the list; with many groups
 down the page; a seller has no goods page in the menu and reaches a product's conversation only from
 the groups page.
 
-Next: C-6 reactions, pins, bookmarks, search, moving a message with its source kept.
+C-6 (a), reactions, pins and bookmarks on the server (done; `server/services/messageMarks.ts`,
+migration `068_message_marks`):
+- A reaction is one of a short fixed list. It and a pin are the conversation's own (shared team data):
+  made by whoever may write there, seen by every reader, and in a backup exactly where the
+  conversation's messages are. A conversation holds up to `PINS_MAX` pins.
+- A bookmark is private personal data: a table with a `user_id`, read through a door that answers
+  only for the caller, never joined into what another person is given, moving nobody's mark, and in
+  no backup but its maker's. Listing asks again whether the person still reads each conversation.
+- A message its writer takes back loses all three. None of them is made on a taken-back message or
+  on what the group itself said.
+- One door per mark, each idempotent (`PUT … {on}`), behind one per-person rate limit.
+
+Next: C-6 (b) the same on screen, (c) search with permission, (d) moving a message with its source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

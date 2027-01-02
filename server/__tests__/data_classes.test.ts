@@ -32,7 +32,7 @@ describe('the kind of data each table holds', () => {
   it('is what a backup goes by: nothing of the app itself, and of personal data only the maker’s own', () => {
     expect([...NOT_IN_BACKUP].sort()).toEqual(tablesOfClass('system').sort());
     expect([...PRIVATE_TO_USER].sort()).toEqual(tablesOfClass('private_personal').sort());
-    expect([...PRIVATE_TO_USER].sort()).toEqual(['ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories']);
+    expect([...PRIVATE_TO_USER].sort()).toEqual(['ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories', 'conversation_bookmarks']);
     expect([...NOT_IN_BACKUP].sort()).toEqual(['idempotency_records', 'rate_limit_hits', 'schema_migrations', 'user_sessions']);
   });
 
