@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Product, Warehouse } from '../../engine/types.ts';
+import type { InventoryMovement, Product, Warehouse } from '../../engine/types.ts';
 import {
   lineState,
   lineWords,
+  movementRows,
+  narrowMovements,
+  stockRows,
   transferBody,
   transferKey,
   transferStore,
@@ -147,5 +150,132 @@ describe('a load kept on this device', () => {
     expect(transferStore(who, broken)!.read()).toBeNull();
     expect(transferStore(who, broken)!.write(load)).toBe(false);
     expect(() => transferStore(who, broken)!.clear()).not.toThrow();
+  });
+});
+
+describe('what is on the shelves, as a list a person reads', () => {
+  const places = [place('w1', 'مرکزی', true), place('w2', 'شرق')];
+  const products = [
+    item('a', { name: 'برنج طارم', unit: 'کیسه', stockQty: 12 }),
+    item('b', { name: 'آرد سفید', unit: 'کیسه', stockQty: 5 }),
+    item('c', { name: 'چای سیاه', unit: 'بسته', stockQty: 0 }),
+    item('s', { name: 'حمل بار', kind: 'service', stockQty: 0 }),
+  ];
+  const stock = [
+    { productId: 'a', warehouseId: 'w1', qty: 8 },
+    { productId: 'a', warehouseId: 'w2', qty: 4 },
+    { productId: 'b', warehouseId: 'w1', qty: 5 },
+  ];
+
+  it('lists the goods of every warehouse by name, with where each is; goods nobody holds are counted, not listed', () => {
+    expect(stockRows(products, places, stock, {})).toEqual({
+      rows: [
+        { id: 'b', name: 'آرد سفید', unit: 'کیسه', qty: 5, places: [{ name: 'مرکزی', qty: 5 }] },
+        { id: 'a', name: 'برنج طارم', unit: 'کیسه', qty: 12, places: [{ name: 'مرکزی', qty: 8 }, { name: 'شرق', qty: 4 }] },
+      ],
+      none: 1,
+    });
+  });
+
+  it('lists only what one warehouse holds when one is chosen, and says nothing of the others', () => {
+    expect(stockRows(products, places, stock, { warehouseId: 'w2' })).toEqual({
+      rows: [{ id: 'a', name: 'برنج طارم', unit: 'کیسه', qty: 4, places: [] }],
+      none: 2,
+    });
+  });
+
+  it('answers a search with the goods that are not held too, so nobody thinks they do not exist', () => {
+    expect(stockRows(products, places, stock, { typed: 'چای' })).toEqual({ rows: [{ id: 'c', name: 'چای سیاه', unit: 'بسته', qty: 0, places: [] }], none: 0 });
+    expect(stockRows(products, places, stock, { typed: 'حمل' }).rows).toEqual([]);
+  });
+
+  it('shows a figure below zero as it is: it is a fault somebody must see', () => {
+    const owed = stockRows([item('a', { name: 'برنج' })], places, [{ productId: 'a', warehouseId: 'w1', qty: -3 }], {});
+    expect(owed.rows).toMatchObject([{ qty: -3, places: [{ name: 'مرکزی', qty: -3 }] }]);
+  });
+});
+
+describe('the movements of stock, in the words of a person', () => {
+  const places = [place('w1', 'مرکزی', true), place('w2', 'شرق')];
+  const products = [item('a', { name: 'برنج طارم', unit: 'کیسه' })];
+  const move = (id: string, over: Partial<InventoryMovement>): InventoryMovement =>
+    ({ id, businessId: 'b', productId: 'a', warehouseId: 'w1', movementType: 'purchase_receipt', qtyDelta: 1, unitCostRial: 0, createdBy: 'u', createdAt: '2027-01-02T08:00:00.000Z', ...over }) as InventoryMovement;
+
+  it('names the kind, the warehouse and the amount of each, the newest first as they came', () => {
+    const rows = movementRows(
+      [
+        move('m1', { movementType: 'sale_deduction', qtyDelta: -2, notes: 'فاکتور S-12' }),
+        move('m2', { movementType: 'purchase_receipt', qtyDelta: 10, warehouseId: 'w2' }),
+        move('m3', { movementType: 'stocktake', qtyDelta: 3, notes: 'انبارگردانی دوره‌ای (از 105 به 108)' }),
+        move('m4', { movementType: 'adjustment', qtyDelta: 40, referenceType: 'opening' }),
+      ],
+      products,
+      places,
+    );
+    expect(rows).toEqual([
+      { id: 'm1', productId: 'a', name: 'برنج طارم', unit: 'کیسه', kind: 'out', words: 'فروش', where: 'مرکزی', qty: -2, notes: 'فاکتور S-12', at: '2027-01-02T08:00:00.000Z', warehouseIds: ['w1'] },
+      { id: 'm2', productId: 'a', name: 'برنج طارم', unit: 'کیسه', kind: 'in', words: 'خرید', where: 'شرق', qty: 10, notes: '', at: '2027-01-02T08:00:00.000Z', warehouseIds: ['w2'] },
+      { id: 'm3', productId: 'a', name: 'برنج طارم', unit: 'کیسه', kind: 'count', words: 'انبارگردانی', where: 'مرکزی', qty: 3, notes: 'انبارگردانی دوره‌ای (از ۱۰۵ به ۱۰۸)', at: '2027-01-02T08:00:00.000Z', warehouseIds: ['w1'] },
+      { id: 'm4', productId: 'a', name: 'برنج طارم', unit: 'کیسه', kind: 'in', words: 'موجودی اولیه', where: 'مرکزی', qty: 40, notes: '', at: '2027-01-02T08:00:00.000Z', warehouseIds: ['w1'] },
+    ]);
+  });
+
+  it('tells the two halves of a transfer as one line: from where to where', () => {
+    const rows = movementRows(
+      [
+        move('m1', { movementType: 'transfer_in', qtyDelta: 5, warehouseId: 'w2', referenceType: 'transfer', referenceId: 'trf_1', notes: 'بار صبح' }),
+        move('m2', { movementType: 'transfer_out', qtyDelta: -5, warehouseId: 'w1', referenceType: 'transfer', referenceId: 'trf_1', notes: 'بار صبح' }),
+      ],
+      products,
+      places,
+    );
+    expect(rows).toEqual([
+      { id: 'm1', productId: 'a', name: 'برنج طارم', unit: 'کیسه', kind: 'move', words: 'انتقال', where: 'از مرکزی به شرق', qty: 5, notes: 'بار صبح', at: '2027-01-02T08:00:00.000Z', warehouseIds: ['w1', 'w2'] },
+    ]);
+  });
+
+  it('keeps of a transfer note only what the person wrote: the server puts its own words before it', () => {
+    const halves = (notes: string[]) =>
+      movementRows(
+        [
+          move('m1', { movementType: 'transfer_out', qtyDelta: -5, warehouseId: 'w1', referenceId: 'trf_1', notes: notes[0] }),
+          move('m2', { movementType: 'transfer_in', qtyDelta: 5, warehouseId: 'w2', referenceId: 'trf_1', notes: notes[1] }),
+        ],
+        products,
+        places,
+      )[0].notes;
+    expect(halves(['انتقال خروجی: ', 'انتقال ورودی: '])).toBe('');
+    expect(halves(['انتقال خروجی: بار صبح', 'انتقال ورودی: بار صبح'])).toBe('بار صبح');
+    const half = movementRows([move('m1', { movementType: 'transfer_in', qtyDelta: 5, referenceId: 'trf_9', notes: 'انتقال ورودی: ' })], products, places);
+    expect(half[0].notes).toBe('');
+  });
+
+  it('tells half a transfer as it is when the other half is not among what this person sees', () => {
+    const rows = movementRows([move('m1', { movementType: 'transfer_out', qtyDelta: -5, referenceType: 'transfer', referenceId: 'trf_1' })], products, [places[0]], [{ id: 'w2', name: 'شرق' }]);
+    expect(rows).toMatchObject([{ kind: 'move', words: 'فرستاده به انبار دیگر', where: 'مرکزی', qty: -5, warehouseIds: ['w1'] }]);
+  });
+
+  it('keeps a movement of goods or of a warehouse it does not know, with a plain word in place of the code', () => {
+    const rows = movementRows([move('m1', { productId: 'gone', warehouseId: 'w9' })], products, places);
+    expect(rows).toMatchObject([{ name: 'کالای حذف‌شده', unit: '', where: '' }]);
+  });
+
+  it('narrows the list to one warehouse, one kind, or both', () => {
+    const rows = movementRows(
+      [
+        move('m1', { movementType: 'sale_deduction', qtyDelta: -2 }),
+        move('m2', { movementType: 'purchase_receipt', qtyDelta: 10, warehouseId: 'w2' }),
+        move('m3', { movementType: 'transfer_in', qtyDelta: 5, warehouseId: 'w2', referenceId: 'trf_1' }),
+        move('m4', { movementType: 'transfer_out', qtyDelta: -5, warehouseId: 'w1', referenceId: 'trf_1' }),
+      ],
+      products,
+      places,
+    );
+    const ids = (filter: Parameters<typeof narrowMovements>[1]) => narrowMovements(rows, filter).map((r) => r.id);
+    expect(ids({})).toEqual(['m1', 'm2', 'm3']);
+    expect(ids({ warehouseId: 'w2' })).toEqual(['m2', 'm3']);
+    expect(ids({ warehouseId: 'w1' })).toEqual(['m1', 'm3']);
+    expect(ids({ kind: 'move' })).toEqual(['m3']);
+    expect(ids({ kind: 'in', warehouseId: 'w1' })).toEqual([]);
   });
 });

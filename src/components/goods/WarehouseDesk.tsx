@@ -20,6 +20,7 @@ import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import { useFormDialog } from '../os/useFormDialog.tsx';
 import { count, money } from './productFacts.tsx';
+import { StockMoves, WarehouseHoldings } from './WarehouseBooks.tsx';
 
 const FOUND_MAX = 8;
 const FIELD =
@@ -101,6 +102,9 @@ export function WarehouseDesk({ workspace, token, onSaved, storage }: WarehouseD
     else keep({ ...draft, lines: [...draft.lines, { productId: product.id, text: '' }] });
   };
 
+  // The warehouse whose card is pressed: the two lists under the desk show it alone.
+  const [looked, setLooked] = useState('');
+  const lookedAt = sources.some((w) => w.id === looked) ? looked : '';
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [askEmpty, setAskEmpty] = useState(false);
@@ -150,24 +154,43 @@ export function WarehouseDesk({ workspace, token, onSaved, storage }: WarehouseD
       </div>
 
       <ul role="list" aria-label="انبارها" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {facts.map((w) => (
-          <li key={w.id} className="soft-card flex items-start gap-3 p-4">
-            <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]">
-              <WarehouseIcon className="size-5" aria-hidden />
-            </span>
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="truncate text-[15px] font-bold">{w.name}</span>
-                {w.isDefault && sources.length > 1 && (
-                  <span className="rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]">انبار اصلی</span>
-                )}
-              </div>
-              <div className="text-[13px] leading-6 tabular-nums">{w.goods > 0 ? `${count(w.goods)} کالا، ${count(w.units)} واحد` : 'خالی است'}</div>
-              {seesCost && w.valueRial > 0 && <div className="text-[13px] leading-6 text-[var(--text-secondary)] tabular-nums">{`ارزش ${money(w.valueRial)} تومان`}</div>}
-              {w.location && <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)]">{w.location}</div>}
-            </div>
-          </li>
-        ))}
+        {facts.map((w) => {
+          const inside = (
+            <>
+              <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]">
+                <WarehouseIcon className="size-5" aria-hidden />
+              </span>
+              <span className="block min-w-0 flex-1 space-y-0.5">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="truncate text-[15px] font-bold">{w.name}</span>
+                  {w.isDefault && sources.length > 1 && (
+                    <span className="rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] text-[var(--text-secondary)]">انبار اصلی</span>
+                  )}
+                </span>
+                <span className="block text-[13px] leading-6 tabular-nums">{w.goods > 0 ? `${count(w.goods)} کالا، ${count(w.units)} واحد` : 'خالی است'}</span>
+                {seesCost && w.valueRial > 0 && <span className="block text-[13px] leading-6 text-[var(--text-secondary)] tabular-nums">{`ارزش ${money(w.valueRial)} تومان`}</span>}
+                {w.location && <span className="block truncate text-[12px] leading-5 text-[var(--text-secondary)]">{w.location}</span>}
+              </span>
+            </>
+          );
+          const pressed = lookedAt === w.id;
+          return (
+            <li key={w.id}>
+              {sources.length > 1 ? (
+                <button
+                  type="button"
+                  aria-pressed={pressed}
+                  onClick={() => setLooked(pressed ? '' : w.id)}
+                  className={`soft-card flex w-full cursor-pointer items-start gap-3 p-4 text-start transition-shadow ${pressed ? 'ring-2 ring-[var(--brand-primary)]' : ''}`}
+                >
+                  {inside}
+                </button>
+              ) : (
+                <div className="soft-card flex items-start gap-3 p-4">{inside}</div>
+              )}
+            </li>
+          );
+        })}
       </ul>
 
       {mayTransfer && oneWarehouse && (
@@ -384,6 +407,9 @@ export function WarehouseDesk({ workspace, token, onSaved, storage }: WarehouseD
           </div>
         </>
       )}
+
+      <WarehouseHoldings workspace={workspace} warehouseId={lookedAt} />
+      <StockMoves workspace={workspace} warehouseId={lookedAt} />
 
       {adding && (
         <NewWarehouseSheet

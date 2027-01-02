@@ -137,8 +137,6 @@ describe('The product catalogue with thousands of items', () => {
 });
 
 describe('The warehouse tabs with thousands of items', () => {
-  const rowsOf = (heading: RegExp) => within(screen.getByText(heading).closest('.soft-card') as HTMLElement);
-
   it('draws the stock count forty goods at a time, finds an item by name, and sends everything that was counted', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -169,25 +167,29 @@ describe('The warehouse tabs with thousands of items', () => {
     expect(sent).toContainEqual(['prd_2999', 30]);
   });
 
-  it('pages the stock of every warehouse and the movements under it', () => {
+  it('draws the stock of the warehouses and the movements under it forty rows at a time', () => {
     renderWarehouse(
       stockWorkspace({
-        products: many(30, product),
+        products: many(50, product),
+        warehouseStock: many(50, (n) => ({ productId: `prd_${n}`, warehouseId: 'wh_a', qty: 30 })),
         inventoryMovements: many(60, (n) => ({
-          id: `m${n}`, productId: 'prd_1', warehouseId: 'wh_a', qtyDelta: n, notes: `گردش ${n}`,
+          id: `m${n}`, productId: 'prd_1', warehouseId: 'wh_a', movementType: 'purchase_receipt', qtyDelta: n, notes: `گردش ${n}`, createdAt: '2027-01-01T08:00:00.000Z',
         })),
       })
     );
     fireEvent.click(screen.getByRole('button', { name: 'انبارها و انتقال' }));
-    const stock = rowsOf(/موجودی تفکیکی در هر انبار/);
-    expect(stock.getAllByRole('row')).toHaveLength(13);
-    fireEvent.click(stock.getByRole('button', { name: 'بعدی' }));
-    expect(stock.getByText('کالا 13')).toBeTruthy();
+    const stock = within(screen.getByRole('region', { name: 'موجودی انبار' }));
+    const stockRows = () => screen.getByRole('region', { name: 'موجودی انبار' }).querySelectorAll('[data-stock-row]');
+    expect(stockRows()).toHaveLength(40);
+    fireEvent.click(stock.getByRole('button', { name: '۱۰ کالای دیگر' }));
+    expect(stockRows()).toHaveLength(50);
 
-    const moves = rowsOf(/دفترچه گردش انبار/);
-    expect(moves.getAllByText(/گردش \d+$/)).toHaveLength(8);
-    for (let i = 0; i < 7; i++) fireEvent.click(moves.getByRole('button', { name: 'بعدی' }));
-    expect(moves.getByText(/گردش 60$/)).toBeTruthy();
+    const moves = within(screen.getByRole('region', { name: 'گردش انبار' }));
+    const moveRows = () => screen.getByRole('region', { name: 'گردش انبار' }).querySelectorAll('[data-move-row]');
+    expect(moveRows()).toHaveLength(40);
+    fireEvent.click(moves.getByRole('button', { name: '۲۰ گردش دیگر' }));
+    expect(moveRows()).toHaveLength(60);
+    expect(moveRows()[59].textContent).toContain('گردش ۶۰');
   });
 
   it('pages batches, contracts and the sales-share table', () => {

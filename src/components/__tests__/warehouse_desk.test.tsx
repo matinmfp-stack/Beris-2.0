@@ -316,3 +316,107 @@ describe('a load from one warehouse to another', () => {
     expect(finder()).toBeTruthy();
   });
 });
+
+const movement = (id: string, over: Record<string, unknown>) => ({
+  id, businessId: 'b', productId: 'p1', warehouseId: 'wh_a', movementType: 'purchase_receipt', qtyDelta: 1, unitCostRial: 0, createdBy: 'u', createdAt: new Date(Date.now() - 3 * 3_600_000).toISOString(), ...over,
+});
+const stockList = () => screen.getByRole('region', { name: 'موجودی انبار' });
+const stockRowsShown = () => [...stockList().querySelectorAll('[data-stock-row]')] as HTMLElement[];
+const moveList = () => screen.getByRole('region', { name: 'گردش انبار' });
+const moveRowsShown = () => [...moveList().querySelectorAll('[data-move-row]')] as HTMLElement[];
+const card = (name: RegExp) => within(screen.getByRole('list', { name: 'انبارها' })).getByRole('button', { name });
+
+describe('what the warehouses hold, as a list and not a table', () => {
+  it('lists the goods of every warehouse by name, with where each is', () => {
+    open();
+    expect(within(stockList()).getByRole('heading').textContent).toBe('موجودی همهٔ انبارها');
+    expect(stockRowsShown().map((r) => r.textContent)).toEqual([
+      'برنج دودیانبار مرکزی ۷۷ کیسه',
+      'برنج طارمانبار مرکزی ۲۰، انبار شرق ۱۰۳۰ کیسه',
+      'چای سیاهانبار شرق ۴۴ بسته',
+    ]);
+    expect(stockList().querySelector('table')).toBeNull();
+    expect(stockList().textContent).not.toMatch(DOT_BESIDE_DIGIT);
+  });
+
+  it('shows one warehouse when its card is pressed, and all of them again on a second press', () => {
+    open();
+    expect(card(/انبار شرق/).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(card(/انبار شرق/));
+    expect(card(/انبار شرق/).getAttribute('aria-pressed')).toBe('true');
+    expect(within(stockList()).getByRole('heading').textContent).toBe('موجودی انبار شرق');
+    expect(stockRowsShown().map((r) => r.textContent)).toEqual(['برنج طارم۱۰ کیسه', 'چای سیاه۴ بسته']);
+    fireEvent.click(card(/انبار شرق/));
+    expect(stockRowsShown()).toHaveLength(3);
+  });
+
+  it('finds goods by a few letters, also those nobody holds', () => {
+    open({ products: [goods('p1', 'برنج طارم'), goods('p9', 'عدس قرمز', { stockQty: 0 })], warehouseStock: [{ productId: 'p1', warehouseId: 'wh_a', qty: 20 }] });
+    expect(stockRowsShown()).toHaveLength(1);
+    expect(stockList().textContent).toContain('۱ کالا موجودی ندارد.');
+    const finderOfStock = within(stockList()).getByRole('searchbox', { name: 'پیدا کردن کالا در موجودی' });
+    fireEvent.change(finderOfStock, { target: { value: 'عدس' } });
+    expect(stockRowsShown().map((r) => r.textContent)).toEqual(['عدس قرمزناموجود']);
+    fireEvent.change(finderOfStock, { target: { value: 'zzz' } });
+    expect(stockList().textContent).toContain('کالایی با این نام پیدا نشد.');
+  });
+
+  it('draws forty goods at a time and the rest on asking', () => {
+    const many = Array.from({ length: 90 }, (_, i) => goods(`g${i}`, `کالای ${String(i).padStart(3, '0')}`));
+    open({ products: many, warehouseStock: many.map((p) => ({ productId: p.id, warehouseId: 'wh_a', qty: 3 })) });
+    expect(stockRowsShown()).toHaveLength(40);
+    fireEvent.click(within(stockList()).getByRole('button', { name: '۴۰ کالای دیگر' }));
+    expect(stockRowsShown()).toHaveLength(80);
+    fireEvent.click(within(stockList()).getByRole('button', { name: '۱۰ کالای دیگر' }));
+    expect(stockRowsShown()).toHaveLength(90);
+  });
+});
+
+describe('the movements of stock, in plain words', () => {
+  const moves = [
+    movement('m1', { movementType: 'sale_deduction', qtyDelta: -2, notes: 'فاکتور S-12' }),
+    movement('m2', { movementType: 'transfer_in', qtyDelta: 5, warehouseId: 'wh_b', referenceId: 'trf_1' }),
+    movement('m3', { movementType: 'transfer_out', qtyDelta: -5, warehouseId: 'wh_a', referenceId: 'trf_1' }),
+    movement('m4', { movementType: 'purchase_receipt', qtyDelta: 10, warehouseId: 'wh_b', productId: 'p3' }),
+    movement('m5', { movementType: 'stocktake', qtyDelta: -1, notes: 'انبارگردانی دوره‌ای (از 8 به 7)', productId: 'p2' }),
+  ];
+
+  it('says what happened, where and how much, with a transfer told once', () => {
+    open({ inventoryMovements: moves });
+    expect(moveRowsShown().map((r) => r.textContent)).toEqual([
+      'برنج طارمفروش، انبار مرکزی، فاکتور S-12، ۳ ساعت پیش−۲ کیسه',
+      'برنج طارمانتقال، از انبار مرکزی به انبار شرق، ۳ ساعت پیش۵ کیسه',
+      'چای سیاهخرید، انبار شرق، ۳ ساعت پیش+۱۰ بسته',
+      'برنج دودیانبارگردانی، انبار مرکزی، انبارگردانی دوره‌ای (از ۸ به ۷)، ۳ ساعت پیش−۱ کیسه',
+    ]);
+    expect(moveList().textContent).not.toMatch(/[A-Za-z]{4,}/);
+    expect(moveList().textContent).not.toMatch(DOT_BESIDE_DIGIT);
+  });
+
+  it('narrows to one kind with a press, and to one warehouse with its card', () => {
+    open({ inventoryMovements: moves });
+    const kinds = within(moveList()).getByRole('group', { name: 'نوع گردش' });
+    expect(within(kinds).getAllByRole('button').map((b) => b.textContent)).toEqual(['همه', 'ورود', 'خروج', 'انتقال', 'شمارش و اصلاح']);
+    fireEvent.click(within(kinds).getByRole('button', { name: 'انتقال' }));
+    expect(moveRowsShown()).toHaveLength(1);
+    expect(within(kinds).getByRole('button', { name: 'انتقال' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(kinds).getByRole('button', { name: 'خروج' }));
+    expect(moveRowsShown().map((r) => r.textContent)).toEqual(['برنج طارمفروش، انبار مرکزی، فاکتور S-12، ۳ ساعت پیش−۲ کیسه']);
+    fireEvent.click(within(kinds).getByRole('button', { name: 'همه' }));
+    fireEvent.click(card(/انبار شرق/));
+    expect(moveRowsShown()).toHaveLength(2);
+    fireEvent.click(within(kinds).getByRole('button', { name: 'شمارش و اصلاح' }));
+    expect(moveList().textContent).toContain('گردشی با این نشانه نیست.');
+  });
+
+  it('says so when nothing has moved yet, and when only the newest are here', () => {
+    open({ inventoryMovements: [] });
+    expect(moveList().textContent).toContain('هنوز گردشی ثبت نشده است.');
+    cleanup();
+    open({ inventoryMovements: Array.from({ length: 250 }, (_, i) => movement(`m${i}`, { qtyDelta: i + 1 })) });
+    expect(moveRowsShown()).toHaveLength(40);
+    expect(moveList().textContent).toContain('فقط ۲۵۰ گردش تازه‌تر اینجاست.');
+    fireEvent.click(within(moveList()).getByRole('button', { name: '۴۰ گردش دیگر' }));
+    expect(moveRowsShown()).toHaveLength(80);
+  });
+});

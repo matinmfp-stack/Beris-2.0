@@ -1,8 +1,9 @@
 // The warehouses of a business and a load that goes from one to another: what each warehouse holds, what a load
 // adds up to, why it cannot go yet, and how it is kept on this device until it is posted. Nothing here draws or posts.
 import { computeWarehouseStockMap, isService } from '../engine/inventory.ts';
-import { formatNumberFa, parsePersianInteger } from '../engine/persian.ts';
-import type { Product, Warehouse, WarehouseStockRow } from '../engine/types.ts';
+import { formatNumberFa, parsePersianInteger, toPersianDigits } from '../engine/persian.ts';
+import type { InventoryMovement, Product, Warehouse, WarehouseStockRow } from '../engine/types.ts';
+import { findGoods, goodsIndexOf, movementWords } from './goodsList.ts';
 import { keyOfRequest } from './invoiceCopies.ts';
 
 export interface WarehouseFacts {
@@ -187,4 +188,127 @@ export function transferStore(scope: { businessId?: string; userId?: string } | 
       }
     },
   };
+}
+
+/** One of the goods on the shelves. */
+export interface StockRow {
+  id: string;
+  name: string;
+  unit: string;
+  /** In the chosen warehouse, or in all of them together. */
+  qty: number;
+  /** Where it is, when every warehouse is looked at and there is more than one. */
+  places: Array<{ name: string; qty: number }>;
+}
+
+/**
+ * What is on the shelves: of one warehouse when one is chosen, of all of them otherwise. Goods nobody holds are
+ * counted and not listed, but a search finds them too, so nobody thinks they do not exist.
+ */
+export function stockRows(
+  products: readonly Product[],
+  warehouses: readonly Warehouse[],
+  stock: readonly WarehouseStockRow[] | undefined,
+  look: { warehouseId?: string; typed?: string },
+): { rows: StockRow[]; none: number } {
+  const goods = products.filter((p) => !isService(p));
+  const map = computeWarehouseStockMap(goods as Product[], warehouses as Warehouse[], stock);
+  const searching = Boolean(look.typed?.trim());
+  const listed = searching ? findGoods(goodsIndexOf(goods as Product[]), look.typed ?? '') : [...goods].sort((a, b) => a.name.localeCompare(b.name, 'fa'));
+  const rows: StockRow[] = [];
+  let none = 0;
+  for (const p of listed) {
+    const held = map[p.id] ?? {};
+    const qty = look.warehouseId ? (held[look.warehouseId] ?? 0) : warehouses.reduce((sum, w) => sum + (held[w.id] ?? 0), 0);
+    if (qty === 0 && !searching) {
+      none += 1;
+      continue;
+    }
+    const places = look.warehouseId || warehouses.length < 2 ? [] : warehouses.filter((w) => (held[w.id] ?? 0) !== 0).map((w) => ({ name: w.name, qty: held[w.id] }));
+    rows.push({ id: p.id, name: p.name, unit: p.unit, qty, places });
+  }
+  return { rows, none };
+}
+
+export type MovementKind = 'in' | 'out' | 'move' | 'count';
+
+/** One movement of stock as a person reads it. */
+export interface MovementRow {
+  id: string;
+  productId: string;
+  name: string;
+  unit: string;
+  kind: MovementKind;
+  /** What happened: a purchase, a sale, a count. */
+  words: string;
+  /** The warehouse, or "from one to another" for a transfer. */
+  where: string;
+  /** Signed; the amount that moved, unsigned, for a transfer told as one line. */
+  qty: number;
+  notes: string;
+  at: string;
+  warehouseIds: string[];
+}
+
+/**
+ * A note as a person reads it: digits in Persian, except inside a code such as an invoice number, and without the
+ * words the server puts before the note of a transfer, which the line already says.
+ */
+const noteWords = (note: string): string =>
+  note
+    .replace(/^انتقال (?:خروجی|ورودی):\s*/, '')
+    .trim()
+    .replace(/(?<![A-Za-z\d-])\d+(?![A-Za-z-])/g, (run) => toPersianDigits(run));
+
+const isTransferHalf = (m: InventoryMovement) => (m.movementType === 'transfer_in' || m.movementType === 'transfer_out') && Boolean(m.referenceId);
+
+/**
+ * The movements in the order they came, each with its kind, place and amount in words. The two halves of a transfer
+ * are told as one line; half a transfer stays as it is when the other half is not among what this person sees.
+ */
+export function movementRows(
+  movements: readonly InventoryMovement[],
+  products: readonly Product[],
+  warehouses: ReadonlyArray<Pick<Warehouse, 'id' | 'name'>>,
+  otherNames: ReadonlyArray<Pick<Warehouse, 'id' | 'name'>> = [],
+): MovementRow[] {
+  const productOf = new Map(products.map((p) => [p.id, p]));
+  const placeName = (id: string) => warehouses.find((w) => w.id === id)?.name ?? otherNames.find((w) => w.id === id)?.name ?? '';
+  const pairKey = (m: InventoryMovement) => `${m.referenceId}|${m.productId}`;
+  const pairs = new Map<string, { out: InventoryMovement[]; in: InventoryMovement[] }>();
+  for (const m of movements) {
+    if (!isTransferHalf(m)) continue;
+    const pair = pairs.get(pairKey(m)) ?? { out: [], in: [] };
+    (m.movementType === 'transfer_out' ? pair.out : pair.in).push(m);
+    pairs.set(pairKey(m), pair);
+  }
+  const told = new Set<string>();
+  const rows: MovementRow[] = [];
+  for (const m of movements) {
+    const product = productOf.get(m.productId);
+    const base = { id: m.id, productId: m.productId, name: product?.name ?? 'کالای حذف‌شده', unit: product?.unit ?? '', notes: noteWords(m.notes ?? ''), at: m.createdAt };
+    const pair = isTransferHalf(m) ? pairs.get(pairKey(m)) : undefined;
+    if (pair && pair.out.length > 0 && pair.in.length > 0) {
+      if (told.has(pairKey(m))) continue;
+      told.add(pairKey(m));
+      const from = pair.out[0].warehouseId;
+      const to = pair.in[0].warehouseId;
+      rows.push({ ...base, kind: 'move', words: 'انتقال', where: `از ${placeName(from)} به ${placeName(to)}`, qty: pair.in.reduce((sum, half) => sum + half.qtyDelta, 0), warehouseIds: [from, to] });
+      continue;
+    }
+    const kind: MovementKind = isTransferHalf(m) || m.movementType === 'transfer_in' || m.movementType === 'transfer_out'
+      ? 'move'
+      : m.referenceType !== 'opening' && (m.movementType === 'stocktake' || m.movementType === 'adjustment')
+        ? 'count'
+        : m.qtyDelta >= 0
+          ? 'in'
+          : 'out';
+    rows.push({ ...base, kind, words: movementWords(m), where: placeName(m.warehouseId), qty: m.qtyDelta, warehouseIds: [m.warehouseId] });
+  }
+  return rows;
+}
+
+/** The movements of one warehouse, of one kind, or of both. */
+export function narrowMovements(rows: readonly MovementRow[], look: { warehouseId?: string; kind?: MovementKind }): MovementRow[] {
+  return rows.filter((row) => (!look.kind || row.kind === look.kind) && (!look.warehouseId || row.warehouseIds.includes(look.warehouseId)));
 }

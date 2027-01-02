@@ -4,7 +4,6 @@ import {
   BarChart2,
   Building2,
   ClipboardCheck,
-  ClipboardList,
   Package,
   ShieldAlert,
   TrendingUp,
@@ -14,12 +13,11 @@ import { analyzeSupplierPriceHistory, performThreeWayMatch } from '../engine/acc
 import {
   computeAbcInventoryAnalysis,
   computeInventoryAnalytics,
-  computeWarehouseStockMap,
   findExpiringBatches,
   type RecallTraceReport,
 } from '../engine/inventory.ts';
 import { addDaysIso, todayIsoDate } from '../engine/jalali.ts';
-import { createPersianMatcher, formatBpsFa } from '../engine/persian.ts';
+import { formatBpsFa } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { RoleId } from '../engine/osContracts.ts';
@@ -111,10 +109,6 @@ export function WarehouseAndMedicalView({
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const stockMap = useMemo(
-    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.warehouseStock),
-    [workspace.products, workspace.warehouses, workspace.warehouseStock]
-  );
   const expiring = useMemo(
     () => findExpiringBatches(workspace.batches, workspace.products, workspace.warehouses, today, 60),
     [workspace.batches, workspace.products, workspace.warehouses, today]
@@ -137,27 +131,8 @@ export function WarehouseAndMedicalView({
     [isAbcTab, workspace.invoices, workspace.products]
   );
 
-  // The stock-by-warehouse table lists every item, so an item is found by name, not by paging to it.
-  const [stockFilter, setStockFilter] = useState('');
-  const stockProducts = useMemo(() => {
-    const query = stockFilter.trim();
-    if (!query) return workspace.products;
-    const matches = createPersianMatcher(query);
-    return workspace.products.filter((p) => matches([p.name, p.sku, p.barcode ?? ''].join(' ')));
-  }, [workspace.products, stockFilter]);
   const abcPages = usePagedList(abcItems, TABLE_PAGE_SIZE, 'abc');
-  const stockPages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stock|${stockFilter}`);
   const batchPages = usePagedList(workspace.batches, TABLE_PAGE_SIZE, 'batches');
-  const stockFilterInput = workspace.products.length > TABLE_PAGE_SIZE && (
-    <input
-      type="search"
-      value={stockFilter}
-      onChange={(e) => setStockFilter(e.target.value)}
-      aria-label={t('پیدا کردن کالا', 'Find an item')}
-      placeholder={t('پیدا کردن کالا', 'Find an item')}
-      className="min-h-[32px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
-    />
-  );
 
   // One idempotency key per form attempt; cleared after the server has answered.
   const idemKeysRef = useRef<Record<string, string>>({});
@@ -475,75 +450,6 @@ export function WarehouseAndMedicalView({
       {tab === 'warehouses' && (
         <div className="space-y-5">
           <WarehouseDesk workspace={workspace} token={token} onSaved={handleSaved} />
-
-          {/* Multi-warehouse stock matrix */}
-          <div className="soft-card p-5 overflow-x-auto">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h3 className="text-sm font-bold">{t('موجودی تفکیکی در هر انبار', 'Stock by Warehouse')}</h3>
-              {stockFilterInput}
-            </div>
-            <table className="w-full text-xs sm:text-sm tabular-nums">
-              <thead>
-                <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                  <th className="py-2 font-medium">{t('کالا', 'Product')}</th>
-                  {workspace.warehouses.map((w) => (
-                    <th key={w.id} className="py-2 font-medium">
-                      {w.name}
-                    </th>
-                  ))}
-                  <th className="py-2 font-medium">{t('جمع کل', 'Total')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {stockPages.items.map((p) => (
-                  <tr key={p.id}>
-                    <td className="py-2.5 font-medium">{p.name}</td>
-                    {workspace.warehouses.map((w) => (
-                      <td key={w.id} className="py-2.5">
-                        {formatNum(stockMap[p.id]?.[w.id] ?? 0)}
-                      </td>
-                    ))}
-                    <td className="py-2.5 font-bold">{formatNum(p.stockQty)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <ListPager paged={stockPages} />
-          </div>
-
-          {/* Movement Ledger */}
-          <div className="soft-card p-5 space-y-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <ClipboardList className="w-4 h-4 text-[var(--brand-primary)]" />
-              <span>{t('دفترچه گردش انبار (Inventory Ledger)', 'Traceable Inventory Movements')}</span>
-            </h3>
-            <div className="divide-y divide-[var(--border-hairline)] text-xs">
-              {workspace.inventoryMovements.length === 0 ? (
-                <div className="py-4 text-[var(--text-secondary)]">{t('هنوز گردشی ثبت نشده است.', 'No movements recorded yet.')}</div>
-              ) : (
-                <PagedItems items={workspace.inventoryMovements}>{(m) => {
-                  const prod = workspace.products.find((p) => p.id === m.productId);
-                  const wh = workspace.warehouses.find((w) => w.id === m.warehouseId);
-                  return (
-                    <div key={m.id} className="py-2 flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-semibold">{prod?.name ?? m.productId}</span> ·{' '}
-                        <span className="text-[var(--text-secondary)]">{wh?.name ?? m.warehouseId}</span>
-                        {m.notes && <span className="text-[var(--text-secondary)]"> — {m.notes}</span>}
-                      </div>
-                      <span
-                        className={`font-bold tabular-nums ${
-                          m.qtyDelta >= 0 ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'
-                        }`}
-                      >
-                        {m.qtyDelta >= 0 ? `+${formatNum(m.qtyDelta)}` : formatNum(m.qtyDelta)}
-                      </span>
-                    </div>
-                  );
-                }}</PagedItems>
-              )}
-            </div>
-          </div>
         </div>
       )}
 
