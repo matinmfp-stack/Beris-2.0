@@ -288,7 +288,17 @@ C-6 (b-1), the same on the conversation screen (done; `src/components/spaces/Mes
   door with every load, so a pin made by somebody else arrives with the next change.
 - One component draws all three kinds of conversation, so groups, colleagues and records got this at once.
 
-Next: C-6 (b-2) the list of one's own bookmarks, (c) search with permission, (d) moving a message with its source kept.
+C-6 (b-2), the list of one's own bookmarks (done; `src/components/spaces/MyBookmarks.tsx`, `src/lib/bookmarkView.ts`):
+- A button beside "new group" opens a sheet that asks the server each time it opens. The server
+  answers only for the asker and only with conversations they still read, so the screen decides nothing.
+- Each kept message names its place (group, colleagues, or the record), who said it and when, and can
+  be opened or let go. A conversation the page's own list does not hold is lent to the list only
+  while it is open; after that the server's list decides again.
+- Letting a bookmark go from the list has the open conversation read itself again, so the small sign
+  on the message leaves too.
+
+Next: C-6 (c) search with permission (which also brings "go to one message", wanted by bookmarks and
+pins of messages that are not on screen), (d) moving a message with its source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

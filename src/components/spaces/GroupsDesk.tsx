@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, X } from 'lucide-react';
+import { Bookmark, Plus, Search, X } from 'lucide-react';
 import { roleLabelFa } from '../../engine/auditText.ts';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
+import { summaryOfBookmark } from '../../lib/bookmarkView.ts';
 import {
   GROUP_DRAFT_START,
   draftFromSuggestion,
@@ -17,7 +18,7 @@ import { DIRECT_TALK_WORDS, talkTotals, type TalkTotals } from '../../lib/conver
 import { directRows, type DirectRow } from '../../lib/directTalk.ts';
 import { recordRows, type RecordRow } from '../../lib/recordTalk.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
-import { conversationIdOfSpace, type ConversationSummary } from '../../types/conversations.ts';
+import { conversationIdOfSpace, type BookmarkedMessage, type ConversationSummary } from '../../types/conversations.ts';
 import {
   SPACE_KIND_FA,
   SPACE_KIND_LINK,
@@ -34,6 +35,7 @@ import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
 import { DirectTalkList, NewDirectSheet } from './DirectTalks.tsx';
 import { GroupConversation } from './GroupConversation.tsx';
+import { MyBookmarksSheet } from './MyBookmarks.tsx';
 import { RecordTalkBody, RecordTalkList } from './RecordTalks.tsx';
 import { TalkBadge } from './TalkRows.tsx';
 
@@ -110,6 +112,11 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   /** The record conversation that is open; like a direct one, it takes the place of the group beside the list. */
   const [recordKey, setRecordKey] = useState<string | null>(null);
   const [phoneRecordOpen, setPhoneRecordOpen] = useState(false);
+  /** The list of what I kept for myself, and a conversation opened from it that the list of conversations does not hold. */
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [lent, setLent] = useState<ConversationSummary | null>(null);
+  /** Moves when a bookmark was let go from the list, so an open conversation reads itself again. */
+  const [letGo, setLetGo] = useState(0);
   const makeKey = useRef(createIdempotencyKey());
 
   const load = useCallback(
@@ -166,11 +173,16 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const chosen =
     (spaces ?? []).find((s) => s.id === chosenId) ?? (wide ? (view.open[0]?.space ?? (closedShown ? view.closed[0]?.space : undefined)) : undefined) ?? null;
   const chosenKey = chosen?.id ?? null;
-  const allDirects = useMemo(() => directRows(talks, myUserId), [talks, myUserId]);
-  const shownDirects = useMemo(() => directRows(talks, myUserId, typed), [talks, myUserId, typed]);
+  /** The server's list decides what is listed; a conversation opened from a bookmark joins it only while it is the open one. */
+  const lentOpen = lent !== null && (lent.id === directId || lent.id === recordKey);
+  const heard = useMemo(() => (lent && lentOpen && !talks.some((c) => c.id === lent.id) ? [...talks, lent] : talks), [talks, lent, lentOpen]);
+  const allDirects = useMemo(() => directRows(heard, myUserId), [heard, myUserId]);
+  const shownDirects = useMemo(() => directRows(heard, myUserId, typed), [heard, myUserId, typed]);
   const chosenDirect = allDirects.find((d) => d.id === directId) ?? null;
-  const allRecords = useMemo(() => recordRows(talks), [talks]);
-  const shownRecords = useMemo(() => recordRows(talks, typed), [talks, typed]);
+  const allRecords = useMemo(() => recordRows(heard), [heard]);
+  const shownRecords = useMemo(() => recordRows(heard, typed), [heard, typed]);
+  /** What an open conversation watches to read itself again: the person's mark, and a bookmark let go from the list. */
+  const talkNow = letGo > 0 ? `${talk ?? ''}|${letGo}` : talk;
   const chosenRecord = allRecords.find((r) => r.id === recordKey) ?? null;
   /** A conversation outside the groups is open beside the list. */
   const aside = chosenDirect !== null || chosenRecord !== null;
@@ -246,6 +258,24 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     setRecordKey(row.id);
     setDirectId(null);
     if (!wide) setPhoneRecordOpen(true);
+  };
+  /** Opens the conversation a kept message was said in, wherever it is. */
+  const openKept = (kept: BookmarkedMessage) => {
+    if (kept.kind === 'space') {
+      setSideOf({ id: kept.spaceId, side: 'talk' });
+      setChosenId(kept.spaceId);
+      setDirectId(null);
+      setRecordKey(null);
+      if (!wide) setPhoneOpen(true);
+      // A group the page has not heard of yet: the groups are asked again, and it opens when they come.
+      if (!(spaces ?? []).some((s) => s.id === kept.spaceId)) void load();
+    } else {
+      setLent(summaryOfBookmark(kept));
+      setDirectId(kept.kind === 'direct' ? kept.conversationId : null);
+      setRecordKey(kept.kind === 'record' ? kept.conversationId : null);
+      if (!wide) (kept.kind === 'direct' ? setPhoneDirectOpen : setPhoneRecordOpen)(true);
+    }
+    setBookmarksOpen(false);
   };
   /** The conversation with these colleagues: the server gives the one they have, or a new one. */
   const startDirect = async (userIds: string[]) => {
@@ -459,7 +489,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         conversationId={conversationIdOfSpace(space.id)}
         myUserId={myUserId}
         people={space.members.filter((m) => m.active)}
-        talk={talk}
+        talk={talkNow}
         onRead={() => void loadNews()}
         readOnlyWhy={whyOnlyRead(space)}
         logClassName={logClassName}
@@ -475,7 +505,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       conversationId={row.id}
       myUserId={myUserId}
       people={row.working}
-      talk={talk}
+      talk={talkNow}
       onRead={() => void loadNews()}
       logClassName={logClassName}
       words={DIRECT_TALK_WORDS}
@@ -489,7 +519,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       myUserId={myUserId}
       type={row.record.type}
       id={row.record.id}
-      talk={talk}
+      talk={talkNow}
       onRead={() => void loadNews()}
       logClassName={logClassName}
     />
@@ -515,11 +545,27 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     <section aria-label="گروه‌ها" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-bold">گروه‌ها</h2>
-        <button type="button" onClick={() => openNew()} className={`${MAIN_BUTTON} inline-flex items-center gap-1.5`}>
-          <Plus className="size-4" aria-hidden />
-          <span>گروه تازه</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setBookmarksOpen(true)} className={`${QUIET_BUTTON} inline-flex items-center gap-1.5`}>
+            <Bookmark className="size-4" aria-hidden />
+            <span>نشانک‌های من</span>
+          </button>
+          <button type="button" onClick={() => openNew()} className={`${MAIN_BUTTON} inline-flex items-center gap-1.5`}>
+            <Plus className="size-4" aria-hidden />
+            <span>گروه تازه</span>
+          </button>
+        </div>
       </div>
+
+      <MyBookmarksSheet
+        open={bookmarksOpen}
+        onClose={() => setBookmarksOpen(false)}
+        token={token}
+        myUserId={myUserId}
+        groupName={(spaceId) => (spaces ?? []).find((s) => s.id === spaceId)?.name ?? null}
+        onOpenTalk={openKept}
+        onLetGo={() => setLetGo((n) => n + 1)}
+      />
 
       {problem && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
