@@ -2,7 +2,7 @@
 // it is posted. Nothing here draws or posts; the screen asks and the answers are tested without a browser.
 import { isService } from '../engine/inventory.ts';
 import { formatNumberFa, parsePersianInteger } from '../engine/persian.ts';
-import type { Product } from '../engine/types.ts';
+import type { HeldStockCountRow, Product } from '../engine/types.ts';
 import { keyOfRequest } from './invoiceCopies.ts';
 
 /** One counted item: what was typed, when, and the stock on the screen at that moment. */
@@ -211,3 +211,52 @@ export function countStore(scope: { businessId?: string; userId?: string } | nul
  * closed and opened again, so a posting whose answer was lost does not correct the stock a second time.
  */
 export const countKey = (countId: string, body: unknown): string => keyOfRequest(countId, body);
+
+/** The rows of a count that waited for an approval, as rows of the desk again: each keeps the moment it was counted. */
+export function sheetFromHeld(rows: readonly HeldStockCountRow[]): CountSheet {
+  const sheet: CountSheet = {};
+  for (const row of rows) {
+    sheet[row.productId] = { text: formatNumberFa(row.countedQty), qty: row.countedQty, countedAt: row.countedAt, systemQty: row.bookQty };
+  }
+  return sheet;
+}
+
+export interface HeldDifference {
+  productId: string;
+  name: string;
+  bookQty: number;
+  countedQty: number;
+  words: string;
+  short: boolean;
+}
+
+/**
+ * What a count that waits adds up to, for the one who decides it: shortages first, the largest first.
+ * It is valued only with the costs it is given, so one who does not see what goods cost is told no value.
+ */
+export function heldSummary(
+  rows: readonly HeldStockCountRow[],
+  costOf?: (productId: string) => number | undefined
+): { counted: number; same: number; short: number; over: number; shortRial: number; overRial: number; differences: HeldDifference[] } {
+  const sum = { counted: rows.length, same: 0, short: 0, over: 0, shortRial: 0, overRial: 0 };
+  const differing: Array<HeldDifference & { delta: number }> = [];
+  for (const row of rows) {
+    const delta = row.countedQty - row.bookQty;
+    if (delta === 0) {
+      sum.same += 1;
+      continue;
+    }
+    const value = Math.abs(delta) * (costOf?.(row.productId) ?? 0);
+    if (delta < 0) {
+      sum.short += 1;
+      sum.shortRial += value;
+    } else {
+      sum.over += 1;
+      sum.overRial += value;
+    }
+    const words = rowWords({ text: '', qty: row.countedQty, countedAt: row.countedAt, systemQty: row.bookQty }, row.unit).words;
+    differing.push({ productId: row.productId, name: row.name, bookQty: row.bookQty, countedQty: row.countedQty, words, short: delta < 0, delta });
+  }
+  differing.sort((a, b) => Number(b.short) - Number(a.short) || Math.abs(b.delta) - Math.abs(a.delta));
+  return { ...sum, differences: differing.map(({ delta: _delta, ...rest }) => rest) };
+}

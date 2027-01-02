@@ -43,6 +43,9 @@ interface WarehouseAndMedicalViewProps {
   activeRoleId?: RoleId;
   initialSelectedProductId?: string | null;
   onClearInitialProduct?: () => void;
+  /** The tab to open on, for a person who came for what lives there (a count that waits for them). */
+  initialTab?: 'stocktake' | null;
+  onClearInitialTab?: () => void;
   onOrderRestock: () => void;
   onAdjustStock: (productId: string, direction: 'in' | 'out', qty: number, reason: string) => Promise<void>;
   onAddProduct: () => void;
@@ -66,6 +69,8 @@ export function WarehouseAndMedicalView({
   activeRoleId,
   initialSelectedProductId,
   onClearInitialProduct,
+  initialTab,
+  onClearInitialTab,
   onOrderRestock,
   onAdjustStock,
   onAddProduct,
@@ -91,6 +96,11 @@ export function WarehouseAndMedicalView({
       setTab('catalog');
     }
   }, [initialSelectedProductId]);
+  useEffect(() => {
+    if (!initialTab) return;
+    setTab(initialTab);
+    onClearInitialTab?.();
+  }, [initialTab, onClearInitialTab]);
   const [whName, setWhName] = useState('');
   const [whLocation, setWhLocation] = useState('');
 

@@ -7,7 +7,7 @@ import { awaitsApproval, wasSentBack } from '../engine/approvals.ts';
 import type { BiMeasure } from '../engine/biQuery.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type { RoleId } from '../engine/osContracts.ts';
-import type { InvoiceRecord } from '../engine/types.ts';
+import type { HeldStockCount, InvoiceRecord } from '../engine/types.ts';
 import type { PermissionKey } from '../navigation/navigationRegistry.ts';
 
 export type DeskActionId =
@@ -99,12 +99,12 @@ export function roleDesk(roleId: RoleId, may: (permission: PermissionKey) => boo
 }
 
 export interface WaitingRow {
-  id: 'approve' | 'returned' | 'prices' | 'half' | 'sent';
+  id: 'approve' | 'returned' | 'counts' | 'count_back' | 'prices' | 'half' | 'sent' | 'count_sent';
   textFa: string;
   textEn: string;
   /** `act`: theirs to do now. `warn`: came back to them. `quiet`: nothing to do but know. */
   tone: 'act' | 'warn' | 'quiet';
-  open: 'approvals' | 'sales' | 'purchases' | 'resume' | 'prices';
+  open: 'approvals' | 'sales' | 'purchases' | 'resume' | 'prices' | 'counts';
 }
 
 const isPurchase = (inv: Pick<InvoiceRecord, 'type'>) => inv.type === 'purchase' || inv.type === 'purchase_return';
@@ -121,8 +121,13 @@ export function waitingForMe(input: {
   halfWritten: number;
   /** Goods bought dearer whose sale price is still to be looked at; only whoever sets prices is sent any. */
   priceReviews?: number;
+  /** Stock counts kept for an approval: the server sends a person their own and those they may decide. */
+  stockCounts?: ReadonlyArray<Pick<HeldStockCount, 'status' | 'mine' | 'mayDecide'>>;
 }): WaitingRow[] {
-  const { invoices, userId, mayConfirm, halfWritten, priceReviews = 0 } = input;
+  const { invoices, userId, mayConfirm, halfWritten, priceReviews = 0, stockCounts = [] } = input;
+  const countsToDecide = stockCounts.filter((c) => c.status === 'waiting' && c.mayDecide).length;
+  const countsBack = stockCounts.filter((c) => c.status === 'sent_back' && c.mine).length;
+  const countsSent = stockCounts.filter((c) => c.status === 'waiting' && c.mine && !c.mayDecide).length;
   const n = (value: number) => toPersianDigits(value);
   const toApprove: InvoiceRecord[] = [];
   const cameBack: InvoiceRecord[] = [];
@@ -155,6 +160,24 @@ export function waitingForMe(input: {
       open: place(cameBack),
     });
   }
+  if (countsToDecide > 0) {
+    rows.push({
+      id: 'counts',
+      textFa: `${n(countsToDecide)} شمارش انبار منتظر تأیید شما`,
+      textEn: `${countsToDecide} stock count(s) waiting for your approval`,
+      tone: 'act',
+      open: 'counts',
+    });
+  }
+  if (countsBack > 0) {
+    rows.push({
+      id: 'count_back',
+      textFa: countsBack > 1 ? `${n(countsBack)} شمارش انبار شما برگشته است` : 'شمارش انبار شما برگشته است',
+      textEn: `${countsBack} of your stock counts came back`,
+      tone: 'warn',
+      open: 'counts',
+    });
+  }
   if (priceReviews > 0) {
     rows.push({
       id: 'prices',
@@ -180,6 +203,15 @@ export function waitingForMe(input: {
       textEn: `${sent.length} invoice(s) you sent are waiting for approval`,
       tone: 'quiet',
       open: place(sent),
+    });
+  }
+  if (countsSent > 0) {
+    rows.push({
+      id: 'count_sent',
+      textFa: countsSent > 1 ? `${n(countsSent)} شمارش انبار شما منتظر تأیید مالک است` : 'شمارش انبار شما منتظر تأیید مالک است',
+      textEn: `${countsSent} of your stock counts wait for the owner`,
+      tone: 'quiet',
+      open: 'counts',
     });
   }
   return rows;

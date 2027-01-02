@@ -115,7 +115,9 @@ const JOBS = {
     // Either the count is posted and the sheet goes, or the server says who must post it.
     await Promise.race([sheet.waitFor({ state: 'detached' }), sheet.getByRole('alert').waitFor()]).catch(() => {});
     const refused = (await sheet.count()) ? await sheet.getByRole('alert').innerText().catch(() => '') : '';
-    return { ...(await effort(page)), told, posted: !refused, refused, problems: page.problems };
+    // A count worth more than its counter may post alone is kept for the owner: no stock moves and a note says so.
+    const waits = await page.getByRole('note', { name: 'شمارش منتظر تأیید' }).count();
+    return { ...(await effort(page)), told, posted: !refused && !waits, sentToOwner: waits > 0, refused, problems: page.problems };
   },
 };
 

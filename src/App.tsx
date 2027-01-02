@@ -463,6 +463,8 @@ export default function App() {
     party: null,
   });
   const [selectedProductIdForCatalog, setSelectedProductIdForCatalog] = useState<string | null>(null);
+  /** The tab the goods page opens on when a person comes for something that lives there. */
+  const [goodsTabToOpen, setGoodsTabToOpen] = useState<'stocktake' | null>(null);
   const [selectedPartyIdForParties, setSelectedPartyIdForParties] = useState<string | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [shareToken, setShareToken] = useState<string | null>(() => {
@@ -2424,6 +2426,10 @@ export default function App() {
                       }
                     }}
                     onOpenPriceReviews={() => setPriceSheet({})}
+                    onOpenStockCounts={() => {
+                      setGoodsTabToOpen('stocktake');
+                      navigateTo('business', 'inventory');
+                    }}
                     onOpenQuickScan={() => fileInputRef.current?.click()}
                     onOpenNewSale={() => setQuickModal('sale')}
                     onOpenAdvisor={() => navigateTo('assistant')}
@@ -2813,6 +2819,8 @@ export default function App() {
                         searchQuery={deferredSearchQuery}
                         initialSelectedProductId={selectedProductIdForCatalog}
                         onClearInitialProduct={() => setSelectedProductIdForCatalog(null)}
+                        initialTab={goodsTabToOpen}
+                        onClearInitialTab={() => setGoodsTabToOpen(null)}
                         onOrderRestock={() => setQuickModal('purchase')}
                         onAddProduct={() => setProductModalState({ open: true, product: null })}
                         onImportProducts={canImportLists ? openGoodsImport : undefined}

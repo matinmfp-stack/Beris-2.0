@@ -102,6 +102,23 @@ describe('what waits for a person', () => {
     expect(rows({ userId: 'u_keeper', priceReviews: 0 })).toEqual([]);
   });
 
+  it('stock counts: those this person may decide, their own that came back, and their own that still wait', () => {
+    const counts = (...list: Array<[status: 'waiting' | 'sent_back', mine: boolean, mayDecide: boolean]>) =>
+      rows({ userId: 'u_keeper', stockCounts: list.map(([status, mine, mayDecide]) => ({ status, mine, mayDecide })) });
+    expect(counts(['waiting', false, true], ['waiting', false, true])).toEqual([
+      { id: 'counts', textFa: '۲ شمارش انبار منتظر تأیید شما', textEn: '2 stock count(s) waiting for your approval', tone: 'act', open: 'counts' },
+    ]);
+    expect(counts(['sent_back', true, false])).toMatchObject([{ id: 'count_back', textFa: 'شمارش انبار شما برگشته است', tone: 'warn', open: 'counts' }]);
+    expect(counts(['sent_back', true, false], ['sent_back', true, false])[0].textFa).toBe('۲ شمارش انبار شما برگشته است');
+    expect(counts(['waiting', true, false])).toMatchObject([{ id: 'count_sent', textFa: 'شمارش انبار شما منتظر تأیید مالک است', tone: 'quiet', open: 'counts' }]);
+    // Somebody else's count that this person cannot decide is not theirs to know.
+    expect(counts(['waiting', false, false], ['sent_back', false, false])).toEqual([]);
+    // What is theirs to decide comes with the invoices to approve; what only waits comes last.
+    expect(
+      rows({ userId: 'u_owner', mayConfirm: () => true, halfWritten: 1, priceReviews: 1, stockCounts: [{ status: 'waiting', mine: false, mayDecide: true }, { status: 'waiting', mine: true, mayDecide: false }] }).map((row) => row.id)
+    ).toEqual(['approve', 'counts', 'prices', 'half', 'count_sent']);
+  });
+
   it('never puts the separating dot beside a number', () => {
     const all = [...rows({ userId: 'u_owner', mayConfirm: () => true, halfWritten: 3, priceReviews: 2 }), ...rows({ userId: 'u_seller' })];
     for (const row of all) expect(row.textFa).not.toMatch(/[·•]/);

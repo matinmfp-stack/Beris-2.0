@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Search, X } from 'lucide-react';
 import { computeWarehouseStockMap } from '../../engine/inventory.ts';
-import type { Product } from '../../engine/types.ts';
+import type { HeldStockCount, Product } from '../../engine/types.ts';
 import { ApiTimeoutError, mutateApiJson } from '../../lib/apiClient.ts';
 import { findGoods, goodsIndexOf, groupOf, groupsOf, layOutByGroup } from '../../lib/goodsList.ts';
 import { ageWords } from '../../lib/invoiceCopies.ts';
@@ -14,6 +14,7 @@ import {
   inCountFilter,
   readCount,
   rowWords,
+  sheetFromHeld,
   type CountFilter,
   type CountSheet,
   type CountSummary,
@@ -23,6 +24,7 @@ import {
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { useFormDialog } from '../os/useFormDialog.tsx';
+import { HeldCounts } from './HeldCounts.tsx';
 import { count, money } from './productFacts.tsx';
 
 /** How many goods are drawn before a person asks for more. */
@@ -98,9 +100,9 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
   /** The name one count carries when this device keeps nothing: the same for every posting of it. */
   const sessionIds = useRef<Record<string, string>>({});
 
-  const keep = (next: Working) => {
-    setTypedCounts((was) => ({ ...was, [warehouseId]: next }));
-    if (store) setNotKept(!store.write(warehouseId, next));
+  const keep = (next: Working, id = warehouseId) => {
+    setTypedCounts((was) => ({ ...was, [id]: next }));
+    if (store) setNotKept(!store.write(id, next));
   };
 
   const stockMap = useMemo(
@@ -152,6 +154,7 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
   };
 
   const listRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
   const boxes = () => Array.from(listRef.current?.querySelectorAll<HTMLInputElement>('input[data-count]') ?? []);
   const walk = (event: KeyboardEvent<HTMLInputElement>) => {
     const step = event.key === 'Enter' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
@@ -191,19 +194,23 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
     setBusy(true);
     setProblem(null);
     try {
-      await mutateApiJson({
+      const answer = await mutateApiJson<{ held?: boolean }>({
         url: '/api/inventory/stocktake',
         method: 'POST',
         token,
         body: { ...body, sentAt: new Date().toISOString() },
         idempotencyKey: countKey(countId, body),
       });
-      const message =
-        differs > 0
+      // Worth more than one person may correct alone: the server kept it for the owner and moved no stock.
+      const message = answer?.held
+        ? 'شمارش برای تأیید مالک فرستاده شد؛ تا تأیید او موجودی همان می‌ماند.'
+        : differs > 0
           ? `شمارش ${count(summary.counted)} کالا ثبت شد و موجودی ${count(differs)} کالا اصلاح شد ✓`
           : `شمارش ${count(summary.counted)} کالا ثبت شد؛ مغایرتی نبود ✓`;
       forget();
       setReviewing(false);
+      // The list is empty again and what is said about this count is at the top of the page.
+      topRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
       await onPosted(message);
     } catch (err) {
       const offline = err instanceof TypeError || err instanceof ApiTimeoutError;
@@ -219,6 +226,14 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
     } finally {
       setBusy(false);
     }
+  };
+
+  /** A count that waited or came back is on the desk of its warehouse again; what was typed there since stays. */
+  const takeBack = (held: HeldStockCount) => {
+    const kept = keptOf(held.warehouseId);
+    const was: Working = typedCounts[held.warehouseId] ?? { rows: kept?.rows ?? {}, notes: kept?.notes ?? '' };
+    keep({ rows: { ...sheetFromHeld(held.rows), ...was.rows }, notes: was.notes || (held.notes === 'انبارگردانی دوره‌ای' ? '' : held.notes) }, held.warehouseId);
+    narrow(() => setChosenWarehouse(held.warehouseId));
   };
 
   const keptBefore = keptOf(warehouseId);
@@ -298,7 +313,7 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
   );
 
   return (
-    <div className="space-y-3">
+    <div ref={topRef} className="scroll-mt-28 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <label className="relative min-w-0 flex-1 basis-64">
           <Search className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--text-tertiary)]" aria-hidden />
@@ -366,6 +381,8 @@ export function StockCount({ workspace, token, onPosted, storage }: StockCountPr
           </div>
         </div>
       </div>
+
+      <HeldCounts workspace={workspace} token={token} onDone={onPosted} onTakeBack={takeBack} />
 
       {keptBefore && keptRows > 0 && summary.counted > 0 && (
         <div role="note" aria-label="شمارش نیمه‌کاره" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-2 text-[13px] leading-6">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Product } from '../../engine/types.ts';
-import { countKey, countStore, countSummary, differencesOf, inCountFilter, parseSheet, readCount, rowWords, type CountSheet } from '../stockCount.ts';
+import { countKey, countStore, countSummary, differencesOf, heldSummary, inCountFilter, parseSheet, readCount, rowWords, sheetFromHeld, type CountSheet } from '../stockCount.ts';
 
 const item = (id: string, over: Partial<Product> = {}) =>
   ({ id, businessId: 'b', sku: id, name: `کالای ${id}`, unit: 'عدد', unitPriceRial: 1000, costPriceRial: 500, stockQty: 10, minStockThreshold: 1, ...over }) as Product;
@@ -143,5 +143,38 @@ describe('the key a posting of a count carries', () => {
     expect(countKey('c1', body)).toBe(countKey('c1', { ...body }));
     expect(countKey('c1', body)).not.toBe(countKey('c2', body));
     expect(countKey('c1', body)).not.toBe(countKey('c1', { ...body, counts: [{ ...body.counts[0], countedQty: 8 }] }));
+  });
+});
+
+describe('a count that waits for an approval', () => {
+  const held = [
+    { productId: 'a', name: 'برنج', unit: 'کیسه', bookQty: 10, countedQty: 10, countedAt: '2027-01-02T08:00:00.000Z' },
+    { productId: 'b', name: 'روغن', unit: 'حلب', bookQty: 10, countedQty: 7, countedAt: '2027-01-02T08:01:00.000Z' },
+    { productId: 'c', name: 'چای', unit: 'بسته', bookQty: 4, countedQty: 6, countedAt: '2027-01-02T08:02:00.000Z' },
+    { productId: 'd', name: 'قند', unit: 'کارتن', bookQty: 20, countedQty: 19, countedAt: '2027-01-02T08:03:00.000Z' },
+  ];
+
+  it('adds up to what agreed and what differs, shortages first and the largest first', () => {
+    const sum = heldSummary(held);
+    expect(sum).toMatchObject({ counted: 4, same: 1, short: 2, over: 1, shortRial: 0, overRial: 0 });
+    expect(sum.differences.map((d) => [d.name, d.words, d.short])).toEqual([
+      ['روغن', '۳ حلب کم', true],
+      ['قند', '۱ کارتن کم', true],
+      ['چای', '۲ بسته بیشتر', false],
+    ]);
+  });
+
+  it('is valued at what the goods cost, only with the costs it is given', () => {
+    const cost: Record<string, number> = { b: 1_000, c: 500 };
+    expect(heldSummary(held, (id) => cost[id])).toMatchObject({ shortRial: 3_000, overRial: 1_000 });
+  });
+
+  it('goes back to the desk as the rows it was, each with the moment it was counted', () => {
+    const sheet = sheetFromHeld(held.slice(0, 2));
+    expect(sheet).toEqual({
+      a: { text: '۱۰', qty: 10, countedAt: '2027-01-02T08:00:00.000Z', systemQty: 10 },
+      b: { text: '۷', qty: 7, countedAt: '2027-01-02T08:01:00.000Z', systemQty: 10 },
+    });
+    expect(rowWords(sheet.b, 'حلب').words).toBe('۳ حلب کم');
   });
 });
