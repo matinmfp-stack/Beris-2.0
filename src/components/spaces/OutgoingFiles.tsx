@@ -1,5 +1,5 @@
-import { Check, FileText, RotateCw, X } from 'lucide-react';
-import { fileSizeWords } from '../../lib/messageFiles.ts';
+import { Check, FileText, Mic, RotateCw, X } from 'lucide-react';
+import { durationWords, fileSizeWords } from '../../lib/messageFiles.ts';
 import type { OutgoingFile } from './useOutgoingFiles.ts';
 
 const SMALL = 'inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] sm:size-9';
@@ -28,7 +28,7 @@ export function OutgoingFiles({
                 <img src={item.previewUrl} alt="" className="size-12 shrink-0 rounded-xl object-cover" />
               ) : (
                 <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-                  <FileText className="size-5" aria-hidden />
+                  {item.voice ? <Mic className="size-5" aria-hidden /> : <FileText className="size-5" aria-hidden />}
                 </span>
               )}
               <div className="min-w-0 flex-1">
@@ -54,7 +54,7 @@ export function OutgoingFiles({
                   <div className="flex items-center gap-1 text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">
                     <Check className="size-3.5 text-[var(--status-success)]" aria-hidden />
                     <span className="font-medium text-[var(--status-success)]">آماده</span>
-                    <span>{fileSizeWords(item.size)}</span>
+                    <span>{(item.voice && durationWords(item.durationMs)) || fileSizeWords(item.size)}</span>
                   </div>
                 )}
                 {item.state === 'failed' && (

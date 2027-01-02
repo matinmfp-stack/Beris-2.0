@@ -35,6 +35,21 @@ export function describeVoiceUnavailable(rulesOnly: boolean, lang: 'fa' | 'en'):
   return lang === 'en' ? 'This browser cannot record audio; please type.' : 'ضبط صدا در این مرورگر ممکن نیست؛ لطفاً تایپ کنید.';
 }
 
+/** Why the microphone could not be opened, in the person's words. The browser's own sentence is never repeated. */
+export function describeMicrophoneProblem(err: unknown): string {
+  const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+    return 'دسترسی به میکروفون داده نشده است. در تنظیمات مرورگر به این صفحه اجازهٔ میکروفون بدهید.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+    return 'میکروفونی روی این دستگاه پیدا نشد.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    return 'میکروفون باز نشد. شاید برنامهٔ دیگری از آن استفاده می‌کند.';
+  }
+  return 'ضبط صدا شروع نشد. دوباره تلاش کنید.';
+}
+
 export function describeVoiceError(err: unknown, lang: 'fa' | 'en' = 'fa'): string {
   const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
   const code = err && typeof err === 'object' && 'error' in err ? String((err as { error?: unknown }).error) : '';

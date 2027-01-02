@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, AtSign, Check, Paperclip, Pencil, Reply, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Check, Mic, Paperclip, Pencil, Reply, Trash2, X } from 'lucide-react';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
@@ -14,11 +14,14 @@ import {
   withName,
 } from '../../lib/conversationView.ts';
 import { FileUrls } from '../../lib/fileUpload.ts';
-import { FILE_ACCEPT, MESSAGE_MAX_CHARS, type ConversationMessage, type ConversationPage, type MessageRevision } from '../../types/conversations.ts';
+import { durationWords } from '../../lib/messageFiles.ts';
+import { canRecordAudio } from '../../lib/voiceInput.ts';
+import { FILE_ACCEPT, MESSAGE_MAX_CHARS, VOICE_MAX_MS, type ConversationMessage, type ConversationPage, type MessageRevision } from '../../types/conversations.ts';
 import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { MessageFiles } from './MessageFiles.tsx';
 import { OutgoingFiles } from './OutgoingFiles.tsx';
 import { useOutgoingFiles } from './useOutgoingFiles.ts';
+import { useVoiceRecorder } from './useVoiceRecorder.ts';
 
 const said = (err: unknown): string => (err instanceof Error && err.message ? err.message : 'انجام نشد. دوباره تلاش کنید.');
 
@@ -88,6 +91,30 @@ export function GroupConversation({
 
   const logRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  /** Said about a recording: why there is none, or how it ended. */
+  const [voiceNote, setVoiceNote] = useState<{ text: string; bad: boolean } | null>(null);
+  /** The person pressed «فرستادن پیام صوتی»: the message goes by itself once the recording has arrived. */
+  const [sendWhenReady, setSendWhenReady] = useState(false);
+  const voice = useVoiceRecorder({
+    onRecorded: (file, durationMs, end) => {
+      if (out.add([file], { voice: true, durationMs }) === 0) return;
+      if (end === 'asked') setSendWhenReady(true);
+      else setVoiceNote({ text: end === 'full' ? `ضبط به ${formatNumberFa(VOICE_MAX_MS / 60_000)} دقیقه رسید و پایان یافت. اگر درست است بفرستید.` : 'ضبط قطع شد. آنچه ضبط شده در ردیف است.', bad: false });
+    },
+    onProblem: (text) => setVoiceNote({ text, bad: true }),
+  });
+  const mayRecord = useMemo(() => canRecordAudio(), []);
+  // The keyboard goes with the recording while the microphone is open, and back to its button afterwards.
+  const recordingOpen = voice.state !== 'idle';
+  const recordingRef = useRef<HTMLDivElement | null>(null);
+  const micRef = useRef<HTMLButtonElement | null>(null);
+  const wasRecording = useRef(false);
+  useEffect(() => {
+    if (recordingOpen) recordingRef.current?.focus();
+    else if (wasRecording.current) micRef.current?.focus();
+    wasRecording.current = recordingOpen;
+  }, [recordingOpen]);
+
   const pickRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   // A picked file makes the box taller: it stays where it can be seen and sent from.
@@ -303,6 +330,7 @@ export function GroupConversation({
         setBelow(0);
         put([done.message]);
         out.sentWithMessage();
+        setVoiceNote(null);
         setText('');
         setReplyTo(null);
         setPicked([]);
@@ -457,7 +485,7 @@ export function GroupConversation({
                 <Reply className="size-4" aria-hidden />
                 <span className="sm:sr-only">پاسخ</span>
               </button>
-              {m.mine && (
+              {m.mine && !recordingOpen && (
                 <button type="button" title="تغییر" onClick={() => startEdit(m)} className={ACT}>
                   <Pencil className="size-4" aria-hidden />
                   <span className="sm:sr-only">تغییر</span>
@@ -482,6 +510,14 @@ export function GroupConversation({
   const answered = replyTo !== null ? replyPreview(messages, replyTo) : null;
   const left = MESSAGE_MAX_CHARS - text.length;
   const nothingToSend = editing ? !text.trim() : (!text.trim() && out.readyIds.length === 0) || out.sending || out.blocked;
+  // A recording sent by its own button goes as soon as it has arrived; one that did not arrive waits for the person.
+  useEffect(() => {
+    if (!sendWhenReady) return;
+    if (out.blocked || out.items.length === 0) return setSendWhenReady(false);
+    if (out.sending || busy) return;
+    setSendWhenReady(false);
+    void send();
+  }, [sendWhenReady, out.blocked, out.sending, out.items.length, busy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-2">
@@ -617,7 +653,32 @@ export function GroupConversation({
               ))}
             </div>
           )}
+          {!editing && voiceNote && (
+            <div role={voiceNote.bad ? 'alert' : 'status'} className={`rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-2 text-[13px] leading-6 ${voiceNote.bad ? 'text-[var(--status-danger)]' : 'text-[var(--text-secondary)]'}`}>
+              {voiceNote.text}
+            </div>
+          )}
           {!editing && <OutgoingFiles items={out.items} onRemove={out.remove} onRetry={out.retry} />}
+          {recordingOpen ? (
+            <div ref={recordingRef} tabIndex={-1} role="group" aria-label="ضبط پیام صوتی" className="flex items-center gap-2 rounded-[26px] border border-[var(--status-danger)] bg-[var(--bg-surface)] p-1">
+              <button type="button" aria-label="لغو ضبط" title="لغو ضبط" onClick={voice.cancel} className={`${ROUND} text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]`}>
+                <Trash2 className="size-5" aria-hidden />
+              </button>
+              <span className="size-2.5 shrink-0 animate-pulse rounded-full bg-[var(--status-danger)]" aria-hidden />
+              <span role="timer" aria-live="off" className="text-[15px] font-medium tabular-nums">{durationWords(Math.floor(voice.elapsedMs / 1000) * 1000)}</span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text-secondary)]">{voice.state === 'asking' ? 'مرورگر اجازهٔ میکروفون می‌خواهد' : 'در حال ضبط'}</span>
+              <button
+                type="button"
+                aria-label="فرستادن پیام صوتی"
+                title="فرستادن پیام صوتی"
+                disabled={voice.state !== 'recording'}
+                onClick={voice.finish}
+                className={`${ROUND} bg-[var(--brand-primary)] text-white`}
+              >
+                <ArrowUp className="size-5" aria-hidden />
+              </button>
+            </div>
+          ) : (
           <div
             onDragOver={(e) => {
               if (!editing && e.dataTransfer?.types?.includes('Files')) e.preventDefault();
@@ -649,6 +710,21 @@ export function GroupConversation({
                     e.target.value = '';
                   }}
                 />
+                {mayRecord && (
+                  <button
+                    ref={micRef}
+                    type="button"
+                    aria-label="ضبط پیام صوتی"
+                    title="ضبط پیام صوتی"
+                    onClick={() => {
+                      setVoiceNote(null);
+                      void voice.start();
+                    }}
+                    className={`${ROUND} text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]`}
+                  >
+                    <Mic className="size-5" aria-hidden />
+                  </button>
+                )}
               </>
             )}
             {!editing && others.length > 0 && (
@@ -694,6 +770,7 @@ export function GroupConversation({
               {editing ? <Check className="size-5" aria-hidden /> : <ArrowUp className="size-5" aria-hidden />}
             </button>
           </div>
+          )}
           {left <= 200 && <p className="px-3 text-[12px] text-[var(--text-secondary)] tabular-nums">{`${formatNumberFa(left)} نویسهٔ دیگر جا دارد`}</p>}
         </div>
       )}

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type MessageFile, type UploadTicket } from '../../types/conversations.ts';
 import { discardUpload, fetchFileBlob, FileUrls, uploadFile, UploadError } from '../fileUpload.ts';
-import { durationWords, fileSizeWords, fileWords, refusedBeforeSending } from '../messageFiles.ts';
+import { durationWords, fileSizeWords, fileWords, refusedBeforeSending, voiceFileName } from '../messageFiles.ts';
+import { describeMicrophoneProblem } from '../voiceInput.ts';
 
 /**
  * Sending a file from the screen: in pieces, telling how much of it the server really holds, going on
@@ -206,7 +207,33 @@ describe('pictures and recordings of an open conversation', () => {
   });
 });
 
+describe('why a recording did not begin', () => {
+  const named = (name: string, message = 'Not supported') => Object.assign(new Error(message), { name });
+
+  it('says what to do about a microphone that is not allowed, missing or busy', () => {
+    expect(describeMicrophoneProblem(named('NotAllowedError'))).toContain('دسترسی به میکروفون');
+    expect(describeMicrophoneProblem(named('SecurityError'))).toContain('دسترسی به میکروفون');
+    expect(describeMicrophoneProblem(named('NotFoundError'))).toContain('میکروفونی');
+    expect(describeMicrophoneProblem(named('NotReadableError'))).toContain('برنامهٔ دیگری');
+  });
+
+  it('never repeats the words of the browser', () => {
+    for (const err of [named('NotSupportedError'), named('TypeError', 'undefined is not a function'), new Error('Not supported'), 'x', null]) {
+      const said = describeMicrophoneProblem(err);
+      expect(said).toMatch(/[\u0600-\u06FF]/);
+      expect(said).not.toMatch(/[A-Za-z]/);
+    }
+  });
+});
+
 describe('words about a file', () => {
+  it('names a recording by what the recorder made, so the server reads it as a recording', () => {
+    expect(voiceFileName('audio/webm;codecs=opus')).toBe('voice.webm');
+    expect(voiceFileName('audio/mp4')).toBe('voice.m4a');
+    expect(voiceFileName('audio/ogg;codecs=opus')).toBe('voice.ogg');
+    expect(voiceFileName('')).toBe('voice.webm');
+  });
+
   it('says its size the way a person does', () => {
     expect(fileSizeWords(0)).toBe('۰ بایت');
     expect(fileSizeWords(900)).toBe('۹۰۰ بایت');

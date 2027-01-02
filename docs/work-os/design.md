@@ -193,7 +193,19 @@ C-4 (b), files on the conversation screen (done; `src/lib/fileUpload.ts`,
   is open under that sign-in (`FileUrls`); the page never holds a direct address of a file.
 Left of C-4 (b): no film playing in place, no PDF preview, no smaller copies of pictures.
 
-Next: C-4 (c) voice; C-5 direct and record conversations, C-6 reactions, pins, search.
+C-4 (c), voice messages (done; `src/components/spaces/useVoiceRecorder.ts`):
+- A recording is made in the browser and stays there until the person sends it; it is handed to no
+  speech service, and nothing turns it into text.
+- Sending a recording is one press: it ends, travels through the file store as a recording with its
+  measured length, and the message goes once it has arrived, with the words already written.
+- After anything went wrong (the line dropped, the server refused, the message was not taken), nothing
+  goes by itself any more: the recording waits in the row for the person.
+- A recording ends by itself at ten minutes and then waits for the person; one too short to hold
+  anything is not sent; leaving the conversation lets go of the microphone and keeps nothing.
+- Why the microphone did not open is said in the person's words, never in the browser's.
+Left of C-4 (c): turning a recording into text, a picture of the sound, pausing while recording.
+
+Next: C-5 direct and record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

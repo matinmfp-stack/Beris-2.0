@@ -9,6 +9,9 @@ export const MESSAGE_MAX_CHARS = 4000;
 export const FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const FILE_CHUNK_BYTES = 256 * 1024;
 export const MESSAGE_MAX_FILES = 10;
+/** The longest recording made in the conversation, and the shortest that holds anything. */
+export const VOICE_MAX_MS = 10 * 60 * 1000;
+export const VOICE_MIN_MS = 600;
 /** What the file picker offers. The server decides again from the bytes of each file. */
 export const FILE_ACCEPT =
   'image/*,.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.wav,.ogg,.oga,.opus,.mp3,.webm,.weba,.m4a,.mp4,.m4v,.mov,.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.txt,.csv';

@@ -9,8 +9,12 @@ import { toPersianDigits } from '../../engine/persian.ts';
 export interface OutgoingFile {
   /** Made once for this file on this device; the server knows the file by it when sending starts again. */
   key: string;
+  /** What the row calls it: the file's own name, or «پیام صوتی» for a recording made here. */
   name: string;
   size: number;
+  /** A recording made here, and how long it is. */
+  voice: boolean;
+  durationMs: number | null;
   /** A picture from this device, shown small while it travels. */
   previewUrl: string | null;
   state: 'sending' | 'ready' | 'failed';
@@ -107,7 +111,8 @@ export function useOutgoingFiles(token: string, conversationId: string) {
         held.current.set(key, { blob, controller: new AbortController(), serverId: null, voice: how.voice === true, durationMs: how.durationMs });
         queue.current.push(key);
         fresh.push({
-          key, name: blob.name, size: blob.size, state: 'sending', sent: 0, problem: null, again: false, file: null,
+          key, name: how.voice ? 'پیام صوتی' : blob.name, size: blob.size, voice: how.voice === true, durationMs: how.durationMs ?? null,
+          state: 'sending', sent: 0, problem: null, again: false, file: null,
           previewUrl: blob.type.startsWith('image/') ? URL.createObjectURL(blob) : null,
         });
       }
@@ -116,6 +121,7 @@ export function useOutgoingFiles(token: string, conversationId: string) {
         setItems((have) => [...have, ...fresh]);
         void pump();
       }
+      return fresh.length;
     },
     [pump]
   );

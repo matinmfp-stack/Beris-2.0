@@ -31,9 +31,13 @@ function serverWith(start: { messages?: ConversationMessage[]; mayPost?: boolean
   const calls: Call[] = [];
   const state = {
     /** Pieces wait here until `release()`; `drop` pieces are lost on the way; `noFile` is what a download answers instead. */
-    hold: false,
+    hold: false as boolean | string,
     drop: 0,
     noFile: null as { status: number; error: string } | null,
+    /** No room is left for this business's files. */
+    full: false,
+    /** The server is not taking messages just now. */
+    noPost: false,
   };
   const waiting: Array<() => void> = [];
   const kindOf = (name: string): Pick<MessageFile, 'mime' | 'kind'> =>
@@ -51,6 +55,11 @@ function serverWith(start: { messages?: ConversationMessage[]; mayPost?: boolean
     }
     if (method === 'POST' && url === `/api/conversations/${CV}/read`) return json({ lastReadSeq: lastSeq });
     if (method === 'POST' && url === `/api/conversations/${CV}/messages`) {
+      if (state.noPost) {
+        // A real server takes a moment to say no; the screen is drawn again in between.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return json({ error: 'پیام فرستاده نشد. دوباره تلاش کنید.' }, 503);
+      }
       const ids = (body?.fileIds as string[] | undefined) ?? [];
       const files = ids.map((id) => {
         const u = uploads.find((x) => x.id === id)!;
@@ -63,6 +72,7 @@ function serverWith(start: { messages?: ConversationMessage[]; mayPost?: boolean
     if (method === 'POST' && url === `/api/conversations/${CV}/files`) {
       const name = String(body?.name);
       if (name.endsWith('.exe')) return json({ error: 'این نوع فایل فرستاده نمی‌شود.' }, 415);
+      if (state.full) return json({ error: 'جای فایل‌های این کسب‌وکار پر شده است.' }, 507);
       const begun = uploads.find((u) => u.key === body?.clientKey && !u.gone);
       if (begun) return json({ upload: ticket(begun) }, 201);
       const made: Upload = { id: `f${uploads.length + 1}`, name, size: Number(body?.size), key: body?.clientKey, have: new Set(), gone: false };
@@ -71,7 +81,7 @@ function serverWith(start: { messages?: ConversationMessage[]; mayPost?: boolean
     }
     const piece = /^\/api\/conversations\/files\/([^/]+)\/chunks\/(\d+)$/.exec(url);
     if (method === 'PUT' && piece) {
-      if (state.hold) await new Promise<void>((resolve) => waiting.push(resolve));
+      if (state.hold === true || state.hold === uploads.find((x) => x.id === piece[1])?.name) await new Promise<void>((resolve) => waiting.push(resolve));
       if ((init.signal as AbortSignal | undefined)?.aborted) throw new DOMException('aborted', 'AbortError');
       if (state.drop > 0) { state.drop--; throw new TypeError('Failed to fetch'); }
       const u = uploads.find((x) => x.id === piece[1] && !x.gone);
@@ -147,9 +157,47 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  delete (navigator as { mediaDevices?: unknown }).mediaDevices;
 });
+
+/** A microphone and a recorder that hand over some bytes when stopped. */
+function microphone(how: { refuse?: string } = {}) {
+  const stopTrack = vi.fn();
+  const recorders: FakeRecorder[] = [];
+  class FakeRecorder {
+    static isTypeSupported = (mime: string) => mime.startsWith('audio/webm');
+    state = 'inactive';
+    mimeType: string;
+    ondataavailable: ((e: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    constructor(_stream: unknown, options?: { mimeType?: string }) {
+      this.mimeType = options?.mimeType ?? 'audio/webm';
+      recorders.push(this);
+    }
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(4000)]) });
+      this.onstop?.();
+    }
+  }
+  const asked = vi.fn(async () => {
+    if (how.refuse) throw Object.assign(new Error('refused'), { name: how.refuse });
+    return { getTracks: () => [{ stop: stopTrack }] };
+  });
+  vi.stubGlobal('MediaRecorder', FakeRecorder);
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: asked } });
+  return { asked, stopTrack, recorders };
+}
+const micButton = () => screen.queryByRole('button', { name: 'ضبط پیام صوتی' });
+const recording = () => screen.findByRole('group', { name: 'ضبط پیام صوتی' });
+const pause = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
 describe('attaching files to a message', () => {
   it('is offered to somebody who may write, and not to a reader', async () => {
@@ -408,5 +456,232 @@ describe('files in a message', () => {
     await open({ messages: [message(1, { body: '', files: [PICTURE] }), own(2, { body: 'رسید', replyToSeq: 1 })] });
     const answer = log().querySelector('[data-seq="2"]') as HTMLElement;
     expect(answer.textContent).toContain('عکس');
+  });
+});
+
+describe('a voice message', () => {
+  it('is offered only where the browser can record, to somebody who may write a new message', async () => {
+    await open();
+    expect(micButton()).toBeNull();
+    cleanup();
+    microphone();
+    await open();
+    expect(micButton()).toBeTruthy();
+    cleanup();
+    await open({ mayPost: false });
+    expect(micButton()).toBeNull();
+    cleanup();
+    await open({ messages: [own(1)] });
+    fireEvent.click(within(log()).getByRole('button', { name: 'تغییر' }));
+    expect(micButton()).toBeNull();
+  });
+
+  it('records with the time passing, and sends the recording with the words already written', async () => {
+    const mic = microphone();
+    const srv = await open();
+    fireEvent.change(screen.getByRole('textbox', { name: 'پیام شما' }), { target: { value: 'گزارش امروز' } });
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    expect(mic.asked).toHaveBeenCalledWith({ audio: true });
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    expect(within(row).getByRole('timer').textContent).toBe('۰:۰۰');
+    // The box for words is away while the microphone is open.
+    expect(screen.queryByRole('textbox', { name: 'پیام شما' })).toBeNull();
+    await pause(1150);
+    expect(within(row).getByRole('timer').textContent).toBe('۰:۰۱');
+
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    await waitFor(() => expect(srv.posted()).toHaveLength(1));
+    expect(srv.started()).toHaveLength(1);
+    expect(srv.started()[0]).toMatchObject({ name: 'voice.webm', size: 4000, voice: true });
+    const length = srv.started()[0]?.durationMs as number;
+    expect(Number.isInteger(length) && length >= 1000 && length < 4000).toBe(true);
+    expect(srv.posted()[0]).toMatchObject({ body: 'گزارش امروز', fileIds: ['f1'] });
+    expect(mic.stopTrack).toHaveBeenCalled();
+    // It is in the conversation, the box is back, and nothing waits in the row.
+    expect(await within(log()).findByRole('group', { name: /^صدا/ })).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: 'پیام شما' }) as HTMLTextAreaElement).value).toBe('');
+    expect(screen.queryByRole('list', { name: 'فایل‌های این پیام' })).toBeNull();
+    await pause(50);
+    expect(srv.posted()).toHaveLength(1);
+  });
+
+  it('throws the recording away when it is called off', async () => {
+    const mic = microphone();
+    const srv = await open();
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    await pause(750);
+    fireEvent.click(within(row).getByRole('button', { name: 'لغو ضبط' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'ضبط پیام صوتی' })).toBeNull());
+    expect(mic.stopTrack).toHaveBeenCalled();
+    await pause(50);
+    expect(srv.started()).toEqual([]);
+    expect(srv.posted()).toEqual([]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'فایل‌های این پیام' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'پیام شما' })).toBeTruthy();
+  });
+
+  it('keeps the keyboard with the recording, gives it back afterwards, and does not offer changing a message meanwhile', async () => {
+    const mic = microphone();
+    await open({ messages: [own(1)] });
+    expect(within(log()).queryByRole('button', { name: 'تغییر' })).toBeTruthy();
+    micButton()!.focus();
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    expect(document.activeElement).toBe(row);
+    expect(within(log()).queryByRole('button', { name: 'تغییر' })).toBeNull();
+    // A reply can still be chosen: the recording then answers that message.
+    expect(within(log()).queryByRole('button', { name: 'پاسخ' })).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'لغو ضبط' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'ضبط پیام صوتی' })).toBeNull());
+    expect(document.activeElement).toBe(micButton());
+    expect(within(log()).queryByRole('button', { name: 'تغییر' })).toBeTruthy();
+  });
+
+  it('says why when the microphone is not allowed', async () => {
+    microphone({ refuse: 'NotAllowedError' });
+    const srv = await open();
+    fireEvent.click(micButton()!);
+    expect((await screen.findByRole('alert')).textContent).toContain('دسترسی به میکروفون');
+    expect(screen.queryByRole('group', { name: 'ضبط پیام صوتی' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'پیام شما' })).toBeTruthy();
+    expect(srv.started()).toEqual([]);
+  });
+
+  it('does not send a recording too short to hold anything', async () => {
+    const mic = microphone();
+    const srv = await open();
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('صدایی ضبط نشد');
+    expect(mic.stopTrack).toHaveBeenCalled();
+    await pause(50);
+    expect(srv.started()).toEqual([]);
+    expect(srv.posted()).toEqual([]);
+  });
+
+  it('lets go of the microphone when the conversation is left while recording', async () => {
+    const mic = microphone();
+    const srv = await open();
+    fireEvent.click(micButton()!);
+    await recording();
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    await pause(750);
+    srv.unmount();
+    expect(mic.stopTrack).toHaveBeenCalled();
+    await pause(50);
+    expect(srv.started()).toEqual([]);
+  });
+
+  it('waits for the person after a recording did not arrive: a second try sends nothing by itself', async () => {
+    microphone();
+    const srv = await open();
+    srv.state.drop = 3;
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await pause(750);
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    const again = await within(tray()).findByRole('button', { name: 'تلاش دوباره برای پیام صوتی' }, { timeout: 8000 });
+    expect(srv.posted()).toEqual([]);
+    fireEvent.click(again);
+    await waitFor(() => expect(tray().textContent).toContain('آماده'));
+    await pause(100);
+    expect(srv.posted()).toEqual([]);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(srv.posted()).toHaveLength(1));
+    expect(srv.posted()[0]).toMatchObject({ fileIds: ['f1'] });
+  }, 12_000);
+
+  it('sends nothing by itself once a recording did not arrive, even when it is taken off while another file still travels', async () => {
+    microphone();
+    const srv = await open();
+    srv.state.drop = 3;
+    srv.state.hold = 'b.png';
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await pause(750);
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'فایل‌های این پیام' })).toBeTruthy());
+    pick(fileOf('b.png', 100));
+    await within(tray()).findByRole('button', { name: 'تلاش دوباره برای پیام صوتی' }, { timeout: 8000 });
+    fireEvent.click(within(tray()).getByRole('button', { name: 'برداشتن پیام صوتی' }));
+    await srv.release();
+    await waitFor(() => expect(tray().textContent).toContain('آماده'));
+    await pause(100);
+    expect(srv.posted()).toEqual([]);
+  }, 12_000);
+
+  it('tries the message once when the server does not take it, and keeps the recording for the person', async () => {
+    microphone();
+    const srv = await open();
+    srv.state.noPost = true;
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await pause(750);
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    await waitFor(() => expect(srv.posted()).toHaveLength(1));
+    await pause(300);
+    expect(srv.posted()).toHaveLength(1);
+    expect(tray().textContent).toContain('پیام صوتی');
+    // The person sends it again when the server is back.
+    srv.state.noPost = false;
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(srv.posted()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'فایل‌های این پیام' })).toBeNull());
+    expect(srv.posted()[1]).toMatchObject({ fileIds: ['f1'] });
+  });
+
+  it('keeps a recording the server would not take in the row, and sends nothing by itself afterwards', async () => {
+    microphone();
+    const srv = await open();
+    srv.state.full = true;
+    fireEvent.click(micButton()!);
+    const row = await recording();
+    await pause(750);
+    fireEvent.click(within(row).getByRole('button', { name: 'فرستادن پیام صوتی' }));
+    expect((await within(tray()).findByRole('alert')).textContent).toBe('جای فایل‌های این کسب‌وکار پر شده است.');
+    expect(tray().textContent).toContain('پیام صوتی');
+    expect(srv.posted()).toEqual([]);
+    // Taken off, the words go alone and once.
+    fireEvent.click(within(tray()).getByRole('button', { name: 'برداشتن پیام صوتی' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'پیام شما' }), { target: { value: 'بعداً می‌گویم' } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(srv.posted()).toHaveLength(1));
+    await pause(50);
+    expect(srv.posted()).toHaveLength(1);
+    expect(srv.posted()[0]).toMatchObject({ body: 'بعداً می‌گویم' });
+    expect(srv.posted()[0]?.fileIds).toBeUndefined();
+  });
+
+  it('ends by itself at ten minutes, keeps the recording in the row and leaves the sending to the person', async () => {
+    const mic = microphone();
+    const srv = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    fireEvent.click(micButton()!);
+    await recording();
+    await waitFor(() => expect(mic.recorders).toHaveLength(1));
+    // The page slept past the end: the recording still ends, and is never called longer than it may be.
+    await act(async () => {
+      vi.setSystemTime(Date.now() + 10 * 60 * 1000 + 5000);
+      vi.advanceTimersByTime(300);
+    });
+    await waitFor(() => expect(tray().textContent).toContain('آماده'));
+    expect(tray().textContent).toContain('۱۰:۰۰');
+    expect(screen.getByText(/ضبط به ۱۰ دقیقه رسید/)).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'ضبط پیام صوتی' })).toBeNull();
+    expect(mic.stopTrack).toHaveBeenCalled();
+    expect(srv.started()[0]).toMatchObject({ voice: true, durationMs: 600_000 });
+    await pause(50);
+    expect(srv.posted()).toEqual([]);
+    // The person sends it.
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(srv.posted()).toHaveLength(1));
+    expect(srv.posted()[0]).toMatchObject({ fileIds: ['f1'] });
   });
 });

@@ -20,6 +20,13 @@ export function durationWords(ms: number | null | undefined): string {
   return toPersianDigits(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
 }
 
+/** The name a recording travels under: its ending tells the server which kind of sound file to expect. */
+export function voiceFileName(mime: string): string {
+  if (mime.includes('mp4')) return 'voice.m4a';
+  if (mime.includes('ogg')) return 'voice.ogg';
+  return 'voice.webm';
+}
+
 /** What a message without text carries, in a word or two, for the line that quotes it. */
 export function fileWords(files: readonly MessageFile[]): string {
   if (files.length === 0) return '';
