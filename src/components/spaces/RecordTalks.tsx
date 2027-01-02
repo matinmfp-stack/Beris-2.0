@@ -8,7 +8,7 @@ import { HttpJsonError } from '../../lib/http.ts';
 import { recordNews, type RecordRow } from '../../lib/recordTalk.ts';
 import type { RecordTalkInfo, RecordType } from '../../types/conversations.ts';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
-import { GroupConversation } from './GroupConversation.tsx';
+import { GroupConversation, type MessageWish } from './GroupConversation.tsx';
 import { TalkBadge, TalkRows } from './TalkRows.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
@@ -26,6 +26,7 @@ export function RecordTalkBody({
   talk,
   onRead,
   logClassName,
+  goTo,
 }: {
   token: string;
   myUserId: string;
@@ -34,6 +35,8 @@ export function RecordTalkBody({
   talk?: string;
   onRead?: () => void;
   logClassName?: string;
+  /** The message to open this conversation on. */
+  goTo?: MessageWish | null;
 }) {
   const [info, setInfo] = useState<RecordTalkInfo | null>(null);
   /** `closed`: the server does not give this person the conversation. `failed`: it did not come. */
@@ -78,6 +81,7 @@ export function RecordTalkBody({
         onRead={onRead}
         logClassName={logClassName}
         words={recordTalkWords(info.what)}
+        goTo={goTo}
       />
     </div>
   );

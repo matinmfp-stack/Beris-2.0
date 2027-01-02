@@ -105,7 +105,7 @@ export function MyBookmarksSheet({
                   <div className="whitespace-pre-wrap break-words text-[14px] leading-6">{m.body.trim() || messageLine(m)}</div>
                   <div className="flex flex-wrap gap-2 pt-1.5">
                     <button type="button" onClick={() => onOpenTalk(kept)} className={QUIET_BUTTON}>
-                      باز کردن گفت‌وگو
+                      رفتن به پیام
                     </button>
                     <button type="button" disabled={busyId === m.id} onClick={() => void letGo(kept)} className={`${QUIET_BUTTON} border-transparent text-[var(--text-secondary)]`}>
                       برداشتن نشانک

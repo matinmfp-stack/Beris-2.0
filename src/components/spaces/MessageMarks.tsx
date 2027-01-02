@@ -102,7 +102,6 @@ export function PinnedBar({
   onOpen,
   myUserId,
   mayUnpin,
-  isOnScreen,
   onGoTo,
   onUnpin,
 }: {
@@ -111,8 +110,7 @@ export function PinnedBar({
   onOpen: (open: boolean) => void;
   myUserId: string;
   mayUnpin: boolean;
-  /** Whether the message is among the ones the reader has in front of them. */
-  isOnScreen: (message: ConversationMessage) => boolean;
+  /** Takes the reader to the message, also when it is not among the ones in front of them. */
   onGoTo: (message: ConversationMessage) => void;
   onUnpin: (message: ConversationMessage) => void;
 }) {
@@ -143,11 +141,9 @@ export function PinnedBar({
               <div className="whitespace-pre-wrap break-words text-[14px] leading-6">{m.body.trim() || messageLine(m)}</div>
               <div className="flex flex-wrap items-center gap-x-2 text-[12px] leading-5 text-[var(--text-secondary)]">
                 <span className="me-auto">{`سنجاق از ${pinnedByUserId === myUserId ? 'شما' : pinnedByName || 'یک همکار'}`}</span>
-                {isOnScreen(m) && (
-                  <button type="button" onClick={() => onGoTo(m)} className={SMALL_ACT}>
-                    رفتن به پیام
-                  </button>
-                )}
+                <button type="button" onClick={() => onGoTo(m)} className={SMALL_ACT}>
+                  رفتن به پیام
+                </button>
                 {mayUnpin && (
                   <button type="button" onClick={() => onUnpin(m)} className={SMALL_ACT}>
                     برداشتن سنجاق

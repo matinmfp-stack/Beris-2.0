@@ -14,7 +14,10 @@ const group = (id: string, name: string, over: Partial<Space> = {}): Space => ({
   my: { role: 'manager', mayRead: true, mayPost: true, mayManage: true },
   ...over,
 });
-const SETUP: SpaceSetup = { colleagues: [{ userId: 'me', name: 'من', role: 'owner' }, { userId: 'u2', name: 'رضا', role: 'salesperson' }], kinds: ['project'], places: [], suggestions: [] };
+const SETUP: SpaceSetup = {
+  colleagues: [{ userId: 'me', name: 'من', role: 'owner' }, { userId: 'u2', name: 'رضا', role: 'salesperson' }, { userId: 'u3', name: 'سارا', role: 'warehouse' }],
+  kinds: ['project'], places: [], suggestions: [],
+};
 const message = (id: string, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id, seq: 1, kind: 'text', authorUserId: 'u2', authorName: 'رضا', body: `متن ${id}`, removed: false, edited: false,
   replyToSeq: null, mentionUserIds: [], files: [], reactions: [], pinned: false, bookmarked: false,
@@ -25,7 +28,9 @@ const summary = (id: string, over: Partial<ConversationSummary>): ConversationSu
   id, kind: 'direct', spaceId: null, people: [], lastSeq: 1, lastReadSeq: 1, unread: 0, mentions: 0, lastMessageAtIso: null, mayPost: true, ...over,
 });
 const PARTY = { type: 'party' as const, id: 'p1', label: 'فروشگاه امید', what: 'مشتری' };
+const OTHER_PARTY = { type: 'party' as const, id: 'p2', label: 'فروشگاه نوید', what: 'مشتری' };
 const TWO = [person('me', 'من'), person('u2', 'رضا')];
+const WITH_SARA = [person('me', 'من'), person('u3', 'سارا')];
 const inGroup = (m: ConversationMessage, spaceId = 'sp1'): PlacedMessage => ({ conversationId: `cv_${spaceId}`, kind: 'space', spaceId, people: [], message: m });
 const withReza = (m: ConversationMessage): PlacedMessage => ({ conversationId: 'dm_1', kind: 'direct', spaceId: null, people: TWO, message: m });
 const aboutParty = (m: ConversationMessage): PlacedMessage => ({ conversationId: 'rc_party_p1', kind: 'record', spaceId: null, record: PARTY, people: [], message: m });
@@ -54,10 +59,19 @@ interface Asked {
 function serverWith(start: Partial<World> = {}) {
   const world: World = { spaces: [group('sp1', 'فروش پاییز')], said: [], talks: [], pageSize: 20, slow: {}, refuse: [], deaf: false, ...start };
   const searches: Asked[] = [];
-  const page = (conversationId: string) => ({
-    conversationId, messages: world.said.filter((s) => s.conversationId === conversationId).map((s) => s.message), lastSeq: 1, lastReadSeq: 1, hasEarlier: false, mayPost: true,
-  });
+  /** Every address that was asked for, in order. */
+  const asked: string[] = [];
+  /** A conversation's messages, paged as the real server pages them: the newest, before a place, after a place. */
+  const page = (conversationId: string, query: string) => {
+    const all = world.said.filter((s) => s.conversationId === conversationId).map((s) => s.message).sort((a, b) => a.seq - b.seq);
+    const q = new URLSearchParams(query);
+    const limit = Number(q.get('limit') ?? 50);
+    const messages = q.get('after') ? all.filter((m) => m.seq > Number(q.get('after'))).slice(0, limit) : all.filter((m) => !q.get('before') || m.seq < Number(q.get('before'))).slice(-limit);
+    const lastSeq = all.reduce((n, m) => Math.max(n, m.seq), 1);
+    return { conversationId, messages, lastSeq, lastReadSeq: lastSeq, hasEarlier: messages.length > 0 && messages[0].seq > 1, mayPost: true };
+  };
   vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init: RequestInit = {}) => {
+    asked.push(url);
     const answer = (body: unknown, status = 200, afterMs = 0) =>
       new Promise<Response>((resolve, reject) => {
         const go = () => (init.signal?.aborted && !world.deaf ? reject(new DOMException('Aborted', 'AbortError')) : resolve(json(body, status)));
@@ -81,14 +95,23 @@ function serverWith(start: Partial<World> = {}) {
     if (url === '/api/spaces') return answer({ spaces: world.spaces });
     if (url === '/api/spaces/setup') return answer(SETUP);
     if (url === '/api/conversations') return answer({ conversations: world.talks });
-    if (url === '/api/conversations/record/party/p1') {
-      return answer({ conversationId: 'rc_party_p1', label: PARTY.label, what: PARTY.what, lastSeq: 1, unread: 0, mentions: 0, people: TWO });
+    const about = /^\/api\/conversations\/record\/party\/(p1|p2)$/.exec(url);
+    if (about) {
+      const party = about[1] === 'p1' ? PARTY : OTHER_PARTY;
+      return answer({ conversationId: `rc_party_${party.id}`, label: party.label, what: party.what, lastSeq: 1, unread: 0, mentions: 0, people: TWO });
     }
-    const talk = /^\/api\/conversations\/([^/]+)\/(messages|pins|read)$/.exec(url);
-    if (talk) return answer(talk[2] === 'messages' ? page(talk[1]) : talk[2] === 'pins' ? { pins: [] } : { lastReadSeq: 1 });
+    if (init.method === 'POST' && url === '/api/conversations/direct') {
+      // The conversation these colleagues already have: the one with Reza is dm_1, the one with Sara dm_2.
+      const withSara = (JSON.parse(String(init.body)) as { userIds: string[] }).userIds.includes('u3');
+      return answer({ conversation: summary(withSara ? 'dm_2' : 'dm_1', { people: withSara ? WITH_SARA : TWO }) });
+    }
+    const talk = /^\/api\/conversations\/([^/]+)\/(messages|pins|read)(?:\?(.*))?$/.exec(url);
+    if (talk) return answer(talk[2] === 'messages' ? page(talk[1], talk[3] ?? '') : talk[2] === 'pins' ? { pins: [] } : { lastReadSeq: 1 });
     return answer({ error: 'پیدا نشد.' }, 404);
   }));
-  return { world, searches };
+  /** The pages of one conversation that were asked for: '' for the newest, or what was asked after the question mark. */
+  const pagesOf = (conversationId: string) => asked.filter((u) => u.startsWith(`/api/conversations/${conversationId}/messages`)).map((u) => u.split('?')[1] ?? '');
+  return { world, searches, pagesOf };
 }
 
 async function desk(start: Partial<World> = {}, wide = true) {
@@ -334,9 +357,9 @@ describe('searching what was said, on the groups page', () => {
 
 describe('opening what was found', () => {
   it('opens the group of a found message on its conversation, and closes the search', async () => {
-    await desk({
+    const { pagesOf } = await desk({
       spaces: [group('sp1', 'فروش پاییز'), group('sp2', 'انبار مرکزی')],
-      said: [inGroup(message('m1', { body: 'بار غرفه فردا می‌رسد' }), 'sp1')],
+      said: [inGroup(message('m1', { seq: 7, body: 'بار غرفه فردا می‌رسد' }), 'sp1')],
     });
     // The page opens on the first group of its list, which is the other one.
     await screen.findByRole('region', { name: 'گروه انبار مرکزی' });
@@ -344,31 +367,144 @@ describe('opening what was found', () => {
     const sheet = await openSheet();
     type(sheet, 'غرفه');
     await found(sheet, 1);
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     const pane = await screen.findByRole('region', { name: 'گروه فروش پاییز' });
     await waitFor(() => expect(pane.textContent).toContain('بار غرفه فردا می‌رسد'));
+    // The reader is put on the message itself: the part around it is asked for, not the newest page.
+    expect(pagesOf('cv_sp1').sort()).toEqual(['after=7&limit=25', 'before=8&limit=25']);
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-seq')).toBe('7'));
+  });
+
+  it('opens a conversation at its newest messages again when it is picked by hand afterwards', async () => {
+    const { pagesOf } = await desk({
+      spaces: [group('sp1', 'فروش پاییز'), group('sp2', 'انبار مرکزی')],
+      said: [inGroup(message('m1', { seq: 7, body: 'بار غرفه فردا می‌رسد' }), 'sp1')],
+    });
+    const sheet = await openSheet();
+    type(sheet, 'غرفه');
+    await found(sheet, 1);
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
+    await sheetGone();
+    await screen.findByRole('region', { name: 'گروه فروش پاییز' });
+    await waitFor(() => expect(pagesOf('cv_sp1')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'انبار مرکزی' }));
+    await screen.findByRole('region', { name: 'گروه انبار مرکزی' });
+    fireEvent.click(screen.getByRole('button', { name: 'فروش پاییز' }));
+    await screen.findByRole('region', { name: 'گروه فروش پاییز' });
+    await waitFor(() => expect(pagesOf('cv_sp1')).toEqual(expect.arrayContaining([''])));
+    expect(pagesOf('cv_sp1')).toHaveLength(3);
   });
 
   it('opens the conversation of a customer that the list does not hold', async () => {
-    await desk({ said: [aboutParty(message('m3', { body: 'برای غرفهٔ امید تخفیف دادیم' }))] });
+    const { pagesOf } = await desk({ said: [aboutParty(message('m3', { seq: 4, body: 'برای غرفهٔ امید تخفیف دادیم' }))] });
     const sheet = await openSheet();
     type(sheet, 'غرفه');
     await found(sheet, 1);
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     const pane = await screen.findByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' });
     await waitFor(() => expect(pane.textContent).toContain('برای غرفهٔ امید تخفیف دادیم'));
+    expect(pagesOf('rc_party_p1').sort()).toEqual(['after=4&limit=25', 'before=5&limit=25']);
   });
 
   it('opens the conversation with a colleague in its own sheet on a phone', async () => {
-    await desk({ said: [withReza(message('m2', { body: 'کلید غرفه پیش من است' }))], talks: [summary('dm_1', { people: TWO })] }, false);
+    const { pagesOf } = await desk({ said: [withReza(message('m2', { seq: 3, body: 'کلید غرفه پیش من است' }))], talks: [summary('dm_1', { people: TWO })] }, false);
     const sheet = await openSheet();
     type(sheet, 'غرفه');
     await found(sheet, 1);
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(await screen.findByRole('dialog', { name: 'رضا' })).findByText('کلید غرفه پیش من است')).toBeTruthy();
+    expect(pagesOf('dm_1').sort()).toEqual(['after=3&limit=25', 'before=4&limit=25']);
+  });
+});
+
+describe('after going to a found message', () => {
+  const goToFound = async () => {
+    const sheet = await openSheet();
+    type(sheet, 'غرفه');
+    await found(sheet, 1);
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
+    await sheetGone();
+  };
+  /** The conversation was asked for a third time, and that time for its newest messages. */
+  const newestAskedThird = (pages: () => string[]) => waitFor(() => expect(pages()).toEqual([expect.stringContaining('limit=25'), expect.stringContaining('limit=25'), '']));
+
+  it('a conversation with a colleague that is picked by hand later opens at its newest messages', async () => {
+    const { pagesOf } = await desk({
+      said: [withReza(message('m2', { seq: 7, body: 'کلید غرفه پیش من است' }))],
+      talks: [summary('dm_1', { people: TWO }), summary('dm_2', { people: WITH_SARA })],
+    });
+    await goToFound();
+    await screen.findByRole('region', { name: 'گفت‌وگو با رضا' });
+    await waitFor(() => expect(pagesOf('dm_1')).toHaveLength(2));
+    const mine = within(screen.getByRole('region', { name: 'گفت‌وگو با همکاران' }));
+    fireEvent.click(mine.getByRole('button', { name: 'سارا' }));
+    await screen.findByRole('region', { name: 'گفت‌وگو با سارا' });
+    fireEvent.click(mine.getByRole('button', { name: 'رضا' }));
+    await screen.findByRole('region', { name: 'گفت‌وگو با رضا' });
+    await newestAskedThird(() => pagesOf('dm_1'));
+  });
+
+  it('the conversation of a customer that is picked by hand later opens at its newest messages', async () => {
+    const { pagesOf } = await desk({
+      said: [aboutParty(message('m3', { seq: 4, body: 'برای غرفهٔ امید تخفیف دادیم' }))],
+      talks: [summary('rc_party_p1', { kind: 'record', record: PARTY }), summary('rc_party_p2', { kind: 'record', record: OTHER_PARTY })],
+    });
+    await goToFound();
+    await screen.findByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' });
+    await waitFor(() => expect(pagesOf('rc_party_p1')).toHaveLength(2));
+    const records = within(screen.getByRole('region', { name: 'گفت‌وگوهای مشتری، فاکتور، کالا و وظیفه' }));
+    fireEvent.click(records.getByRole('button', { name: 'فروشگاه نوید' }));
+    await screen.findByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه نوید' });
+    fireEvent.click(records.getByRole('button', { name: 'فروشگاه امید' }));
+    await screen.findByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' });
+    await newestAskedThird(() => pagesOf('rc_party_p1'));
+  });
+
+  it('a conversation that is started again with the same colleague opens at its newest messages', async () => {
+    const { pagesOf } = await desk({ said: [withReza(message('m2', { seq: 7, body: 'کلید غرفه پیش من است' }))], talks: [summary('dm_1', { people: TWO })] });
+    await goToFound();
+    await screen.findByRole('region', { name: 'گفت‌وگو با رضا' });
+    await waitFor(() => expect(pagesOf('dm_1')).toHaveLength(2));
+    const startWith = async (name: RegExp) => {
+      fireEvent.click(within(screen.getByRole('region', { name: 'گفت‌وگو با همکاران' })).getByRole('button', { name: 'گفت‌وگو با همکار' }));
+      const who = await screen.findByRole('dialog', { name: 'گفت‌وگو با همکار' });
+      fireEvent.click(within(who).getByRole('checkbox', { name }));
+      fireEvent.click(within(who).getByRole('button', { name: 'شروع گفت‌وگو' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'گفت‌وگو با همکار' })).toBeNull());
+    };
+    await startWith(/^سارا/);
+    await screen.findByRole('region', { name: 'گفت‌وگو با سارا' });
+    await startWith(/^رضا/);
+    await screen.findByRole('region', { name: 'گفت‌وگو با رضا' });
+    await newestAskedThird(() => pagesOf('dm_1'));
+  });
+
+  it('a second message found in the same conversation is gone to as well', async () => {
+    await desk({ said: [inGroup(message('m5', { seq: 5, body: 'غرفه را تحویل دادیم' })), inGroup(message('m3', { seq: 3, body: 'بار غرفه فردا می‌رسد' }))] });
+    const go = async (at: number) => {
+      const sheet = await openSheet();
+      type(sheet, 'غرفه');
+      await found(sheet, 2);
+      fireEvent.click(within(items(sheet)[at]).getByRole('button', { name: 'رفتن به پیام' }));
+      await sheetGone();
+    };
+    await go(0);
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-seq')).toBe('5'));
+    await go(1);
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-seq')).toBe('3'));
+  });
+
+  it('a message of a group the page cannot open does not move the conversation that is open', async () => {
+    const { pagesOf } = await desk({ said: [inGroup(message('m9', { seq: 7, body: 'کلید غرفه پیش نگهبان است' }), 'sp9')] });
+    await screen.findByRole('region', { name: 'گروه فروش پاییز' });
+    await goToFound();
+    await pause(200);
+    // The open group is asked for nothing but its newest messages: no part around a message of another group.
+    expect(pagesOf('cv_sp1').filter((asked) => asked !== '')).toEqual([]);
+    expect(pagesOf('cv_sp9')).toEqual([]);
   });
 });
 

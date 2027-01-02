@@ -336,9 +336,25 @@ C-6 (c-2), search on the screen (done; `TalkSearchSheet` in `src/components/spac
   phone it cannot, since nothing is open behind the sheet. Opening a hit shuts the sheet and opens
   its conversation, also one that is not in the page's lists.
 
-Next: C-6 (c-3) "go to one message" (a window of the conversation around the found message, also
-wanted by bookmarks and by pins of messages that are not on screen), (d) moving a message with its
-source kept.
+C-6 (c-3), going to one message (done; all in `src/components/spaces/GroupConversation.tsx`, wired
+in `GroupsDesk.tsx` and `RecordTalks.tsx`; the server is unchanged):
+
+- Search, "my bookmarks" and the list of pins take the reader to the message itself. A message that
+  is on screen is only scrolled to. Otherwise the part of the conversation around it is brought with
+  two requests (25 messages up to it, 25 after it), and the message is centred, ringed and focused. A
+  conversation that is only now opened opens on that part straight away.
+- While such an older part is in front of the reader and does not reach the newest message, nothing
+  is marked as read, what is said meanwhile is counted and not joined to the part, and the part is
+  paged both ways ("earlier" above, "later" below). The sticky button at the bottom brings the newest
+  page, opened where the unread begins. Sending from an older part shows the newest page with the
+  sent message at its end.
+- On the groups page a wish reaches only the conversation it was made for, each wish carries a new
+  number, and a conversation opened by hand afterwards opens at its newest messages.
+
+Next: C-6 (d) moving a message with its source kept. Planned: the message row itself moves (its id,
+earlier texts, files and search key go with it), a line stays in its old place, only its writer or
+the source group's manager may move it, the writer must be a reader of the destination, and the
+name of the other place is told only to somebody who reads it.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

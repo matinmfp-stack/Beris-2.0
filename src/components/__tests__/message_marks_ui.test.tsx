@@ -276,12 +276,12 @@ describe('pinned messages', () => {
     expect(inRow(2).queryByRole('img', { name: 'سنجاق‌شده' })).toBeNull();
   });
 
-  it('take the reader to the message when it is on the screen, and show its text in full when it is not', async () => {
+  it('take the reader to the message, and show the text of one that is not on the screen in full', async () => {
     await open({ messages: [message(1, { pinned: true }), message(2)], pins: ['m1', 'm_old'], lastReadSeq: 2 });
     fireEvent.click(await screen.findByRole('button', { name: '۲ پیام سنجاق‌شده' }));
     const items = within(screen.getByRole('list', { name: 'پیام‌های سنجاق‌شده' })).getAllByRole('listitem');
     expect(items[1].textContent).toContain('پیامی از هفتهٔ پیش');
-    expect(within(items[1]).queryByRole('button', { name: 'رفتن به پیام' })).toBeNull();
+    expect(within(items[1]).getByRole('button', { name: 'رفتن به پیام' })).toBeTruthy();
     fireEvent.click(within(items[0]).getByRole('button', { name: 'رفتن به پیام' }));
     expect(document.activeElement).toBe(row(1));
     // The message is ringed for a moment, so the eye finds it.
@@ -296,7 +296,6 @@ describe('pinned messages', () => {
     expect(row(1)).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'یک پیام سنجاق‌شده' }));
     const item = within(screen.getByRole('list', { name: 'پیام‌های سنجاق‌شده' })).getByRole('listitem');
-    expect(within(item).queryByRole('button', { name: 'رفتن به پیام' })).toBeNull();
     fireEvent.click(within(item).getByRole('button', { name: 'برداشتن سنجاق' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: /پیام سنجاق‌شده/ })).toBeNull());
     expect(sent()).toEqual([{ method: 'PUT', url: '/api/conversations/messages/m1/pin', body: { on: false } }]);

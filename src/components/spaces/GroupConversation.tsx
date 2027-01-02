@@ -42,9 +42,18 @@ const ROUND =
   'inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default disabled:opacity-40';
 const LINE = 'flex items-center gap-2 rounded-2xl bg-[var(--bg-surface-muted)] px-3 py-1.5 text-[12px] leading-5';
 
+/** How many messages are brought on each side of a message the reader is taken to. */
+const AROUND = 25;
+
 interface Person {
   userId: string;
   name: string;
+}
+
+/** A wish to be taken to one message: its place in the conversation, and a number that is new with every wish. */
+export interface MessageWish {
+  seq: number;
+  stamp: number;
 }
 
 export interface GroupConversationProps {
@@ -63,6 +72,8 @@ export interface GroupConversationProps {
   logClassName?: string;
   /** The words that differ between a group, a few colleagues and a record; a group's when not given. */
   words?: TalkWords;
+  /** The message to open on, or to go to: the part of the conversation around it is brought when it is not on screen. */
+  goTo?: MessageWish | null;
 }
 
 /**
@@ -79,13 +90,15 @@ export function GroupConversation({
   readOnlyWhy,
   logClassName = 'max-h-[min(58dvh,560px)] min-h-[180px]',
   words = GROUP_TALK_WORDS,
+  goTo = null,
 }: GroupConversationProps) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasEarlier, setHasEarlier] = useState(false);
   const [mayPost, setMayPost] = useState(false);
   const [newFrom, setNewFrom] = useState<number | null>(null);
-  const [problem, setProblem] = useState<{ text: string; again: boolean } | null>(null);
+  /** `again`: the screen lacks something that can be asked for again. `newest`: what did not come was the newest page itself. */
+  const [problem, setProblem] = useState<{ text: string; again: boolean; newest?: boolean } | null>(null);
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<number | null>(null);
   const [editing, setEditing] = useState<ConversationMessage | null>(null);
@@ -152,9 +165,23 @@ export function GroupConversation({
   /** One key for one message: sending the same thing again after a failure makes no second message. */
   const sendKey = useRef<{ print: string; key: string } | null>(null);
   const heldDraft = useRef('');
-  /** Where to leave the scroll after the list changes: at the end, at the new mark, or where it was. */
-  const scrollTo = useRef<'end' | 'new' | null>('end');
+  /** Where to leave the scroll after the list changes: at the end, at the new mark, on one message, or where it was. */
+  const scrollTo = useRef<'end' | 'new' | { seq: number } | null>('end');
   const fromEnd = useRef<number | null>(null);
+  /**
+   * An older part of the conversation is in front of the reader, and it does not reach the newest
+   * message. What is said meanwhile stays below it: counted, not joined to it, and not read.
+   */
+  const [olderPart, setOlderPart] = useState(false);
+  const olderPartRef = useRef(false);
+  const setOlder = useCallback((on: boolean) => {
+    olderPartRef.current = on;
+    setOlderPart(on);
+  }, []);
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+  /** The wish that was carried out last, so the same one is not carried out twice. */
+  const doneWish = useRef<number | null>(null);
 
   const path = `/api/conversations/${conversationId}`;
 
@@ -189,13 +216,23 @@ export function GroupConversation({
   );
 
   const load = useCallback(
-    async (first: boolean, signal?: AbortSignal) => {
+    async (first: boolean, signal?: AbortSignal, place: 'new' | 'end' = 'new') => {
       void loadPins(signal);
       try {
         const got = await fetchApiJson<ConversationPage>({ url: `${path}/messages`, token, signal });
         if (signal?.aborted) return;
         const nearEnd = stuckToEnd(logRef.current);
         const known = lastSeq.current;
+        if (olderPartRef.current && !first) {
+          // An older part is in front of the reader: what was said is counted and left where it is.
+          lastSeq.current = got.lastSeq;
+          setMayPost(got.mayPost);
+          const fresh = got.messages.filter((m) => m.seq > known && m.kind === 'text' && !m.mine && !m.removed).length;
+          if (fresh > 0) setBelow((n) => n + fresh);
+          setProblem((now) => (now?.again ? null : now));
+          return;
+        }
+        if (first) setOlder(false);
         setMessages((have) => {
           // Too much was said to join it to what is on screen: show the newest page alone.
           const apart = have.length > 0 && got.messages.length > 0 && got.messages[0].seq > have[have.length - 1].seq + 1;
@@ -208,7 +245,8 @@ export function GroupConversation({
         if (first) {
           const mark = firstNewSeq(got.messages, got.lastReadSeq);
           setNewFrom(mark);
-          scrollTo.current = mark === null ? 'end' : 'new';
+          // After the reader's own message the end is shown; the mark of what they had not read stays above it.
+          scrollTo.current = mark === null || place === 'end' ? 'end' : 'new';
           setBelow(0);
         } else if (nearEnd) {
           scrollTo.current = 'end';
@@ -220,12 +258,45 @@ export function GroupConversation({
         setProblem((now) => (now?.again ? null : now));
         if (first || nearEnd) void markRead(got.lastSeq);
       } catch (err) {
-        if (!signal?.aborted) setProblem({ text: said(err), again: true });
+        if (!signal?.aborted) setProblem({ text: said(err), again: true, newest: first });
       } finally {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [path, token, markRead, loadPins]
+    [path, token, markRead, loadPins, setOlder]
+  );
+
+  /** Brings the part of the conversation around one message and puts the reader on it. */
+  const loadAround = useCallback(
+    async (seq: number, signal?: AbortSignal, opening = false) => {
+      if (opening) void loadPins(signal);
+      try {
+        const [before, after] = await Promise.all([
+          fetchApiJson<ConversationPage>({ url: `${path}/messages?before=${seq + 1}&limit=${AROUND}`, token, signal }),
+          fetchApiJson<ConversationPage>({ url: `${path}/messages?after=${seq}&limit=${AROUND}`, token, signal }),
+        ]);
+        if (signal?.aborted) return;
+        // A conversation in which nothing was said yet gives an empty part, and is shown as that.
+        const part = mergeMessages(before.messages, after.messages);
+        const last = Math.max(before.lastSeq, after.lastSeq);
+        setMessages(part);
+        setHasEarlier(before.hasEarlier);
+        setOlder(part.length > 0 && part[part.length - 1].seq < last);
+        setMayPost(after.mayPost);
+        lastSeq.current = last;
+        readSeq.current = opening ? after.lastReadSeq : Math.max(readSeq.current, after.lastReadSeq);
+        setNewFrom(null);
+        if (opening) setBelow(0);
+        scrollTo.current = { seq };
+        setShownSeq(part.some((m) => m.seq === seq) ? seq : null);
+        setProblem(null);
+      } catch (err) {
+        if (!signal?.aborted) setProblem({ text: said(err), again: opening });
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [path, token, loadPins, setOlder]
   );
 
   // Another group: begin again from nothing.
@@ -233,6 +304,7 @@ export function GroupConversation({
     const controller = new AbortController();
     setMessages([]);
     setLoading(true);
+    setOlder(false);
     setHasEarlier(false);
     setNewFrom(null);
     setProblem(null);
@@ -252,9 +324,15 @@ export function GroupConversation({
     heldDraft.current = '';
     readSeq.current = 0;
     lastSeq.current = 0;
-    void load(true, controller.signal);
+    const wish = goToRef.current;
+    if (wish && wish.stamp !== doneWish.current) {
+      doneWish.current = wish.stamp;
+      void loadAround(wish.seq, controller.signal, true);
+    } else {
+      void load(true, controller.signal);
+    }
     return () => controller.abort();
-  }, [load]);
+  }, [load, loadAround, setOlder]);
 
   // Something was said somewhere this person reads.
   useEffect(() => {
@@ -266,7 +344,7 @@ export function GroupConversation({
   // Coming back to the window counts as reading what arrived meanwhile.
   useEffect(() => {
     const seen = () => {
-      if (document.visibilityState === 'visible') void markRead(lastSeq.current);
+      if (document.visibilityState === 'visible' && !olderPartRef.current) void markRead(lastSeq.current);
     };
     document.addEventListener('visibilitychange', seen);
     return () => document.removeEventListener('visibilitychange', seen);
@@ -280,6 +358,15 @@ export function GroupConversation({
       fromEnd.current = null;
     } else if (scrollTo.current === 'new' && newMarkRef.current) {
       log.scrollTop = Math.max(0, newMarkRef.current.offsetTop - log.clientHeight / 3);
+    } else if (scrollTo.current && typeof scrollTo.current === 'object') {
+      const place = log.querySelector<HTMLElement>(`[data-seq="${scrollTo.current.seq}"]`);
+      if (place) {
+        const top = place.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
+        log.scrollTop = Math.max(0, top - (log.clientHeight - place.offsetHeight) / 2);
+        place.focus({ preventScroll: true });
+      }
+      // The part reaches the newest message and that is in front of the reader too: it is read.
+      if (!olderPartRef.current && stuckToEnd(log)) void markRead(lastSeq.current);
     } else if (scrollTo.current) {
       log.scrollTop = log.scrollHeight;
     }
@@ -288,10 +375,14 @@ export function GroupConversation({
 
   /** The reader is at the newest message again, by hand or by the button: what was under them is read now. */
   const atEnd = () => {
+    // The end of an older part is not the end of the conversation.
+    if (olderPartRef.current) return;
     setBelow(0);
     void markRead(lastSeq.current);
   };
   const goToEnd = () => {
+    // From an older part the way down is the newest page itself, opened where the unread begins.
+    if (olderPartRef.current) return void load(true);
     const log = logRef.current;
     if (log) log.scrollTop = log.scrollHeight;
     atEnd();
@@ -319,6 +410,25 @@ export function GroupConversation({
       if (log) fromEnd.current = log.scrollHeight - log.scrollTop;
       setMessages((have) => mergeMessages(got.messages, have));
       setHasEarlier(got.messages.length > 0 && got.hasEarlier);
+      setProblem(null);
+    } catch (err) {
+      setProblem({ text: said(err), again: false });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** What was said after the older part that is in front of the reader, one page at a time. */
+  const loadLater = async () => {
+    const last = messages[messages.length - 1]?.seq;
+    if (!last || busy) return;
+    setBusy(true);
+    try {
+      const got = await fetchApiJson<ConversationPage>({ url: `${path}/messages?after=${last}`, token });
+      lastSeq.current = Math.max(lastSeq.current, got.lastSeq);
+      setMayPost(got.mayPost);
+      setMessages((have) => mergeMessages(have, got.messages));
+      setOlder((got.messages.length > 0 ? got.messages[got.messages.length - 1].seq : last) < lastSeq.current);
       setProblem(null);
     } catch (err) {
       setProblem({ text: said(err), again: false });
@@ -361,19 +471,24 @@ export function GroupConversation({
         if (sendKey.current?.print !== print) sendKey.current = { print, key: createIdempotencyKey() };
         const done = await mutateApiJson<{ message: ConversationMessage }>({ url: `${path}/messages`, method: 'POST', token, body: { ...message, clientKey: sendKey.current.key } });
         sendKey.current = null;
+        const inOlderPart = olderPartRef.current;
         const apart = done.message.seq > lastSeq.current + 1;
-        lastSeq.current = Math.max(lastSeq.current, done.message.seq);
-        scrollTo.current = 'end';
-        setBelow(0);
-        put([done.message]);
+        if (!inOlderPart) {
+          lastSeq.current = Math.max(lastSeq.current, done.message.seq);
+          scrollTo.current = 'end';
+          setBelow(0);
+          put([done.message]);
+        }
         out.sentWithMessage();
         setVoiceNote(null);
         setText('');
         setReplyTo(null);
         setPicked([]);
         setNamesOpen(false);
+        // An older part was in front of the reader: the message belongs at the end, so the end is shown.
+        if (inOlderPart) void load(true, undefined, 'end');
         // Somebody wrote in between: bring that too before calling it read.
-        if (apart) void load(false);
+        else if (apart) void load(false);
         else void markRead(done.message.seq);
       }
       setProblem(null);
@@ -436,14 +551,22 @@ export function GroupConversation({
     }
   };
 
-  const goToMessage = (m: ConversationMessage) => {
+  /** Takes the reader to one message: where it stands on screen, or with the part of the conversation around it. */
+  const goToSeq = (seq: number) => {
     setPinsOpen(false);
-    const place = logRef.current?.querySelector<HTMLElement>(`[data-seq="${m.seq}"]`);
-    if (!place) return;
+    const place = logRef.current?.querySelector<HTMLElement>(`[data-seq="${seq}"]`);
+    if (!place) return void loadAround(seq);
     place.scrollIntoView?.({ block: 'center' });
     place.focus({ preventScroll: true });
-    setShownSeq(m.seq);
+    setShownSeq(seq);
   };
+  // A wish from outside, for a conversation that is already open.
+  useEffect(() => {
+    const wish = goToRef.current;
+    if (!wish || wish.stamp === doneWish.current) return;
+    doneWish.current = wish.stamp;
+    goToSeq(wish.seq);
+  }, [goTo?.stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   // The ring around the message the reader was taken to fades by itself.
   useEffect(() => {
     if (shownSeq === null) return;
@@ -644,7 +767,7 @@ export function GroupConversation({
           <span>{problem.text}</span>
           <button
             type="button"
-            onClick={() => void load(messages.length === 0)}
+            onClick={() => void load(problem.newest === true || messages.length === 0)}
             className="min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)]"
           >
             تلاش دوباره
@@ -658,8 +781,7 @@ export function GroupConversation({
         onOpen={setPinsOpen}
         myUserId={myUserId}
         mayUnpin={mayPost}
-        isOnScreen={(m) => messages.some((have) => have.id === m.id)}
-        onGoTo={goToMessage}
+        onGoTo={(m) => goToSeq(m.seq)}
         onUnpin={(m) => void mark(m, 'pin', { on: false })}
       />
 
@@ -714,7 +836,19 @@ export function GroupConversation({
             )}
           </div>
         ))}
-        {below > 0 && (
+        {olderPart && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void loadLater()}
+              className="min-h-11 cursor-pointer rounded-full px-4 text-[13px] font-medium text-[var(--brand-primary)] disabled:opacity-50"
+            >
+              پیام‌های بعدی
+            </button>
+          </div>
+        )}
+        {(below > 0 || olderPart) && (
           <div className="pointer-events-none sticky bottom-2 z-10 flex justify-center pt-2">
             <button
               type="button"
@@ -722,7 +856,7 @@ export function GroupConversation({
               className="pointer-events-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--brand-primary)] px-4 text-[13px] font-semibold text-white shadow-[0_6px_20px_rgba(0,0,0,0.22)]"
             >
               <ArrowDown className="h-4 w-4" aria-hidden />
-              {formatNumberFa(below)} پیام تازه
+              {below > 0 ? `${formatNumberFa(below)} پیام تازه` : 'رفتن به تازه‌ترین پیام‌ها'}
             </button>
           </div>
         )}

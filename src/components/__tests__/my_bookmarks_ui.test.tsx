@@ -45,7 +45,15 @@ function serverWith(start: Partial<World> = {}) {
   /** What is said in each conversation: the kept messages, which stay said after their bookmark is let go. */
   const saidIn = new Map<string, ConversationMessage[]>();
   for (const b of world.bookmarks) saidIn.set(b.conversationId, [...(saidIn.get(b.conversationId) ?? []), b.message]);
-  const page = (conversationId: string) => ({ conversationId, messages: saidIn.get(conversationId) ?? [], lastSeq: 1, lastReadSeq: 1, hasEarlier: false, mayPost: true });
+  /** A conversation's messages, paged as the real server pages them: the newest, before a place, after a place. */
+  const page = (conversationId: string, query: string) => {
+    const all = [...(saidIn.get(conversationId) ?? [])].sort((a, b) => a.seq - b.seq);
+    const q = new URLSearchParams(query);
+    const limit = Number(q.get('limit') ?? 50);
+    const messages = q.get('after') ? all.filter((m) => m.seq > Number(q.get('after'))).slice(0, limit) : all.filter((m) => !q.get('before') || m.seq < Number(q.get('before'))).slice(-limit);
+    const lastSeq = all.reduce((n, m) => Math.max(n, m.seq), 1);
+    return { conversationId, messages, lastSeq, lastReadSeq: lastSeq, hasEarlier: messages.length > 0 && messages[0].seq > 1, mayPost: true };
+  };
   vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
     const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
@@ -62,8 +70,8 @@ function serverWith(start: Partial<World> = {}) {
     if (url === '/api/conversations/record/party/p1') {
       return Promise.resolve(json({ conversationId: 'rc_party_p1', label: PARTY.label, what: PARTY.what, lastSeq: 1, unread: 0, mentions: 0, people: TWO }));
     }
-    const talk = /^\/api\/conversations\/([^/]+)\/(messages|pins|read)$/.exec(url);
-    if (talk) return Promise.resolve(json(talk[2] === 'messages' ? page(talk[1]) : talk[2] === 'pins' ? { pins: [] } : { lastReadSeq: 1 }));
+    const talk = /^\/api\/conversations\/([^/]+)\/(messages|pins|read)(?:\?(.*))?$/.exec(url);
+    if (talk) return Promise.resolve(json(talk[2] === 'messages' ? page(talk[1], talk[3] ?? '') : talk[2] === 'pins' ? { pins: [] } : { lastReadSeq: 1 }));
     const mark = /^\/api\/conversations\/messages\/([^/]+)\/bookmark$/.exec(url);
     const found = mark && world.bookmarks.find((b) => b.message.id === mark[1]);
     if (method === 'PUT' && found) {
@@ -74,7 +82,9 @@ function serverWith(start: Partial<World> = {}) {
     }
     return Promise.resolve(json({ error: 'پیام پیدا نشد.' }, 404));
   }));
-  return { world, calls, asked: (url: string) => calls.filter((c) => c.method === 'GET' && c.url === url).length, sent: () => calls.filter((c) => c.method === 'PUT') };
+  /** The pages of one conversation that were asked for: '' for the newest, or what was asked after the question mark. */
+  const pagesOf = (conversationId: string) => calls.filter((c) => c.url.startsWith(`/api/conversations/${conversationId}/messages`)).map((c) => c.url.split('?')[1] ?? '');
+  return { world, calls, pagesOf, asked: (url: string) => calls.filter((c) => c.method === 'GET' && c.url === url).length, sent: () => calls.filter((c) => c.method === 'PUT') };
 }
 
 async function desk(start: Partial<World> = {}, wide = true) {
@@ -198,12 +208,15 @@ describe('letting a bookmark go from the list', () => {
 
 describe('opening the conversation of a kept message', () => {
   it('closes the list and opens the conversation with a colleague beside the groups', async () => {
-    await desk({ bookmarks: [withReza(message('m2', { body: 'قیمت فردا عوض می‌شود' }))], talks: [summary('dm_1', { people: TWO })] });
+    const { pagesOf } = await desk({ bookmarks: [withReza(message('m2', { seq: 9, body: 'قیمت فردا عوض می‌شود' }))], talks: [summary('dm_1', { people: TWO })] });
     const sheet = await openSheet();
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     const pane = screen.getByRole('region', { name: 'گفت‌وگو با رضا' });
     expect(await within(pane).findByText('قیمت فردا عوض می‌شود')).toBeTruthy();
+    // The reader is put on the kept message itself: the part around it is asked for, not the newest page.
+    expect(pagesOf('dm_1').sort()).toEqual(['after=9&limit=25', 'before=10&limit=25']);
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-seq')).toBe('9'));
     expect(screen.queryByRole('region', { name: 'گروه فروش پاییز' })).toBeNull();
     // The list already held it: it is there once.
     expect(within(screen.getByRole('region', { name: 'گفت‌وگو با همکاران' })).getAllByRole('listitem')).toHaveLength(1);
@@ -211,14 +224,14 @@ describe('opening the conversation of a kept message', () => {
 
   it('opens one with a colleague that the list of conversations does not hold', async () => {
     await desk({ bookmarks: [withReza(message('m2', { body: 'قیمت فردا عوض می‌شود' }))] });
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(screen.getByRole('region', { name: 'گفت‌وگو با رضا' })).findByText('قیمت فردا عوض می‌شود')).toBeTruthy();
   });
 
   it('opens the conversation of a customer, whether the list holds it or not', async () => {
     await desk({ bookmarks: [aboutParty(message('m3', { body: 'چک برگشت خورد' }))] });
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     const pane = screen.getByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' });
     expect(await within(pane).findByText('چک برگشت خورد')).toBeTruthy();
@@ -228,7 +241,7 @@ describe('opening the conversation of a kept message', () => {
     await desk({ bookmarks: [aboutParty(message('m3', { body: 'چک برگشت خورد' }))] });
     const RECORDS = 'گفت‌وگوهای مشتری، فاکتور، کالا و وظیفه';
     expect(screen.queryByRole('region', { name: RECORDS })).toBeNull();
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(within(screen.getByRole('region', { name: RECORDS })).getAllByRole('listitem')).toHaveLength(1);
     // Going to a group: the server's own list decides again, and it does not hold this one.
@@ -239,10 +252,10 @@ describe('opening the conversation of a kept message', () => {
 
   it('goes back to the group from a conversation with a colleague', async () => {
     await desk({ bookmarks: [inGroup(message('m1', { body: 'نشانی انبار تازه' })), withReza(message('m2'))], talks: [summary('dm_1', { people: TWO })] });
-    fireEvent.click(within(items(await openSheet())[1]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[1]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(screen.getByRole('region', { name: 'گفت‌وگو با رضا' })).toBeTruthy();
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     const panel = screen.getByRole('region', { name: 'گروه فروش پاییز' });
     expect(await within(panel).findByText('نشانی انبار تازه')).toBeTruthy();
@@ -251,10 +264,10 @@ describe('opening the conversation of a kept message', () => {
 
   it('goes back to the group from the conversation of a customer', async () => {
     await desk({ bookmarks: [inGroup(message('m1', { body: 'نشانی انبار تازه' })), aboutParty(message('m3'))] });
-    fireEvent.click(within(items(await openSheet())[1]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[1]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(screen.getByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' })).toBeTruthy();
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(screen.getByRole('region', { name: 'گروه فروش پاییز' })).findByText('نشانی انبار تازه')).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'گفت‌وگو دربارهٔ فروشگاه امید' })).toBeNull();
@@ -265,7 +278,7 @@ describe('opening the conversation of a kept message', () => {
     const panel = screen.getByRole('region', { name: 'گروه فروش پاییز' });
     fireEvent.click(within(panel).getByRole('tab', { name: 'اعضا' }));
     expect(within(panel).queryByRole('log')).toBeNull();
-    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(panel).findByText('نشانی انبار تازه')).toBeTruthy();
   });
@@ -275,7 +288,7 @@ describe('opening the conversation of a kept message', () => {
     const sheet = await openSheet();
     expect(items(sheet)[0].textContent).toContain('یک گروه');
     world.spaces = [...world.spaces, group('sp2', 'انبار مرکزی')];
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(await screen.findByRole('region', { name: 'گروه انبار مرکزی' })).findByText('کلید انبار پیش نگهبان است')).toBeTruthy();
   });
@@ -285,7 +298,7 @@ describe('opening the conversation of a kept message', () => {
     await desk({ spaces: [group('sp1', 'فروش پاییز'), closed], bookmarks: [inGroup(message('m8', { body: 'غرفه را تحویل دادیم' }), 'sp3')] });
     const sheet = await openSheet();
     expect(items(sheet)[0].textContent).toContain('نمایشگاه تابستان');
-    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(sheet)[0]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(screen.getByRole('region', { name: 'گروه نمایشگاه تابستان' })).findByText('غرفه را تحویل دادیم')).toBeTruthy();
   });
@@ -296,7 +309,7 @@ describe('opening the conversation of a kept message', () => {
     [2, 'فروشگاه امید', 'چک برگشت خورد'],
   ])('opens it in its own sheet on a phone (%i)', async (at, name, text) => {
     await desk({ bookmarks: [inGroup(message('m1', { body: 'نشانی انبار تازه' })), withReza(message('m2', { body: 'قیمت فردا عوض می‌شود' })), aboutParty(message('m3', { body: 'چک برگشت خورد' }))] }, false);
-    fireEvent.click(within(items(await openSheet())[at]).getByRole('button', { name: 'باز کردن گفت‌وگو' }));
+    fireEvent.click(within(items(await openSheet())[at]).getByRole('button', { name: 'رفتن به پیام' }));
     await sheetGone();
     expect(await within(await screen.findByRole('dialog', { name })).findByText(text)).toBeTruthy();
   });

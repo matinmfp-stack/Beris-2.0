@@ -116,6 +116,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   /** The list of what I kept for myself, and a conversation opened from it that the list of conversations does not hold. */
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  /** The message the reader asked to be taken to, and the conversation it was said in. Picking a conversation by hand lets it go. */
+  const [wanted, setWanted] = useState<{ conversationId: string; seq: number; stamp: number } | null>(null);
+  const wishCount = useRef(0);
+  const goToIn = (conversationId: string) => (wanted?.conversationId === conversationId ? wanted : null);
   const [lent, setLent] = useState<ConversationSummary | null>(null);
   /** Moves when a bookmark was let go from the list, so an open conversation reads itself again. */
   const [letGo, setLetGo] = useState(0);
@@ -250,23 +254,28 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     setSheet('edit');
   };
   const pick = (space: Space) => {
+    setWanted(null);
     setChosenId(space.id);
     setDirectId(null);
     setRecordKey(null);
     if (!wide) setPhoneOpen(true);
   };
   const pickDirect = (row: DirectRow) => {
+    setWanted(null);
     setDirectId(row.id);
     setRecordKey(null);
     if (!wide) setPhoneDirectOpen(true);
   };
   const pickRecord = (row: RecordRow) => {
+    setWanted(null);
     setRecordKey(row.id);
     setDirectId(null);
     if (!wide) setPhoneRecordOpen(true);
   };
-  /** Opens the conversation a kept or found message was said in, wherever it is. */
+  /** Opens the conversation a kept or found message was said in, wherever it is, on that message. */
   const openKept = (kept: PlacedMessage) => {
+    wishCount.current += 1;
+    setWanted({ conversationId: kept.conversationId, seq: kept.message.seq, stamp: wishCount.current });
     if (kept.kind === 'space') {
       setSideOf({ id: kept.spaceId, side: 'talk' });
       setChosenId(kept.spaceId);
@@ -288,6 +297,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const startDirect = async (userIds: string[]) => {
     const got = await mutateApiJson<{ conversation: ConversationSummary }>({ url: '/api/conversations/direct', method: 'POST', token, body: { userIds } });
     const made = got.conversation;
+    setWanted(null);
     setTalks((now) => (now.some((c) => c.id === made.id) ? now.map((c) => (c.id === made.id ? made : c)) : [made, ...now]));
     setDirectId(made.id);
     setRecordKey(null);
@@ -500,6 +510,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         onRead={() => void loadNews()}
         readOnlyWhy={whyOnlyRead(space)}
         logClassName={logClassName}
+        goTo={goToIn(conversationIdOfSpace(space.id))}
       />
     ) : (
       cardBody(space)
@@ -516,6 +527,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       onRead={() => void loadNews()}
       logClassName={logClassName}
       words={DIRECT_TALK_WORDS}
+      goTo={goToIn(row.id)}
     />
   );
 
@@ -529,6 +541,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       talk={talkNow}
       onRead={() => void loadNews()}
       logClassName={logClassName}
+      goTo={goToIn(row.id)}
     />
   );
 

@@ -70,7 +70,7 @@ export function TalkSearchSheet({
   groupName: (spaceId: string | null) => string | null;
   /** The conversation that is open behind the search, if the search can be narrowed to it. */
   here: { id: string; title: string } | null;
-  /** Open the conversation a found message was said in. */
+  /** Open the conversation a found message was said in, on that message. */
   onOpenTalk: (hit: PlacedMessage) => void;
 }) {
   const [text, setText] = useState('');
@@ -215,7 +215,7 @@ export function TalkSearchSheet({
                     <FoundText hit={hit} words={answered} />
                     <div className="pt-1.5">
                       <button type="button" onClick={() => onOpenTalk(hit)} className={QUIET_BUTTON}>
-                        باز کردن گفت‌وگو
+                        رفتن به پیام
                       </button>
                     </div>
                   </li>
