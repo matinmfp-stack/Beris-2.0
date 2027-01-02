@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ConversationMessage, ConversationSummary } from '../../types/conversations.ts';
 import type { Space, SpaceSetup } from '../../types/spaces.ts';
 import { GroupsDesk } from '../spaces/GroupsDesk.tsx';
 
@@ -30,8 +31,21 @@ const PLAIN_SETUP: SpaceSetup = { ...SETUP, kinds: ['project', 'temporary'], pla
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+/** What is said in the groups: what is new for me in each, and the messages of each. */
+interface Said {
+  summaries?: ConversationSummary[];
+  messages?: Record<string, ConversationMessage[]>;
+}
+const summary = (spaceId: string, over: Partial<ConversationSummary> = {}): ConversationSummary => ({
+  id: `cv_${spaceId}`, kind: 'space', spaceId, lastSeq: 0, lastReadSeq: 0, unread: 0, mentions: 0, lastMessageAtIso: null, mayPost: true, ...over,
+});
+const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
+  id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'رضا', body: `پیام ${seq}`, removed: false, edited: false,
+  replyToSeq: null, mentionUserIds: [], createdAtIso: '2026-12-22T08:00:00.000Z', mine: false, ...over,
+});
+
 /** A small stand-in for the server: it keeps the groups and answers the way the real routes do. */
-function serverWith(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<string, { status: number; error: string }> = {}) {
+function serverWith(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<string, { status: number; error: string }> = {}, said: Said = {}) {
   const calls: Array<{ method: string; url: string; body?: Record<string, unknown>; key?: string }> = [];
   const fetchMock = vi.fn().mockImplementation((url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -41,6 +55,22 @@ function serverWith(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<s
     if (no) return Promise.resolve(json({ error: no.error }, no.status));
     if (method === 'GET' && url === '/api/spaces') return Promise.resolve(json({ spaces }));
     if (method === 'GET' && url === '/api/spaces/setup') return Promise.resolve(json(setup));
+    if (method === 'GET' && url === '/api/conversations') return Promise.resolve(json({ conversations: said.summaries ?? [] }));
+    const talk = /^\/api\/conversations\/cv_([^/]+)\/(messages|read)$/.exec(url);
+    if (talk) {
+      const of = spaces.find((s) => s.id === talk[1]);
+      if (!of || !of.my.mayRead) return Promise.resolve(json({ error: 'گفت‌وگو پیدا نشد.' }, 404));
+      const messages = said.messages?.[of.id] ?? [];
+      const mine = said.summaries?.find((c) => c.spaceId === of.id);
+      if (talk[2] === 'read') {
+        if (mine) Object.assign(mine, { unread: 0, mentions: 0, lastReadSeq: messages.length });
+        return Promise.resolve(json({ lastReadSeq: messages.length }));
+      }
+      return Promise.resolve(json({
+        conversationId: `cv_${of.id}`, messages, lastSeq: messages.length, lastReadSeq: mine ? mine.lastReadSeq : messages.length,
+        hasEarlier: false, mayPost: of.my.mayPost && of.archivedAtIso === null,
+      }));
+    }
     if (method === 'POST' && url === '/api/spaces') {
       const made = group(`sp_${spaces.length + 1}`, String(body?.name), {
         kind: body?.kind as Space['kind'],
@@ -72,18 +102,30 @@ function serverWith(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<s
   return { calls, fetchMock };
 }
 
-async function open(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<string, { status: number; error: string }> = {}, wide = true) {
+async function open(spaces: Space[], setup: SpaceSetup = SETUP, refuse: Record<string, { status: number; error: string }> = {}, wide = true, said: Said = {}) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {} }));
-  const server = serverWith(spaces, setup, refuse);
+  const server = serverWith(spaces, setup, refuse, said);
   const onSaved = vi.fn();
   const onChoose = vi.fn();
-  render(<GroupsDesk token="tok" myUserId="me" stamp={1} onSaved={onSaved} onChoose={onChoose} />);
+  const desk = (talk: string) => <GroupsDesk token="tok" myUserId="me" stamp={1} onSaved={onSaved} onChoose={onChoose} talk={talk} />;
+  const view = render(desk('t0'));
   await screen.findByRole('button', { name: 'گروه تازه' });
-  return { ...server, onSaved, onChoose };
+  /** The person's own mark moved: something was said somewhere they read. */
+  const somethingSaid = () => view.rerender(desk(`t${Date.now()}`));
+  return { ...server, onSaved, onChoose, somethingSaid };
 }
 
 const rows = (label = 'گروه‌های باز') => within(screen.getByRole('list', { name: label })).getAllByRole('listitem');
-const card = (name: string) => screen.getByRole('region', { name: `گروه ${name}` });
+/** The open group, as it is. */
+const panel = (name: string) => screen.getByRole('region', { name: `گروه ${name}` });
+/** The open group on its people side (a group opens on its conversation). */
+const card = (name: string) => {
+  const people = within(panel(name)).queryByRole('tab', { name: 'اعضا' });
+  if (people && people.getAttribute('aria-selected') !== 'true') fireEvent.click(people);
+  return panel(name);
+};
+const log = (inside: HTMLElement) => within(inside).getByRole('log', { name: 'گفت‌وگوی گروه' });
+const badge = (row: HTMLElement) => within(row).queryByRole('img', { name: /پیام تازه/ });
 
 afterEach(() => {
   cleanup();
@@ -340,7 +382,12 @@ describe('on a phone', () => {
     await open([group('a', 'نمایشگاه پاییز')], SETUP, {}, false);
     expect(screen.queryByRole('region', { name: 'گروه نمایشگاه پاییز' })).toBeNull();
     fireEvent.click(within(rows()[0]).getByRole('button', { name: 'نمایشگاه پاییز' }));
-    expect(within(screen.getByRole('dialog', { name: 'نمایشگاه پاییز' })).getByRole('list', { name: 'اعضای گروه' })).toBeTruthy();
+    const sheet = screen.getByRole('dialog', { name: 'نمایشگاه پاییز' });
+    // It opens on what was said; the people are one press away.
+    expect(log(sheet)).toBeTruthy();
+    expect(within(sheet).queryByRole('list', { name: 'اعضای گروه' })).toBeNull();
+    fireEvent.click(within(sheet).getByRole('tab', { name: 'اعضا' }));
+    expect(within(sheet).getByRole('list', { name: 'اعضای گروه' })).toBeTruthy();
   });
 
   it('still tells the page the first group of the list before any is pressed, then the one that was', async () => {
@@ -350,5 +397,105 @@ describe('on a phone', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
     await waitFor(() => expect(onChoose).toHaveBeenLastCalledWith('a'));
+  });
+});
+
+describe('the conversation of a group', () => {
+  it('is what a group opens on, with its people on a tab of their own', async () => {
+    await open([group('a', 'نمایشگاه پاییز')], SETUP, {}, true, { messages: { a: [message(1, { body: 'بار رسید' })] } });
+    const p = panel('نمایشگاه پاییز');
+    expect(within(p).getByRole('tab', { name: 'گفت‌وگو' }).getAttribute('aria-selected')).toBe('true');
+    expect(await within(log(p)).findByText('بار رسید')).toBeTruthy();
+    expect(within(p).queryByRole('list', { name: 'اعضای گروه' })).toBeNull();
+
+    fireEvent.click(within(p).getByRole('tab', { name: 'اعضا' }));
+    expect(within(p).getByRole('list', { name: 'اعضای گروه' })).toBeTruthy();
+    expect(within(p).queryByRole('log')).toBeNull();
+    fireEvent.click(within(p).getByRole('tab', { name: 'گفت‌وگو' }));
+    expect(await within(log(p)).findByText('بار رسید')).toBeTruthy();
+  });
+
+  it('opens another group on its own conversation again', async () => {
+    await open([group('a', 'نمایشگاه پاییز'), group('b', 'انبار ب')], SETUP, {}, true, { messages: { a: [message(1, { body: 'در الف' })], b: [message(1, { body: 'در ب' })] } });
+    card('انبار ب');
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
+    const p = panel('نمایشگاه پاییز');
+    expect(within(p).getByRole('tab', { name: 'گفت‌وگو' }).getAttribute('aria-selected')).toBe('true');
+    expect(await within(log(p)).findByText('در الف')).toBeTruthy();
+    expect(within(p).queryByText('در ب')).toBeNull();
+  });
+
+  it('offers the people of the group to be named, without me and without accounts that are off', async () => {
+    await open([group('a', 'نمایشگاه پاییز', { members: [person('me', 'من', 'manager'), person('u2', 'رضا'), person('u3', 'سارا', 'follower'), person('u9', 'کاوه', 'member', false)] })]);
+    const p = panel('نمایشگاه پاییز');
+    fireEvent.click(await within(p).findByRole('button', { name: 'نام بردن از همکار' }));
+    expect(within(within(p).getByRole('listbox', { name: 'همکاران گروه' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['رضا', 'سارا']);
+  });
+
+  it('gives whoever only arranges a group its people, and asks for no conversation', async () => {
+    const { fetchMock } = await open([group('c', 'تیم فروش', { kind: 'team', members: [person('u2', 'رضا', 'manager')], my: { role: null, mayRead: false, mayPost: false, mayManage: true } })]);
+    const p = panel('تیم فروش');
+    expect(within(p).queryByRole('tablist')).toBeNull();
+    expect(within(p).queryByRole('log')).toBeNull();
+    expect(within(p).getByRole('list', { name: 'اعضای گروه' })).toBeTruthy();
+    expect(p.textContent).toContain('عضو این گروه نیستید');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/conversations/cv_c'))).toBe(false);
+  });
+
+  it('tells a follower, and the people of a closed group, why there is no box to write in', async () => {
+    await open([
+      group('b', 'انبار ب', { my: { role: 'follower', mayRead: true, mayPost: false, mayManage: false } }),
+      group('d', 'کار قدیمی', { archivedAtIso: '2026-01-01T00:00:00.000Z' }),
+    ]);
+    const follows = panel('انبار ب');
+    expect(await within(follows).findByText('شما دنبال‌کنندهٔ این گروه هستید و فقط می‌خوانید.')).toBeTruthy();
+    expect(within(follows).queryByRole('textbox', { name: 'پیام شما' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'گروه‌های بسته (۱)' }));
+    fireEvent.click(within(rows('گروه‌های بسته')[0]).getByRole('button', { name: 'کار قدیمی' }));
+    const closed = panel('کار قدیمی');
+    expect(await within(closed).findByText('این گروه بسته شده است؛ گفت‌وگوی آن فقط خوانده می‌شود.')).toBeTruthy();
+    expect(within(closed).queryByRole('textbox', { name: 'پیام شما' })).toBeNull();
+  });
+});
+
+describe('what is new in the groups', () => {
+  const two = () => [group('a', 'نمایشگاه پاییز'), group('b', 'انبار ب'), group('c', 'تیم فروش')];
+
+  it('is counted beside each group, and says when I was named', async () => {
+    await open(two(), SETUP, {}, true, { summaries: [summary('a', { unread: 3, mentions: 1, lastSeq: 3 }), summary('b'), summary('c', { unread: 120, lastSeq: 120 })] });
+    const [b, c, a] = rows();
+    await waitFor(() => expect(badge(a)).toBeTruthy());
+    expect(badge(a)!.getAttribute('aria-label')).toBe('۳ پیام تازه، از شما نام برده‌اند');
+    expect(badge(a)!.textContent).toBe('@ ۳');
+    expect(badge(b)).toBeNull();
+    expect(badge(c)!.getAttribute('aria-label')).toBe('۱۲۰ پیام تازه');
+    expect(badge(c)!.textContent).toBe('۹۹+');
+  });
+
+  it('is asked again when my mark moves', async () => {
+    const said: Said = { summaries: [summary('a'), summary('b'), summary('c')] };
+    const { somethingSaid } = await open(two(), SETUP, {}, true, said);
+    expect(badge(rows()[2])).toBeNull();
+    Object.assign(said.summaries![0], { unread: 2, lastSeq: 2 });
+    somethingSaid();
+    await waitFor(() => expect(badge(rows()[2])?.textContent).toBe('۲'));
+  });
+
+  it('drops the count of a group once its conversation is open and read', async () => {
+    const said: Said = { summaries: [summary('a', { unread: 2, lastSeq: 2 }), summary('b')], messages: { a: [message(1), message(2)] } };
+    const { calls } = await open([group('a', 'نمایشگاه پاییز'), group('b', 'انبار ب')], SETUP, {}, true, said);
+    await waitFor(() => expect(badge(rows()[1])?.textContent).toBe('۲'));
+    // The first of the list is open; the other still waits.
+    expect(calls).toEqual([]);
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: 'نمایشگاه پاییز' }));
+    await waitFor(() => expect(calls).toEqual([expect.objectContaining({ method: 'POST', url: '/api/conversations/cv_a/read', body: { seq: 2 } })]));
+    await waitFor(() => expect(badge(rows()[1])).toBeNull());
+  });
+
+  it('leaves the list as it is when the counts cannot be read', async () => {
+    await open(two(), SETUP, { 'GET /api/conversations': { status: 500, error: 'کار انجام نشد. دوباره تلاش کن.' } });
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

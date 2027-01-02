@@ -128,7 +128,21 @@ C-2, the routes (done):
   that moment, and the existing pulse request carries it as `talk`. No new polling request.
 - One person may write 40 messages a minute; the count is the person's, not the office's address.
 
-Next: C-3 the screen, C-4 files, C-5 direct and record conversations, C-6 reactions, pins, search.
+C-3, the screen (done):
+- A group opens on its conversation; its people are a second tab. Somebody who only arranges a
+  group (not a member) gets no tab and no request for the conversation is made.
+- `GroupConversation.tsx` shows what the server answered and follows `mayPost`; it decides nothing
+  about access. Its pure parts (day and hour in Tehran, wording of group events, merging pages,
+  the first new message, names in the text) are in `src/lib/conversationView.ts`.
+- One key per message made on the device: sending the same message again after a failure makes no
+  second message; a changed text gets a new key.
+- "Read" is told to the server only while the window is visible.
+- The count of new messages stands beside each group in the list and goes once the conversation is
+  open and read. The page learns that something was said from `talk` in the pulse.
+
+Left of C-3: the count outside the groups page (side menu, phone bar), a sign at the foot when new
+messages arrive while the reader has scrolled up.
+Next: C-4 files, C-5 direct and record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

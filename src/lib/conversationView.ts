@@ -1,0 +1,109 @@
+import { addDaysIso, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
+import { toPersianDigits } from '../engine/persian.ts';
+import type { ConversationEvent, ConversationMessage } from '../types/conversations.ts';
+
+/** How a conversation is laid out for reading. Nothing here decides who may see what; the server did. */
+
+const SOMEBODY = 'یک همکار';
+
+/** What happened to the group itself, as one plain line. */
+export function eventWords(event: ConversationEvent): string {
+  const who = event.userName || SOMEBODY;
+  const by = event.byName || SOMEBODY;
+  switch (event.type) {
+    case 'joined':
+      return `${who} به گروه پیوست`;
+    case 'added':
+      return `${by}، ${who} را به گروه افزود`;
+    case 'left':
+      return `${who} از گروه بیرون رفت`;
+    case 'removed':
+      return `${by}، ${who} را از گروه برداشت`;
+    case 'closed':
+      return `${by} گروه را بست`;
+    case 'reopened':
+      return `${by} گروه را دوباره باز کرد`;
+    default:
+      return '';
+  }
+}
+
+/** The day of a message as people say it, taken as the day is in Tehran. */
+export function dayWords(iso: string, now: Date = new Date()): string {
+  const day = todayIsoDate(new Date(iso));
+  const today = todayIsoDate(now);
+  if (day === today) return 'امروز';
+  if (day === addDaysIso(today, -1)) return 'دیروز';
+  return jalaliLongLabel(day);
+}
+
+let tehranClock: Intl.DateTimeFormat | null = null;
+/** Hour and minute in Tehran, in Persian digits. */
+export function timeWords(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return '';
+  tehranClock ??= new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return toPersianDigits(tehranClock.format(at));
+}
+
+export interface MessageRowView {
+  message: ConversationMessage;
+  /** Set on the first message of a day. */
+  day: string | null;
+  /** False for a message right after another by the same writer, so the name is said once. */
+  showAuthor: boolean;
+}
+
+export function withDays(messages: readonly ConversationMessage[], now: Date = new Date()): MessageRowView[] {
+  let lastDay = '';
+  let lastAuthor: string | null = null;
+  return messages.map((message) => {
+    const day = todayIsoDate(new Date(message.createdAtIso));
+    const newDay = day !== lastDay;
+    const isEvent = message.kind === 'event';
+    const showAuthor = !isEvent && (newDay || message.authorUserId !== lastAuthor);
+    lastDay = day;
+    // What the group says itself breaks a run: the next message says its writer again.
+    lastAuthor = isEvent ? null : message.authorUserId;
+    return { message, day: newDay ? dayWords(message.createdAtIso, now) : null, showAuthor };
+  });
+}
+
+/** What is on the screen plus what just arrived: one message per number, in order; the newer copy wins. */
+export function mergeMessages(have: readonly ConversationMessage[], more: readonly ConversationMessage[]): ConversationMessage[] {
+  const bySeq = new Map<number, ConversationMessage>();
+  for (const m of have) bySeq.set(m.seq, m);
+  for (const m of more) bySeq.set(m.seq, m);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** The first message of somebody else after the last one this person saw. */
+export function firstNewSeq(messages: readonly ConversationMessage[], lastReadSeq: number): number | null {
+  const first = messages.find((m) => m.seq > lastReadSeq && m.kind === 'text' && !m.mine && !m.removed);
+  return first ? first.seq : null;
+}
+
+const REPLY_CHARS = 80;
+/** A short line of the message that another one answers. */
+export function replyPreview(messages: readonly ConversationMessage[], seq: number): { authorName: string; body: string } {
+  const target = messages.find((m) => m.seq === seq);
+  if (!target) return { authorName: '', body: 'پیامی پیش‌تر' };
+  if (target.removed) return { authorName: target.authorName, body: 'پیام برداشته‌شده' };
+  const line = target.body.replace(/\s+/g, ' ').trim();
+  return { authorName: target.authorName, body: line.length > REPLY_CHARS ? `${line.slice(0, REPLY_CHARS)}…` : line };
+}
+
+/** Of the people picked while writing, the ones whose «@name» is still in the text. */
+export function mentionIdsIn(text: string, picked: ReadonlyArray<{ userId: string; name: string }>): string[] {
+  return Array.from(new Set(picked.filter((p) => p.name && text.includes(`@${p.name}`)).map((p) => p.userId)));
+}
+
+/** True when the last thing typed is a lone «@»: the person is asking for the list of names. */
+export const asksForName = (text: string): boolean => /(^|\s)@$/.test(text);
+
+/** What is typed with a picked name put at its end. A «@» typed to ask for the list is not doubled. */
+export function withName(text: string, name: string): string {
+  const base = asksForName(text) ? text.slice(0, -1) : text;
+  const gap = base && !/\s$/.test(base) ? ' ' : '';
+  return `${base}${gap}@${name} `;
+}

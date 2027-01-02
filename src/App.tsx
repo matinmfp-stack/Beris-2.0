@@ -770,13 +770,17 @@ export default function App() {
   // person, in another window) arrives within a few seconds, with no refresh button and no reload.
   const shownChangeMarkRef = useRef<string | null>(null);
   shownChangeMarkRef.current = workspace?.changeMark ?? null;
+  // The same request carries this person's own mark for conversations: it moves when something is
+  // said in a group they read, and only the conversation screens load again for it.
+  const [talkMark, setTalkMark] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!token) return;
     return watchWorkspace({
       readMark: async () => {
         const res = await fetch('/api/workspace/pulse', { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) return null;
-        const body = (await res.json()) as { mark?: unknown };
+        const body = (await res.json()) as { mark?: unknown; talk?: unknown };
+        if (typeof body.talk === 'string') setTalkMark(body.talk);
         return typeof body.mark === 'string' ? body.mark : null;
       },
       shownMark: () => shownChangeMarkRef.current,
@@ -2601,7 +2605,7 @@ export default function App() {
                     )}
 
                     {workflowTab === 'pods' && token && currentUser && (
-                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} />
+                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} talk={talkMark} />
                     )}
 
                     {workflowTab === 'pods' && (

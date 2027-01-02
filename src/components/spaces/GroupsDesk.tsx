@@ -14,6 +14,7 @@ import {
   type GroupRow,
 } from '../../lib/groupDesk.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
+import { conversationIdOfSpace, type ConversationSummary } from '../../types/conversations.ts';
 import {
   SPACE_KIND_FA,
   SPACE_KIND_LINK,
@@ -28,6 +29,7 @@ import {
 } from '../../types/spaces.ts';
 import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
+import { GroupConversation } from './GroupConversation.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
 const MAIN_BUTTON = 'min-h-11 cursor-pointer rounded-full bg-[var(--brand-primary)] px-5 text-[13px] font-semibold text-white disabled:opacity-50';
@@ -44,6 +46,14 @@ const KIND_HINT: Record<SpaceKind, string> = {
 };
 const PLACE_QUESTION: Record<SpaceLinkType, string> = { warehouse: 'برای کدام انبار؟', office: 'برای کدام شعبه؟', department: 'برای کدام واحد؟' };
 const NO_SETUP: SpaceSetup = { colleagues: [], kinds: [], places: [], suggestions: [] };
+/** Why somebody who reads a group has no box to write in it. */
+const whyOnlyRead = (space: Space): string | undefined =>
+  space.archivedAtIso !== null
+    ? 'این گروه بسته شده است؛ گفت‌وگوی آن فقط خوانده می‌شود.'
+    : space.my.role === 'follower'
+      ? 'شما دنبال‌کنندهٔ این گروه هستید و فقط می‌خوانید.'
+      : undefined;
+
 const said = (err: unknown): string => (err instanceof Error && err.message ? err.message : 'انجام نشد. دوباره تلاش کنید.');
 
 interface GroupsDeskProps {
@@ -55,13 +65,15 @@ interface GroupsDeskProps {
   onSaved: (message: string) => void;
   /** The group that is open, so the page can show what belongs to it. */
   onChoose?: (spaceId: string | null) => void;
+  /** The person's own mark from the server's pulse: it moves when something is said in a group they read. */
+  talk?: string;
 }
 
 /**
  * Work groups as a desk: the groups a person is in, the one that is open beside them, and a short sheet that makes
  * a new one. Who may do what is decided by the server; the buttons here only follow what it answered.
  */
-export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: GroupsDeskProps) {
+export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk }: GroupsDeskProps) {
   const wide = useMediaQuery('(min-width: 1180px)');
   const [spaces, setSpaces] = useState<Space[] | null>(null);
   const [setup, setSetup] = useState<SpaceSetup>(NO_SETUP);
@@ -75,6 +87,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
   const [sheetProblem, setSheetProblem] = useState<string | null>(null);
   const [cardProblem, setCardProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** What is new for me in each group's conversation. */
+  const [news, setNews] = useState<ReadonlyMap<string, { unread: number; mentions: number }>>(new Map());
+  /** Which side of the open group is shown; another group opens on its conversation again. */
+  const [sideOf, setSideOf] = useState<{ id: string | null; side: 'talk' | 'people' }>({ id: null, side: 'talk' });
   const makeKey = useRef(createIdempotencyKey());
 
   const load = useCallback(
@@ -100,6 +116,25 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
     void load(controller.signal);
     return () => controller.abort();
   }, [load, stamp]);
+
+  const loadNews = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const got = await fetchApiJson<{ conversations: ConversationSummary[] }>({ url: '/api/conversations', token, signal });
+        if (signal?.aborted) return;
+        setNews(new Map((got.conversations ?? []).map((c) => [c.spaceId, { unread: c.unread, mentions: c.mentions }] as const)));
+      } catch {
+        // The list of groups is right without the counts; they are asked again with the next thing said.
+      }
+    },
+    [token]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadNews(controller.signal);
+    return () => controller.abort();
+  }, [loadNews, stamp, talk]);
 
   const view = useMemo(() => groupRows(spaces ?? [], typed), [spaces, typed]);
   const total = spaces?.length ?? 0;
@@ -172,6 +207,8 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
 
   const row = ({ space, about, mine }: GroupRow) => {
     const isChosen = wide && chosen?.id === space.id;
+    const fresh = news.get(space.id);
+    const count = fresh && fresh.unread > 0 ? formatNumberFa(fresh.unread) : null;
     return (
       <li
         key={space.id}
@@ -194,6 +231,15 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
           </button>
           <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">{about}</div>
         </div>
+        {fresh && count && (
+          <span
+            role="img"
+            aria-label={fresh.mentions > 0 ? `${count} پیام تازه، از شما نام برده‌اند` : `${count} پیام تازه`}
+            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[var(--brand-primary)] px-1.5 text-[12px] font-semibold leading-none text-white tabular-nums"
+          >
+            {`${fresh.mentions > 0 ? '@ ' : ''}${fresh.unread > 99 ? `${formatNumberFa(99)}+` : count}`}
+          </span>
+        )}
         <span className={`${CHIP} text-[var(--text-secondary)] ${space.my.role ? 'bg-[var(--bg-surface-muted)]' : 'border border-dashed border-[var(--border-control)]'}`}>
           {mine}
         </span>
@@ -331,6 +377,53 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
     );
   };
 
+  /** The open group has two sides for whoever reads it: what is said in it, and its people. It opens on the first. */
+  const sideNow = (space: Space): 'talk' | 'people' =>
+    space.my.mayRead && !(sideOf.id === space.id && sideOf.side === 'people') ? 'talk' : 'people';
+  const sideTabs = (space: Space) => {
+    if (!space.my.mayRead) return null;
+    const side = sideNow(space);
+    return (
+      <div role="tablist" aria-label="بخش‌های گروه" className="inline-flex shrink-0 rounded-full bg-[var(--bg-surface-muted)] p-0.5">
+        {(
+          [
+            ['talk', 'گفت‌وگو'],
+            ['people', 'اعضا'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={side === key}
+            onClick={() => setSideOf({ id: space.id, side: key })}
+            className={`min-h-11 cursor-pointer rounded-full px-4 text-[13px] font-medium sm:min-h-9 ${
+              side === key ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    );
+  };
+  const sideBody = (space: Space, logClassName: string) =>
+    sideNow(space) === 'talk' ? (
+      <GroupConversation
+        key={space.id}
+        token={token}
+        conversationId={conversationIdOfSpace(space.id)}
+        myUserId={myUserId}
+        people={space.members.filter((m) => m.active)}
+        talk={talk}
+        onRead={() => void loadNews()}
+        readOnlyWhy={whyOnlyRead(space)}
+        logClassName={logClassName}
+      />
+    ) : (
+      cardBody(space)
+    );
+
   const suggest = (s: SpaceSuggestion) => (
     <li key={s.key} className="flex min-h-14 items-center gap-3 rounded-2xl px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -378,7 +471,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
         </label>
       )}
 
-      <div className={wide && chosen ? 'grid grid-cols-[minmax(0,1fr)_380px] items-start gap-4' : ''}>
+      <div className={wide && chosen ? 'grid grid-cols-[minmax(240px,320px)_minmax(0,1fr)] items-start gap-4' : ''}>
         <div className="space-y-3">
           <div className="soft-card space-y-0.5 p-2">
             {spaces !== null && total === 0 && !problem && (
@@ -417,15 +510,24 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose }: Groups
 
         {wide && chosen && (
           <section aria-label={`گروه ${chosen.name}`} className="soft-card space-y-3 p-4">
-            <h3 className="truncate text-[16px] font-bold">{chosen.name}</h3>
-            {cardBody(chosen)}
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="min-w-0 truncate text-[16px] font-bold">{chosen.name}</h3>
+              {sideTabs(chosen)}
+            </div>
+            {/* As tall as leaves the box for writing above the bar at the foot of the screen. */}
+            {sideBody(chosen, 'max-h-[max(220px,calc(100dvh-26rem))] min-h-[180px]')}
           </section>
         )}
       </div>
 
       {!wide && chosen && (
         <GlassSheet open={phoneOpen} title={chosen.name} onClose={() => setPhoneOpen(false)}>
-          {cardBody(chosen)}
+          {phoneOpen && (
+            <div className="space-y-3">
+              {sideTabs(chosen)}
+              {sideBody(chosen, 'max-h-[46dvh] min-h-[160px]')}
+            </div>
+          )}
         </GlassSheet>
       )}
 
