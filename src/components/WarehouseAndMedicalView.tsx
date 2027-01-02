@@ -106,6 +106,19 @@ export function WarehouseAndMedicalView({
   const seesAllSales = !!who && who.active !== false && (who.isOwnerOrAdmin || (who.activeRoles ?? []).some((role) => role === 'admin' || role === 'accountant'));
 
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
+  const [productOpen, setProductOpen] = useState(Boolean(initialSelectedProductId));
+  // On a narrow screen the row of parts scrolls: the part that is open is brought into sight.
+  const partsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = partsRef.current;
+    const part = strip?.querySelector<HTMLElement>(`[data-part="${tab}"]`);
+    if (!strip || !part) return;
+    // Only the row moves, sideways: the page itself is never scrolled for this.
+    const row = strip.getBoundingClientRect();
+    const box = part.getBoundingClientRect();
+    if (box.left < row.left) strip.scrollLeft -= row.left - box.left + 4;
+    else if (box.right > row.right) strip.scrollLeft += box.right - row.right + 4;
+  }, [tab, productOpen]);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -172,130 +185,84 @@ export function WarehouseAndMedicalView({
         setRecallTrace((data.trace as RecallTraceReport | undefined) ?? null);
         await onRefreshWorkspace();
       },
-      'تغییر وضعیت بچ انجام نشد.'
+      'تغییر وضعیت این سری ساخت انجام نشد.'
     );
   };
 
+  type TabId = typeof tab;
+  const parts: Array<{ id: TabId; label: string; icon: ReactNode }> = [
+    { id: 'catalog', label: t('کالاها', 'Products'), icon: <Package className="w-3.5 h-3.5" /> },
+    { id: 'warehouses', label: t('انبارها و انتقال', 'Warehouses'), icon: <WarehouseIcon className="w-3.5 h-3.5" /> },
+    ...(seesAllSales ? [{ id: 'abc' as TabId, label: t('پرفروش و کم‌فروش', 'Sellers & sleepers'), icon: <BarChart2 className="w-3.5 h-3.5" /> }] : []),
+    ...(mayCount ? [{ id: 'stocktake' as TabId, label: t('انبارگردانی', 'Stocktake'), icon: <ClipboardCheck className="w-3.5 h-3.5" /> }] : []),
+    ...(isMedicalEnabled
+      ? [
+          { id: 'batches' as TabId, label: t('سری ساخت و انقضا', 'Lots & expiry'), icon: <ShieldAlert className="w-3.5 h-3.5" /> },
+          { id: 'contracts' as TabId, label: t('قراردادها', 'Contracts'), icon: <Building2 className="w-3.5 h-3.5" /> },
+        ]
+      : []),
+  ];
+  // What the stock is worth is a cost: it is told to one who may see costs, and to nobody else as a zero.
+  const seesCost = !who || who.scopes?.costPriceAllowed === true;
+  // The page of one product stands alone: the parts of the page and its details belong to the list.
+  const onList = !(tab === 'catalog' && productOpen);
+
   return (
     <div className="space-y-5 pb-8">
-      {/* Sub-tabs; the stock summary waits behind the disclosure */}
-      <MoreDetails
-        pageId="inventory"
-        hint={
-          expiring.length > 0
-            ? `${formatNum(expiring.length)} ${t('بچ نزدیک انقضا (FEFO)', 'expiring batches (FEFO)')}`
-            : t('ارزش انبار و تفکیک موجودی', 'Stock value and breakdown')
-        }
-        trailing={
-            <div className="flex max-w-full items-center gap-1 overflow-x-auto p-1 rounded-2xl bg-[var(--bg-surface-muted)]">
+      {onList && (
+        <nav aria-label={t('بخش‌های کالا و انبار', 'Parts of goods and warehouse')} className="flex">
+          <div ref={partsRef} className="flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-surface-muted)] p-1">
+            {parts.map((part) => (
               <button
+                key={part.id}
                 type="button"
-                onClick={() => setTab('catalog')}
+                data-part={part.id}
+                aria-current={tab === part.id ? 'page' : undefined}
+                onClick={() => setTab(part.id)}
                 className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'catalog' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
+                  tab === part.id ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
-                <Package className="w-3.5 h-3.5" />
-                <span>{t('کالاها', 'Products')}</span>
+                <span aria-hidden="true" className="hidden sm:block">{part.icon}</span>
+                <span>{part.label}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setTab('warehouses')}
-                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'warehouses' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <WarehouseIcon className="w-3.5 h-3.5" />
-                <span>{t('انبارها و انتقال', 'Warehouses')}</span>
-              </button>
-{seesAllSales && (
-                              <button
-                  type="button"
-                  onClick={() => setTab('abc')}
-                  className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                    tab === 'abc' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <BarChart2 className="w-3.5 h-3.5" />
-                  <span>{t('پرفروش و کم‌فروش', 'Sellers & sleepers')}</span>
-                </button>
-              )}
-              {mayCount && (
-                <button
-                  type="button"
-                  onClick={() => setTab('stocktake')}
-                  className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                    tab === 'stocktake' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  <span>{t('انبارگردانی', 'Stocktake')}</span>
-                </button>
-              )}
-              {isMedicalEnabled && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setTab('batches')}
-                    className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                      tab === 'batches' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>{t('بچ و FEFO', 'Batches & FEFO')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab('contracts')}
-                    className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                      tab === 'contracts' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5" />
-                    <span>{t('قراردادها', 'Contracts')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-        }
-        sections={[
-          {
-            id: 'summary',
-            label: t('خلاصه', 'Summary'),
-            content: () => (
-              <>
-        {tab === 'catalog' && (
-          <p className="page-note">
-            {t(
-              'مشخصات فنی، ضرایب بسته‌بندی، قیمت‌گذاری چندسطحی، تأمین‌کنندگان و موجودی لحظه‌ای هر کالا',
-              'Specifications, pack sizes, tiered pricing, suppliers and live stock of every item'
-            )}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs">
-            <span className="text-[var(--text-secondary)]">{t('ارزش انبار:', 'Inventory Valuation:')} </span>
-            <span className="font-bold tabular-nums">{formatMoney(invAnalytics.totalCostValuationRial)}</span>
+            ))}
           </div>
-          <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs">
-            <span className="text-[var(--text-secondary)]">{t('انبارها:', 'Warehouses:')} </span>
-            <span className="font-bold tabular-nums">{formatNum(workspace.warehouses.length)}</span>
-          </div>
-        </div>
-              </>
-            ),
-          },
-          Boolean(details) && {
-            id: 'stock',
-            label: t('موجودی و تطبیق', 'Stock and matching'),
-            content: () => (
-              <>
-        {details}
-              </>
-            ),
-          },
-        ]}
-      />
+        </nav>
+      )}
+
+      {/* What else there is to know of the stock waits behind the disclosure, on the list of goods only. */}
+      {onList && tab === 'catalog' && (
+        <MoreDetails
+          pageId="inventory"
+          hint={
+            expiring.length > 0
+              ? `${formatNum(expiring.length)} ${t('سری ساخت نزدیک تاریخ انقضا', 'lots near expiry')}`
+              : seesCost
+                ? t('ارزش انبار و وضعیت موجودی', 'Stock value and state')
+                : t('وضعیت موجودی', 'State of the stock')
+          }
+          sections={[
+            seesCost && {
+              id: 'summary',
+              label: t('خلاصه', 'Summary'),
+              content: () => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[13px]">
+                    <span className="text-[var(--text-secondary)]">{t('ارزش انبار به بهای خرید:', 'Stock at cost:')} </span>
+                    <span className="font-bold tabular-nums">{formatMoney(invAnalytics.totalCostValuationRial)}</span>
+                  </div>
+                </div>
+              ),
+            },
+            Boolean(details) && {
+              id: 'stock',
+              label: t('موجودی و تطبیق', 'Stock and matching'),
+              content: () => <>{details}</>,
+            },
+          ]}
+        />
+      )}
 
       {statusMsg && (
         <div className="p-3 rounded-2xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-medium flex items-center justify-between">
@@ -322,6 +289,7 @@ export function WarehouseAndMedicalView({
           onDeleteSupplierLink={onDeleteSupplierLink}
           onOpenSupplierDossier={onOpenSupplierDossier}
           onReviewPrices={onReviewPrices}
+          onProductPageChange={setProductOpen}
         />
       )}
 

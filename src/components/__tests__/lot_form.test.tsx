@@ -7,7 +7,7 @@ import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { WarehouseAndMedicalView } from '../WarehouseAndMedicalView.tsx';
 
 const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
-function open(tab: string | RegExp = 'بچ و FEFO', form = 'ثبت بچ', over: object = {}) {
+function open(tab: string | RegExp = 'سری ساخت و انقضا', form = 'ثبت بچ', over: object = {}) {
   sent.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') sent.push({ url, body: JSON.parse(String(init.body)) });

@@ -33,6 +33,8 @@ interface ProductCatalogViewProps {
   onOpenSupplierDossier?: (supplierId: string) => void;
   /** Opens the sale prices left to look at after a dearer purchase. */
   onReviewPrices?: () => void;
+  /** Told when the page of one product opens over the list, and when the list is back. */
+  onProductPageChange?: (open: boolean) => void;
 }
 
 export function ProductCatalogView({
@@ -50,6 +52,7 @@ export function ProductCatalogView({
   onDeleteSupplierLink,
   onOpenSupplierDossier,
   onReviewPrices,
+  onProductPageChange,
 }: ProductCatalogViewProps) {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(initialSelectedProductId ?? null);
   // Kept here, so the list is as it was left when the page of one product closes.
@@ -106,6 +109,10 @@ export function ProductCatalogView({
   const selectedProduct = selectedProductId
     ? workspace.products.find((p) => p.id === selectedProductId) ?? null
     : null;
+  const pageOpen = selectedProduct !== null;
+  useEffect(() => {
+    onProductPageChange?.(pageOpen);
+  }, [pageOpen, onProductPageChange]);
 
   // THE PAGE OF ONE PRODUCT
   if (selectedProduct) {

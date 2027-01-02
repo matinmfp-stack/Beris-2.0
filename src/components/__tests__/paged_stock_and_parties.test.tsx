@@ -202,7 +202,7 @@ describe('The warehouse tabs with thousands of items', () => {
         contracts: many(20, (n) => ({ id: `c${n}`, partyName: 'مشتری', title: `قرارداد ${n}`, discountBps: 500, paymentTermsDays: 30 })),
       })
     );
-    fireEvent.click(screen.getByRole('button', { name: 'بچ و FEFO' }));
+    fireEvent.click(screen.getByRole('button', { name: 'سری ساخت و انقضا' }));
     expect(screen.getAllByText(/^LOT-\d+$/)).toHaveLength(12);
     next();
     expect(screen.getByText('LOT-13')).toBeTruthy();
