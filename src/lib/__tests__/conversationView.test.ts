@@ -85,6 +85,12 @@ describe('answering and naming', () => {
     expect(replyPreview(list, 2)).toEqual({ authorName: 'سارا', body: 'پیام برداشته‌شده' });
     // One that is not loaded on the screen is still said to be an answer.
     expect(replyPreview(list, 9)).toEqual({ authorName: '', body: 'پیامی پیش‌تر' });
+    // A message that is only a file is named by what it carries; with words, the words are quoted.
+    const picture = { id: 'f1', name: 'بار.png', size: 10, mime: 'image/png', kind: 'image' as const, durationMs: null };
+    const withFiles = [message(1, { body: '', files: [picture] }), message(2, { body: 'ببینید', files: [picture] }), message(3, { body: '', files: [picture, picture] })];
+    expect(replyPreview(withFiles, 1).body).toBe('عکس');
+    expect(replyPreview(withFiles, 2).body).toBe('ببینید');
+    expect(replyPreview(withFiles, 3).body).toBe('۲ فایل');
   });
 
   it('puts a picked name at the end of what is typed', () => {

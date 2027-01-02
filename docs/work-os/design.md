@@ -176,8 +176,24 @@ C-4 (a), the file store (done; `server/services/conversationFiles.ts`, migration
   the owner's decision.
 - Access is asked in one place for messages and files: `server/services/conversationAccess.ts`.
 
-Next: C-4 (b) attaching on the screen with real progress and retry, (c) voice; C-5 direct and
-record conversations, C-6 reactions, pins, search.
+C-4 (b), files on the conversation screen (done; `src/lib/fileUpload.ts`,
+`src/components/spaces/useOutgoingFiles.ts`, `OutgoingFiles.tsx`, `MessageFiles.tsx`):
+- A file starts travelling when it is picked, pasted or dropped, one after another. Its row shows only
+  what the server holds; nothing is estimated.
+- A message waits for its files: while one travels or has failed, neither the button nor Enter sends.
+- A dropped line is tried three times a piece, then offered again by hand, and goes on with the same
+  file from the piece it stopped at. A refusal by the server is shown in the server's words and is
+  not offered again.
+- An empty file, one over 25 MB and the eleventh file are refused on the spot.
+- Taking a file off the row calls it off and has the server forget it; so does leaving the
+  conversation with unsent files.
+- In a message: pictures are shown (fetched when they come into view) and open larger; a recording
+  plays in place, fetched on the first press; papers and films are handed over when pressed.
+- Every file is fetched with the sign-in and kept in the browser's memory only while its conversation
+  is open under that sign-in (`FileUrls`); the page never holds a direct address of a file.
+Left of C-4 (b): no film playing in place, no PDF preview, no smaller copies of pictures.
+
+Next: C-4 (c) voice; C-5 direct and record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

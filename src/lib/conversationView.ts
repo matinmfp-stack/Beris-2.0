@@ -1,6 +1,7 @@
 import { addDaysIso, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import type { ConversationEvent, ConversationMessage } from '../types/conversations.ts';
+import { fileWords } from './messageFiles.ts';
 
 /** How a conversation is laid out for reading. Nothing here decides who may see what; the server did. */
 
@@ -104,7 +105,8 @@ export function replyPreview(messages: readonly ConversationMessage[], seq: numb
   const target = messages.find((m) => m.seq === seq);
   if (!target) return { authorName: '', body: 'پیامی پیش‌تر' };
   if (target.removed) return { authorName: target.authorName, body: 'پیام برداشته‌شده' };
-  const line = target.body.replace(/\s+/g, ' ').trim();
+  // A message that is only a file is named by what it carries.
+  const line = target.body.replace(/\s+/g, ' ').trim() || fileWords(target.files);
   return { authorName: target.authorName, body: line.length > REPLY_CHARS ? `${line.slice(0, REPLY_CHARS)}…` : line };
 }
 

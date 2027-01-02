@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, AtSign, Check, Pencil, Reply, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Check, Paperclip, Pencil, Reply, Trash2, X } from 'lucide-react';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
@@ -13,8 +13,12 @@ import {
   withDays,
   withName,
 } from '../../lib/conversationView.ts';
-import { MESSAGE_MAX_CHARS, type ConversationMessage, type ConversationPage, type MessageRevision } from '../../types/conversations.ts';
+import { FileUrls } from '../../lib/fileUpload.ts';
+import { FILE_ACCEPT, MESSAGE_MAX_CHARS, type ConversationMessage, type ConversationPage, type MessageRevision } from '../../types/conversations.ts';
 import { ConfirmAction } from '../os/ConfirmAction.tsx';
+import { MessageFiles } from './MessageFiles.tsx';
+import { OutgoingFiles } from './OutgoingFiles.tsx';
+import { useOutgoingFiles } from './useOutgoingFiles.ts';
 
 const said = (err: unknown): string => (err instanceof Error && err.message ? err.message : 'انجام نشد. دوباره تلاش کنید.');
 
@@ -76,8 +80,21 @@ export function GroupConversation({
   /** Messages of others that arrived under where the reader is, while they were up at older ones. */
   const [below, setBelow] = useState(0);
 
+  /** Files picked for the message being written; each travels as soon as it is picked. */
+  const out = useOutgoingFiles(token, conversationId);
+  /** Pictures and recordings of this conversation, kept only while it is open under this sign-in. */
+  const urls = useMemo(() => new FileUrls(token), [token, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => urls.drop(), [urls]);
+
   const logRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const pickRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  // A picked file makes the box taller: it stays where it can be seen and sent from.
+  const pickedFiles = out.items.length;
+  useEffect(() => {
+    if (pickedFiles > 0) composerRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [pickedFiles]);
   const newMarkRef = useRef<HTMLDivElement | null>(null);
   /** How far the server knows this person has read, and the last message there is. */
   const readSeq = useRef(0);
@@ -254,7 +271,10 @@ export function GroupConversation({
 
   const send = async () => {
     const body = text.trim();
-    if (!body || busy) return;
+    const fileIds = editing ? [] : out.readyIds;
+    if ((!body && fileIds.length === 0) || busy) return;
+    // A file that is still travelling, or did not arrive, holds the message back: nothing goes without it unseen.
+    if (!editing && (out.sending || out.blocked)) return;
     setBusy(true);
     try {
       if (editing) {
@@ -267,7 +287,12 @@ export function GroupConversation({
         endEdit();
       } else {
         const mentionUserIds = mentionIdsIn(body, picked);
-        const message = { body, ...(replyTo !== null ? { replyToSeq: replyTo } : {}), ...(mentionUserIds.length > 0 ? { mentionUserIds } : {}) };
+        const message = {
+          body,
+          ...(replyTo !== null ? { replyToSeq: replyTo } : {}),
+          ...(mentionUserIds.length > 0 ? { mentionUserIds } : {}),
+          ...(fileIds.length > 0 ? { fileIds } : {}),
+        };
         const print = JSON.stringify(message);
         if (sendKey.current?.print !== print) sendKey.current = { print, key: createIdempotencyKey() };
         const done = await mutateApiJson<{ message: ConversationMessage }>({ url: `${path}/messages`, method: 'POST', token, body: { ...message, clientKey: sendKey.current.key } });
@@ -277,6 +302,7 @@ export function GroupConversation({
         scrollTo.current = 'end';
         setBelow(0);
         put([done.message]);
+        out.sentWithMessage();
         setText('');
         setReplyTo(null);
         setPicked([]);
@@ -383,7 +409,10 @@ export function GroupConversation({
             {m.removed ? (
               <span className="italic">این پیام برداشته شد</span>
             ) : (
-              <span className="whitespace-pre-wrap break-words">{m.body}</span>
+              <>
+                {m.files.length > 0 && <MessageFiles files={m.files} token={token} urls={urls} mine={m.mine} />}
+                {m.body && <span className="whitespace-pre-wrap break-words">{m.body}</span>}
+              </>
             )}
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] leading-4 tabular-nums opacity-75">
               <span>{time}</span>
@@ -452,6 +481,7 @@ export function GroupConversation({
 
   const answered = replyTo !== null ? replyPreview(messages, replyTo) : null;
   const left = MESSAGE_MAX_CHARS - text.length;
+  const nothingToSend = editing ? !text.trim() : (!text.trim() && out.readyIds.length === 0) || out.sending || out.blocked;
 
   return (
     <div className="space-y-2">
@@ -544,7 +574,8 @@ export function GroupConversation({
       )}
 
       {mayPost && (
-        <div className="space-y-1.5">
+        // The margin keeps it clear of the bar that floats over the foot of the page.
+        <div ref={composerRef} className="scroll-mb-28 space-y-1.5">
           {editing && (
             <div role="status" aria-label="تغییر پیام" className={LINE}>
               <Pencil className="size-3.5 shrink-0 text-[var(--brand-primary)]" aria-hidden />
@@ -579,7 +610,47 @@ export function GroupConversation({
               ))}
             </div>
           )}
-          <div className="flex items-end gap-1.5 rounded-[26px] border border-[var(--border-control)] bg-[var(--bg-surface)] p-1 focus-within:border-[var(--brand-primary)]">
+          {!editing && out.refusals.length > 0 && (
+            <div role="alert" className="rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-2 text-[13px] leading-6 text-[var(--status-danger)]">
+              {out.refusals.map((line) => (
+                <div key={line} dir="auto">{line}</div>
+              ))}
+            </div>
+          )}
+          {!editing && <OutgoingFiles items={out.items} onRemove={out.remove} onRetry={out.retry} />}
+          <div
+            onDragOver={(e) => {
+              if (!editing && e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              const dropped = Array.from(e.dataTransfer?.files ?? []);
+              if (editing || dropped.length === 0) return;
+              e.preventDefault();
+              out.add(dropped);
+            }}
+            className="flex items-end gap-1.5 rounded-[26px] border border-[var(--border-control)] bg-[var(--bg-surface)] p-1 focus-within:border-[var(--brand-primary)]"
+          >
+            {!editing && (
+              <>
+                <button type="button" aria-label="پیوست فایل" title="پیوست فایل" onClick={() => pickRef.current?.click()} className={`${ROUND} text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]`}>
+                  <Paperclip className="size-5" aria-hidden />
+                </button>
+                <input
+                  ref={pickRef}
+                  type="file"
+                  multiple
+                  accept={FILE_ACCEPT}
+                  aria-label="انتخاب فایل"
+                  tabIndex={-1}
+                  className="hidden"
+                  onChange={(e) => {
+                    out.add(Array.from(e.target.files ?? []));
+                    // The same file can be picked again after it was taken off.
+                    e.target.value = '';
+                  }}
+                />
+              </>
+            )}
             {!editing && others.length > 0 && (
               <button
                 type="button"
@@ -604,12 +675,19 @@ export function GroupConversation({
                 if (!editing && others.length > 0 && asksForName(e.target.value)) setNamesOpen(true);
               }}
               onKeyDown={onKey}
+              onPaste={(e) => {
+                // A picture copied from somewhere else goes with the message as a file.
+                const pasted = Array.from(e.clipboardData?.files ?? []);
+                if (editing || pasted.length === 0) return;
+                e.preventDefault();
+                out.add(pasted);
+              }}
               className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2.5 text-[14px] leading-6 outline-none placeholder:text-[var(--text-tertiary)]"
             />
             <button
               type="button"
               aria-label={editing ? 'ثبت تغییر' : 'فرستادن'}
-              disabled={busy || !text.trim()}
+              disabled={busy || nothingToSend}
               onClick={() => void send()}
               className={`${ROUND} bg-[var(--brand-primary)] text-white`}
             >
