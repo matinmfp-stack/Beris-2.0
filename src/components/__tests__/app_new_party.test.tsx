@@ -32,10 +32,10 @@ const SELLER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'sales', acti
 const KEEPER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'warehouse', activeRoles: ['warehouse'] };
 
 const TWO = [party('c1', 'خواربار نگار', 'customer', '09121112233'), party('s1', 'پخش البرز', 'supplier')];
-async function start(authContext: unknown, parties: unknown[] = TWO) {
+async function start(authContext: unknown, parties: unknown[] = TWO, more: Record<string, unknown> = {}) {
   const posts: Array<Record<string, unknown>> = [];
   stubAppServer(
-    appSnapshot({ authContext, parties }),
+    appSnapshot({ authContext, parties, ...more }),
     (url, init) => {
       if (url !== '/api/parties' || init?.method !== 'POST') return undefined;
       posts.push(JSON.parse(String(init.body)));
@@ -153,6 +153,19 @@ describe('the page of one party in the app', () => {
     fireEvent.click(screen.getByRole('button', { name: 'پخش البرز' }));
     const keepers = await screen.findByRole('region', { name: 'پخش البرز' });
     expect(within(keepers).queryByRole('button', { name: /دریافت|پرداخت|ویرایش/ })).toBeNull();
+  });
+
+  it('opens a document of theirs from its row', async () => {
+    const sale = {
+      id: 'inv_7', businessId: 'biz_1', number: 'F-7', type: 'sale', status: 'confirmed', partyId: 'c1', partyName: 'خواربار نگار', issueDateIso: '2027-01-01', dueDateIso: '2027-02-01',
+      grossTotalRial: 12_000_000, lineDiscountTotalRial: 0, invoiceDiscountRial: 0, taxableBaseRial: 12_000_000, taxRateBps: 0, taxTotalRial: 0, grandTotalRial: 12_000_000,
+      paidCashRial: 12_000_000, paidBankRial: 0, paidCheckRial: 0, paidTotalRial: 12_000_000, remainingCreditRial: 0, paymentType: 'cash', lines: [],
+      trace: { title: '', label: '', sourceType: 'invoice', sourceIds: [], calculationSteps: [] }, createdBy: 'usr_1', createdAt: '2027-01-01T08:00:00.000Z', version: 1,
+    };
+    await start(OWNER, TWO, { invoices: [sale] });
+    fireEvent.click(screen.getByRole('button', { name: 'خواربار نگار' }));
+    fireEvent.click(within(await screen.findByRole('region', { name: 'فاکتورها' })).getByRole('button', { name: /F-۷/ }));
+    expect(await screen.findByLabelText('جزئیات انتخاب‌شده')).toBeTruthy();
   });
 });
 

@@ -108,10 +108,14 @@ describe('SAL-40: a promise to pay', () => {
       <PartiesView
         parties={[{ id: 'p', name: 'کلینیک', type: 'customer', phone: '', creditLimitRial: 0, createdAt: '2026-01-01' } as Party]}
         invoices={[]} checks={[]} journalEntries={[]} messages={[]} searchQuery="" initialSelectedPartyId="p"
+        // A promise is taken from somebody the server takes it from, about somebody who owes.
+        authContext={{ userId: 'u', businessId: 'b', active: true, isOwnerOrAdmin: true, effectiveRoleId: 'admin', activeRoles: ['admin'], permissions: [], scopes: {} } as never}
+        partyBalances={[{ partyId: 'p', partyName: 'کلینیک', partyType: 'customer', netReceivableRial: 900_000, openChecksCount: 0, bouncedChecksCount: 0, maxOverdueDays: 0,
+          aging: { currentRial: 900_000, days1To30Rial: 0, days31To60Rial: 0, days61To90Rial: 0, over90DaysRial: 0 }, riskScore: 0, riskLevel: 'کم', trace: {} } as never]}
         onInspectTrace={vi.fn()} onOpenNewParty={vi.fn()} onOpenSettlement={vi.fn()} onSendMessage={vi.fn()} onCreatePromise={onCreatePromise}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: /قول پرداخت/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'قول پرداخت' }));
     const day = screen.getByLabelText('تاریخ قول پرداخت') as HTMLInputElement;
     const keep = () => fireEvent.click(screen.getByRole('button', { name: 'ثبت قول پرداخت' }));
     const today = todayIsoDate();

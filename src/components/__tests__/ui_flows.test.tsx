@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { computeInvoiceTotals, generateJournalForInvoice } from '../../engine/accounting.ts';
 import { tomanToRial } from '../../engine/money.ts';
 import type { InvoiceRecord, OcrReviewItem, Party, Product } from '../../engine/types.ts';
@@ -486,20 +486,16 @@ describe('Beris critical UI flows (draft -> confirm -> undo & source trace)', ()
       </I18nContext.Provider>
     );
 
-    // A row opens the page of the party. Its disclosure is the only one there.
+    // A row opens the page of the party. What they buy and what was said with them stand on it, with nothing to open first.
     fireEvent.click(document.querySelector<HTMLElement>('button[data-open]')!);
-    fireEvent.click(screen.getByRole('button', { name: 'نمایش جزئیات بیشتر' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'الگوی خرید' }));
-    expect(screen.getByText('کالاهای پرمصرف این مشتری:')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /تعاملات/ }));
-    expect(screen.getByText(/پیگیری سفارش ماهانه دستکش/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'خرید او' })).getByText('بیشتر این‌ها را می‌خرد:')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'تماس و پیگیری' })).getByText(/پیگیری سفارش ماهانه دستکش/)).toBeTruthy();
 
     // Back to the list, and to the page of a supplier
     fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست' }));
     fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندگان' }));
     fireEvent.click(document.querySelector<HTMLElement>('button[data-open]')!);
-    fireEvent.click(screen.getByRole('tab', { name: 'پروندهٔ تأمین' }));
-    expect(screen.getByText('پرونده تأمین‌کننده و عملکرد تأمین')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'خرید از او' })).getByText(/^کالاهایی که از او می‌خرید/)).toBeTruthy();
   });
 });
 

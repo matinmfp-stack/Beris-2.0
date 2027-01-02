@@ -2083,7 +2083,7 @@ export default function App() {
     showToast(
       copied
         ? i18n.t('متن یادآوری ثبت و کپی شد؛ حالا خودتان آن را بفرستید', 'Reminder saved and copied; now send it yourself')
-        : i18n.t('متن یادآوری در پرونده ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
+        : i18n.t('متن یادآوری ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
     );
   };
 
@@ -2108,6 +2108,7 @@ export default function App() {
       mayAdd={mayAddParties}
       onOpenNewParty={(kind, name) => setPartyModalState({ open: true, party: null, kind, name })}
       onEditParty={(party) => setPartyModalState({ open: true, party })}
+      onOpenInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
       onOpenProductDetail={(productId) => {
         setSelectedProductIdForCatalog(productId);
         navigateTo('business', 'inventory');
@@ -2132,8 +2133,8 @@ export default function App() {
         showToast(i18n.t('وضعیت قول پرداخت به‌روز شد ✓', 'Promise updated ✓'));
       }}
       onLogActivity={async (partyId, payload) => {
-        await apiMutate(`/api/parties/${partyId}/activities`, 'POST', payload, 'ثبت تعامل پرونده');
-        showToast(i18n.t('تعامل در پرونده طرف‌حساب ثبت شد ✓', 'Activity logged ✓'));
+        await apiMutate(`/api/parties/${partyId}/activities`, 'POST', payload, 'ثبت یادداشت تماس');
+        showToast(i18n.t('یادداشت ثبت شد ✓', 'Note saved ✓'));
       }}
     />
   );

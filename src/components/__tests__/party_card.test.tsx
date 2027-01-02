@@ -185,7 +185,7 @@ describe('the whole page of one party', () => {
     expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
     expect(screen.getByRole('heading', { level: 2, name: 'سوپر امید' })).toBeTruthy();
     // What the card could not hold is here.
-    expect(screen.getByRole('button', { name: /^فاکتورها/ })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'فاکتورها' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست' }));
     expect((screen.getByRole('searchbox', { name: 'جست‌وجو در مشتریان' }) as HTMLInputElement).value).toBe('امید');
     expect(document.querySelector('[data-party-row][aria-current="true"]')?.textContent).toContain('سوپر امید');

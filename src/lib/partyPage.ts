@@ -3,7 +3,7 @@ import type { CustomerDossierMetrics, SupplierDossierMetrics } from '../engine/c
 import { diffDaysIso, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
-import type { CheckRecord, CheckStatus, InteractionMessage, InvoiceRecord, Party, PartyActivity, PartyActivityType, PartyBalanceSummary, PaymentPromise } from '../engine/types.ts';
+import type { CheckRecord, CheckStatus, InteractionMessage, InvoiceRecord, Party, PartyActivity, PartyActivityType, PartyBalanceSummary, PaymentPromise, ProductSupplierLink, SupplierPriceDelta } from '../engine/types.ts';
 import { shortDate } from './invoiceList.ts';
 import { isUnpaid, newestFirst } from './partyCard.ts';
 
@@ -50,7 +50,9 @@ export function termLines(party: Party): Array<{ label: string; value: string }>
 export function buyingLines(metrics: CustomerDossierMetrics | null): string[] {
   if (!metrics || metrics.orderCount === 0) return [];
   const lines = [`تا امروز ${toman(metrics.totalNetSalesRial)} تومان خرید کرده، در ${count(metrics.orderCount)} فاکتور`];
-  if (metrics.orderCount > 1) lines.push(`هر فاکتور به‌طور میانگین ${toman(metrics.averageOrderValueRial)} تومان`);
+  // Rounded to a thousand toman: nobody reads an average to the last toman.
+  const average = metrics.averageOrderValueRial >= 100_000 ? Math.round(metrics.averageOrderValueRial / 10_000) * 10_000 : metrics.averageOrderValueRial;
+  if (metrics.orderCount > 1) lines.push(`هر فاکتور به‌طور میانگین حدود ${toman(average)} تومان`);
   if (metrics.averageIntervalDays !== null) lines.push(`تقریباً هر ${count(metrics.averageIntervalDays)} روز یک بار خرید می‌کند`);
   if (metrics.returnsCount > 0) lines.push(`${count(metrics.returnsCount)} بار کالا برگردانده`);
   return lines;
@@ -62,6 +64,22 @@ export function supplyLines(metrics: SupplierDossierMetrics | null): string[] {
   const lines = [`تا امروز ${toman(metrics.totalNetPurchasesRial)} تومان از او خرید شده، در ${count(metrics.purchaseCount)} فاکتور`];
   if (metrics.returnsCount > 0) lines.push(`${count(metrics.returnsCount)} بار کالا به او برگردانده شده`);
   return lines;
+}
+
+/** What is known of one good a supplier brings. The price is 0 for somebody who does not see what goods cost. */
+export function supplyGoodWords(link: Pick<ProductSupplierLink, 'lastQuotedPriceRial' | 'minOrderQty' | 'leadTimeDays'>): string {
+  const parts: string[] = [];
+  if (link.lastQuotedPriceRial > 0) parts.push(`آخرین قیمت ${toman(link.lastQuotedPriceRial)} تومان`);
+  if (link.minOrderQty > 1) parts.push(`کمترین سفارش ${count(link.minOrderQty)}`);
+  if (link.leadTimeDays > 0) parts.push(`تحویل ${count(link.leadTimeDays)} روزه`);
+  return parts.join('، ');
+}
+
+/** A change of what a good cost against the buying before it; `null` when it cost the same. */
+export function priceChangeWords(delta: Pick<SupplierPriceDelta, 'deltaPct'>): { words: string; tone: 'danger' | 'good' } | null {
+  if (delta.deltaPct === 0) return null;
+  const dearer = delta.deltaPct > 0;
+  return { words: `${count(Math.abs(delta.deltaPct))}٪ ${dearer ? 'گران‌تر' : 'ارزان‌تر'} از خرید قبل`, tone: dearer ? 'danger' : 'good' };
 }
 
 /** The documents of one party, the newest first, and those of them with something still to be paid. */
@@ -98,6 +116,8 @@ export interface ContactEntry {
   tone: 'plain' | 'waiting' | 'good' | 'danger';
   /** Set for a promise nobody has yet said was kept or not. */
   openPromiseId?: string;
+  /** Set for a promise somebody said was kept or not, so that a slip of the finger can be taken back. */
+  closedPromiseId?: string;
 }
 
 /** The day in Tehran of a stamp written in universal time. */
@@ -136,6 +156,7 @@ export function contactLog(
       state: pr.status === 'kept' ? 'پرداخت شد' : pr.status === 'broken' ? 'پرداخت نشد' : lateDays > 0 ? `${count(lateDays)} روز از روزش گذشته` : 'منتظر',
       tone: pr.status === 'kept' ? 'good' : pr.status === 'broken' || lateDays > 0 ? 'danger' : 'waiting',
       openPromiseId: open ? pr.id : undefined,
+      closedPromiseId: open ? undefined : pr.id,
     });
   }
   for (const m of source.messages) {

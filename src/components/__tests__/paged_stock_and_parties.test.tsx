@@ -261,8 +261,10 @@ describe('Parties, cheques and the accountant link', () => {
     // Somebody asked for from elsewhere is shown on a page of their own.
     rerender(<PartiesView {...props} parties={many(900, party)} initialSelectedPartyId="pty_300" />);
     expect(screen.getByRole('heading', { level: 2, name: 'مشتری 300' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /فاکتورها/ }));
-    expect(screen.getAllByText(/^F-\d+$/)).toHaveLength(8);
+    // Their documents stand on the page at once, eight at a time.
+    expect(document.querySelectorAll('[data-doc]')).toHaveLength(8);
+    next();
+    expect(document.querySelectorAll('[data-doc]')).toHaveLength(8);
 
     // Behind it the list is drawn down to them, and the hand is on their row.
     fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست' }));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CheckRecord, InteractionMessage, InvoiceRecord, Party, PartyActivity, PartyBalanceSummary, PaymentPromise } from '../../engine/types.ts';
-import { agingParts, buyingLines, chequeLine, contactLog, partyDocs, supplyLines, termLines } from '../partyPage.ts';
+import { agingParts, buyingLines, chequeLine, contactLog, partyDocs, priceChangeWords, supplyGoodWords, supplyLines, termLines } from '../partyPage.ts';
 
 const TODAY = '2026-06-10';
 const DOT_BESIDE_DIGIT = /[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/;
@@ -69,10 +69,16 @@ describe('the buying of a customer, in sentences', () => {
   it('says how much, how often and how many came back', () => {
     expect(buyingLines(metrics as never)).toEqual([
       'تا امروز ۴۸٬۰۰۰٬۰۰۰ تومان خرید کرده، در ۱۲ فاکتور',
-      'هر فاکتور به‌طور میانگین ۴٬۰۰۰٬۰۰۰ تومان',
+      'هر فاکتور به‌طور میانگین حدود ۴٬۰۰۰٬۰۰۰ تومان',
       'تقریباً هر ۹ روز یک بار خرید می‌کند',
       '۲ بار کالا برگردانده',
     ]);
+  });
+
+  it('rounds the average to a thousand toman, since nobody reads it to the last toman', () => {
+    expect(buyingLines({ ...metrics, averageOrderValueRial: 237_573_330 } as never)[1]).toBe('هر فاکتور به‌طور میانگین حدود ۲۳٬۷۵۷٬۰۰۰ تومان');
+    // A small average is left as it is.
+    expect(buyingLines({ ...metrics, averageOrderValueRial: 8_750 } as never)[1]).toBe('هر فاکتور به‌طور میانگین حدود ۸۷۵ تومان');
   });
 
   it('makes no average out of one invoice, and says nothing of one who has bought nothing', () => {
@@ -135,14 +141,14 @@ describe('what was said with a party and what is next', () => {
   it('says of a promise how much and by when, and where it stands', () => {
     const said = (over: Partial<PaymentPromise>) => {
       const [entry] = contactLog('p', { activities: [], promises: [promise('pr', over)], messages: [] }, TODAY);
-      return `${entry.title} | ${entry.state} | ${entry.tone} | ${entry.openPromiseId ?? '-'}`;
+      return `${entry.title} | ${entry.state} | ${entry.tone} | ${entry.openPromiseId ?? '-'}${entry.closedPromiseId ? ` | closed ${entry.closedPromiseId}` : ''}`;
     };
     expect(said({})).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۳۰ خرداد | منتظر | waiting | pr');
     expect(said({ promisedDateIso: TODAY })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا امروز | منتظر | waiting | pr');
     // Still open after its day: it is for the person to say whether it was kept.
     expect(said({ promisedDateIso: '2026-06-08' })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۱۸ خرداد | ۲ روز از روزش گذشته | danger | pr');
-    expect(said({ status: 'kept' })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۳۰ خرداد | پرداخت شد | good | -');
-    expect(said({ status: 'broken' })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۳۰ خرداد | پرداخت نشد | danger | -');
+    expect(said({ status: 'kept' })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۳۰ خرداد | پرداخت شد | good | - | closed pr');
+    expect(said({ status: 'broken' })).toBe('قول پرداخت ۵٬۰۰۰٬۰۰۰ تومان تا ۳۰ خرداد | پرداخت نشد | danger | - | closed pr');
   });
 
   it('keeps the text of a reminder, and says how it was to be sent', () => {
@@ -167,5 +173,23 @@ describe('one cheque of a party, in a line', () => {
     // One still on its way after its day is said so.
     expect(chequeLine(cheque({ dueDateIso: '2026-06-01' }), TODAY).words).toBe('سررسید ۱۱ خرداد، ۹ روز از سررسید گذشته');
     expect(chequeLine(cheque({ dueDateIso: '2026-06-01' }), TODAY).tone).toBe('danger');
+    // One that was paid is not late, however long ago its day was.
+    expect(chequeLine(cheque({ dueDateIso: '2026-06-01', status: 'cleared' }), TODAY)).toMatchObject({ words: 'سررسید ۱۱ خرداد، وصول شده', tone: 'plain' });
+  });
+});
+
+describe('a good that a supplier brings, in a line', () => {
+  it('says the last price, the least that can be ordered and how long it takes, each only when it is known', () => {
+    expect(supplyGoodWords({ lastQuotedPriceRial: 1_200_000, minOrderQty: 10, leadTimeDays: 3 })).toBe('آخرین قیمت ۱۲۰٬۰۰۰ تومان، کمترین سفارش ۱۰، تحویل ۳ روزه');
+    // The price is 0 for somebody who does not see what goods cost; one piece is no least order.
+    expect(supplyGoodWords({ lastQuotedPriceRial: 0, minOrderQty: 1, leadTimeDays: 3 })).toBe('تحویل ۳ روزه');
+    expect(supplyGoodWords({ lastQuotedPriceRial: 0, minOrderQty: 0, leadTimeDays: 0 })).toBe('');
+    expect(supplyGoodWords({ lastQuotedPriceRial: 1_200_000, minOrderQty: 10, leadTimeDays: 3 })).not.toMatch(DOT_BESIDE_DIGIT);
+  });
+
+  it('says a change of price against the buying before it, in words', () => {
+    expect(priceChangeWords({ deltaPct: 12 })).toEqual({ words: '۱۲٪ گران‌تر از خرید قبل', tone: 'danger' });
+    expect(priceChangeWords({ deltaPct: -5 })).toEqual({ words: '۵٪ ارزان‌تر از خرید قبل', tone: 'good' });
+    expect(priceChangeWords({ deltaPct: 0 })).toBeNull();
   });
 });
