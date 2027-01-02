@@ -394,6 +394,7 @@ describe('Security guards and idempotent database migrations', () => {
       '064_work_space_origin',
       '065_conversations',
       '066_conversation_files',
+      '067_direct_conversations',
     ]);
 
     const second = runMigrations(db);

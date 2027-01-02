@@ -15,12 +15,19 @@ import {
   type NewMessage,
 } from '../../src/types/conversations.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
-import { knownConversation as known, mustWriteIn as mustWrite, type ConversationRow, type KnownConversation as Known } from './conversationAccess.ts';
+import {
+  conversationReaderIds,
+  knownConversation as known,
+  mustWriteIn as mustWrite,
+  type ConversationRow,
+  type KnownConversation as Known,
+} from './conversationAccess.ts';
 import { attachFiles, filesByMessage, wantedFileIds } from './conversationFiles.ts';
 import { ensureSpaceConversation, nextSeq } from './conversationLog.ts';
 import { markConversationChanged, markPersonRead, talkMarkOf } from './conversationMark.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
-import { readableSpaces, spaceReaderIds } from './spaceService.ts';
+import { directConversationIds, directPeople, findOrMakeDirect } from './directConversations.ts';
+import { readableSpaces } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
 
 /**
@@ -141,8 +148,7 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
      WHERE m.conversation_id = ? AND m.business_id = ? AND m.seq > ? AND m.kind = 'text' AND m.removed_at_iso IS NULL
        AND (m.author_user_id IS NULL OR m.author_user_id <> ?)`
   );
-  return readableSpaces(db, ctx).map((space) => {
-    const id = conversationIdOfSpace(space.id);
+  const summaryOf = (id: string, what: Pick<ConversationSummary, 'kind' | 'spaceId' | 'people' | 'mayPost'>): ConversationSummary => {
     const row = rowOf.get(id, ctx.businessId) as ConversationRow | undefined;
     const lastReadSeq = row ? lastReadOf(db, ctx.businessId, id, ctx.userId) : 0;
     const counts = row
@@ -150,22 +156,41 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
       : { unread: 0, mentions: 0 };
     return {
       id,
-      kind: 'space' as const,
-      spaceId: space.id,
+      ...what,
       lastSeq: row?.last_seq ?? 0,
       lastReadSeq,
       unread: counts.unread,
       mentions: counts.mentions,
       lastMessageAtIso: row?.last_message_at_iso ?? null,
-      mayPost: space.mayPost,
     };
+  };
+  return [
+    ...readableSpaces(db, ctx).map((space) =>
+      summaryOf(conversationIdOfSpace(space.id), { kind: 'space', spaceId: space.id, people: [], mayPost: space.mayPost })
+    ),
+    // What a few colleagues write to each other: listed for its own people only.
+    ...directConversationIds(db, ctx).map((id) =>
+      summaryOf(id, { kind: 'direct', spaceId: null, people: directPeople(db, ctx.businessId, id), mayPost: true })
+    ),
+  ];
+}
+
+/** The conversation of this person with these colleagues: the one they already have, or a new one. */
+export function openDirectConversationTx(db: DatabaseSync, actor: LifecycleActor, input: { userIds: unknown }): ConversationSummary {
+  return runInTransaction(db, () => {
+    const ctx = resolveEffectiveAuthContext(db, actor);
+    const id = findOrMakeDirect(db, ctx, input.userIds, new Date().toISOString());
+    return listConversations(db, actor).find((c) => c.id === id)!;
   });
 }
 
 /** The mark an open screen of this person watches: it moves when there is something to load in their conversations. */
 export function talkMark(db: DatabaseSync, actor: LifecycleActor): string {
   const ctx = resolveEffectiveAuthContext(db, actor);
-  return talkMarkOf(ctx.businessId, ctx.userId, readableSpaces(db, ctx).map((space) => conversationIdOfSpace(space.id)));
+  return talkMarkOf(ctx.businessId, ctx.userId, [
+    ...readableSpaces(db, ctx).map((space) => conversationIdOfSpace(space.id)),
+    ...directConversationIds(db, ctx),
+  ]);
 }
 
 export interface PageRequest {
@@ -244,12 +269,14 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
         throw new HttpServiceError(400, 'فهرست کسانی که نام برده‌اید درست نیست.');
       }
       mentions = Array.from(new Set(input.mentionUserIds.map(String)));
-      const readers = new Set(spaceReaderIds(db, ctx.businessId, conv.spaceId));
-      if (mentions.some((id) => !readers.has(id))) throw new HttpServiceError(400, 'کسی که نام برده‌اید در این گروه نیست.');
+      const readers = new Set(conversationReaderIds(db, ctx.businessId, conv));
+      if (mentions.some((id) => !readers.has(id))) {
+        throw new HttpServiceError(400, conv.kind === 'space' ? 'کسی که نام برده‌اید در این گروه نیست.' : 'کسی که نام برده‌اید در این گفت‌وگو نیست.');
+      }
     }
 
     const nowIso = new Date().toISOString();
-    ensureSpaceConversation(db, ctx.businessId, conv.spaceId, nowIso);
+    if (conv.spaceId !== null) ensureSpaceConversation(db, ctx.businessId, conv.spaceId, nowIso);
     const seq = nextSeq(db, ctx.businessId, conv.id, nowIso);
     const id = `msg_${crypto.randomUUID()}`;
     db.prepare(

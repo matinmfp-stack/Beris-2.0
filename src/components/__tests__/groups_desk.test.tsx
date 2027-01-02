@@ -37,7 +37,7 @@ interface Said {
   messages?: Record<string, ConversationMessage[]>;
 }
 const summary = (spaceId: string, over: Partial<ConversationSummary> = {}): ConversationSummary => ({
-  id: `cv_${spaceId}`, kind: 'space', spaceId, lastSeq: 0, lastReadSeq: 0, unread: 0, mentions: 0, lastMessageAtIso: null, mayPost: true, ...over,
+  id: `cv_${spaceId}`, kind: 'space', spaceId, people: [], lastSeq: 0, lastReadSeq: 0, unread: 0, mentions: 0, lastMessageAtIso: null, mayPost: true, ...over,
 });
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'رضا', body: `پیام ${seq}`, removed: false, edited: false,

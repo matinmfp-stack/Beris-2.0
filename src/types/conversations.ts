@@ -95,11 +95,25 @@ export interface ConversationPage {
   mayPost: boolean;
 }
 
+/** The conversation of a few colleagues has an id that begins with this; a group's begins with `cv_`. */
+export const DIRECT_PREFIX = 'dm_';
+export const isDirectConversation = (conversationId: string): boolean => conversationId.startsWith(DIRECT_PREFIX);
+
+export interface ConversationPerson {
+  userId: string;
+  name: string;
+  /** False when the account is off: what is written waits for them. */
+  active: boolean;
+}
+
 /** One conversation this person may read, with what is new in it for them. */
 export interface ConversationSummary {
   id: string;
-  kind: 'space';
-  spaceId: string;
+  kind: 'space' | 'direct';
+  /** The group it belongs to. A direct conversation has none. */
+  spaceId: string | null;
+  /** The people of a direct conversation, the asker among them. Empty for a group: its people are the group's. */
+  people: ConversationPerson[];
   lastSeq: number;
   lastReadSeq: number;
   /** Messages of other people after the last one seen. */

@@ -2203,6 +2203,27 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // What two or a few colleagues write to each other. It has no group: its readers are the people
+    // listed for it, and nobody else, whatever their role. The same people have one conversation.
+    id: 67,
+    name: '067_direct_conversations',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE conversations ADD COLUMN member_key TEXT;
+        ALTER TABLE conversations ADD COLUMN created_by_user_id TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_direct ON conversations(business_id, member_key) WHERE kind = 'direct';
+        CREATE TABLE IF NOT EXISTS conversation_members (
+          conversation_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          added_at_iso TEXT NOT NULL,
+          PRIMARY KEY (conversation_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_members_user ON conversation_members(business_id, user_id);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

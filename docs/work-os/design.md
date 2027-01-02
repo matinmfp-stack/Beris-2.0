@@ -205,7 +205,29 @@ C-4 (c), voice messages (done; `src/components/spaces/useVoiceRecorder.ts`):
 - Why the microphone did not open is said in the person's words, never in the browser's.
 Left of C-4 (c): turning a recording into text, a picture of the sound, pausing while recording.
 
-Next: C-5 direct and record conversations, C-6 reactions, pins, search.
+C-5 (a), direct conversations on the server (done; `server/services/directConversations.ts`,
+migration `067_direct_conversations`):
+- A direct conversation (`dm_<uuid>`) has no group. Its readers are the people listed for it
+  (`conversation_members`) and nobody else: running the business, managing somebody, or holding any
+  role gives no way in. Everybody else gets the same "not found" as for an id that does not exist.
+- The same set of people has one conversation, whoever asks and in whatever order (`member_key`,
+  unique per business). Up to twelve people with the asker; more than that is a group.
+- It starts only with working colleagues of the same business; "not of this business" and "account is
+  off" get one answer. A person whose account is turned off loses it at once and is shown to the
+  others as not working.
+- Every door of a group conversation serves it too (read, write, reply, naming one of its own working
+  people, editing with the earlier text kept, taking back, read marks, files, pictures, recordings),
+  because access is decided in one place from the id (`knownConversation`).
+- The person's mark moves for its people only. `POST /api/conversations/direct {userIds}` gives the
+  conversation they have or a new one, and is slowed to twenty a minute a person.
+- A backup holds a direct conversation (row, people, messages, earlier texts, read marks, file rows)
+  only when whoever makes the backup is one of its people.
+- Its rows are team data shared by exactly its people: the tables are `shared_team`, and the rule
+  above narrows them.
+Left of C-5 (a): no leaving and no adding (another set of people is another conversation), no name
+for a conversation of several people.
+
+Next: C-5 (b) direct conversations on screen, C-5 (c) record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

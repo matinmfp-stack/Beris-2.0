@@ -128,7 +128,8 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         const got = await fetchApiJson<{ conversations: ConversationSummary[] }>({ url: '/api/conversations', token, signal });
         if (signal?.aborted) return;
         const list = got.conversations ?? [];
-        setNews(new Map(list.map((c) => [c.spaceId, { unread: c.unread, mentions: c.mentions }] as const)));
+        // A direct conversation has no group; it is counted in the total and has no row here.
+        setNews(new Map(list.flatMap((c) => (c.spaceId !== null ? [[c.spaceId, { unread: c.unread, mentions: c.mentions }] as const] : []))));
         onNewsRef.current?.(talkTotals(list));
       } catch {
         // The list of groups is right without the counts; they are asked again with the next thing said.

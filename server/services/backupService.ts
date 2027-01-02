@@ -22,6 +22,19 @@ export const NOT_IN_BACKUP = new Set(tablesOfClass('system'));
 export const BYTES_NOT_IN_BACKUP = new Set(['collab_file_chunks']);
 /** What a person and the assistant told each other is theirs, so a backup holds only what belongs to whoever made it. */
 export const PRIVATE_TO_USER = new Set(tablesOfClass('private_personal'));
+/**
+ * What a few colleagues write to each other is read by them alone, so a backup holds such a
+ * conversation (its row, people, messages, earlier texts, read marks and file rows) only when whoever
+ * makes the backup is one of its people. Each table is named here with the way to its conversation.
+ */
+export const OF_A_CONVERSATION: Readonly<Record<string, string>> = {
+  conversations: 'id',
+  conversation_members: 'conversation_id',
+  conversation_messages: 'conversation_id',
+  conversation_reads: 'conversation_id',
+  collab_files: 'conversation_id',
+  conversation_message_revisions: '(SELECT m.conversation_id FROM conversation_messages m WHERE m.id = conversation_message_revisions.message_id)',
+};
 
 interface TableContent {
   columns: string[];
@@ -60,9 +73,16 @@ const checksumOf = (tables: unknown): string => createHash('sha256').update(JSON
 function readTable(db: DatabaseSync, table: string, businessId: string, userId?: string): TableContent {
   const columns = columnNames(db, table);
   const mine = userId !== undefined && PRIVATE_TO_USER.has(table);
+  const conversation = userId !== undefined ? OF_A_CONVERSATION[table] : undefined;
+  const theirs = conversation
+    ? ` AND (${conversation} NOT IN (SELECT id FROM conversations WHERE business_id = ? AND kind = 'direct')
+          OR ${conversation} IN (SELECT conversation_id FROM conversation_members WHERE business_id = ? AND user_id = ?))`
+    : '';
   const found = db
-    .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${ownerColumn(table)} = ?${mine ? ' AND user_id = ?' : ''}`)
-    .all(...(mine ? [businessId, userId] : [businessId])) as Array<Record<string, SQLInputValue>>;
+    .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${ownerColumn(table)} = ?${mine ? ' AND user_id = ?' : ''}${theirs}`)
+    .all(...(mine ? [businessId, userId] : [businessId]), ...(conversation ? [businessId, businessId, userId as string] : [])) as Array<
+    Record<string, SQLInputValue>
+  >;
   return { columns, rows: found.map((row) => columns.map((c) => (table === 'users' && c === 'password_hash' ? '' : row[c]))) };
 }
 

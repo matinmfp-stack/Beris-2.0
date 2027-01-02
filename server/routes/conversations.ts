@@ -8,6 +8,7 @@ import {
   listConversations,
   markConversationReadTx,
   messageRevisions,
+  openDirectConversationTx,
   postMessageTx,
   readConversation,
   removeMessageTx,
@@ -62,6 +63,22 @@ function mayUploadNow(actor: LifecycleActor, now = Date.now()): boolean {
   return true;
 }
 
+/** One person may ask for this many direct conversations in a minute. */
+const OPENS_PER_MINUTE = 20;
+const opens = new Map<string, number[]>();
+function mayOpenNow(actor: LifecycleActor, now = Date.now()): boolean {
+  const key = `${actor.businessId}\n${actor.userId}`;
+  const recent = (opens.get(key) ?? []).filter((at) => at > now - MINUTE_MS);
+  if (recent.length >= OPENS_PER_MINUTE) {
+    opens.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  opens.set(key, recent);
+  if (opens.size > 5000) for (const [k, times] of opens) if (times[times.length - 1] <= now - MINUTE_MS) opens.delete(k);
+  return true;
+}
+
 /** One piece of a file, as bytes. Read only after the caller is known, and never more than one piece. */
 const readPiece = express.raw({ type: 'application/octet-stream', limit: FILE_CHUNK_BYTES });
 const pieceBody: RequestHandler = (req, res, next) =>
@@ -72,8 +89,9 @@ const pieceBody: RequestHandler = (req, res, next) =>
   });
 
 /**
- * Conversations of work groups. Every route only asks who is calling; whether that person reads or
- * writes a conversation is decided in conversationService, which asks the group itself each time.
+ * Conversations of work groups and of a few colleagues. Every route only asks who is calling; whether
+ * that person reads or writes a conversation is decided in conversationService, which asks the group
+ * itself, or looks for the person among the conversation's own people, each time.
  */
 export function registerConversationRoutes(app: Express): void {
   const answer = (status: number, work: (actor: LifecycleActor, req: AuthenticatedRequest) => unknown) =>
@@ -86,6 +104,20 @@ export function registerConversationRoutes(app: Express): void {
     };
 
   app.get('/api/conversations', requireAuth, answer(200, (actor) => ({ conversations: listConversations(db, actor) })));
+
+  // The conversation of the caller with a few colleagues: the one they have, or a new one.
+  app.post('/api/conversations/direct', requireAuth, (req: AuthenticatedRequest, res) => {
+    const actor = actorOf(req);
+    if (!mayOpenNow(actor)) {
+      res.status(429).json({ error: 'چند گفت‌وگو پشت سر هم خواسته شد. چند لحظه صبر کنید.' });
+      return;
+    }
+    try {
+      res.status(200).json({ conversation: openDirectConversationTx(db, actor, { userIds: (req.body ?? {}).userIds }) });
+    } catch (err) {
+      refuse(res, err);
+    }
+  });
 
   app.get('/api/conversations/:id/messages', requireAuth, answer(200, (actor, req) =>
     readConversation(db, actor, req.params.id, { beforeSeq: req.query.before, afterSeq: req.query.after, limit: req.query.limit })
