@@ -192,7 +192,7 @@ describe('The warehouse tabs with thousands of items', () => {
     expect(moveRows()[59].textContent).toContain('گردش ۶۰');
   });
 
-  it('pages batches, contracts and the sales-share table', () => {
+  it('pages batches and contracts', () => {
     renderWarehouse(
       stockWorkspace({
         products: many(30, product),
@@ -210,8 +210,32 @@ describe('The warehouse tabs with thousands of items', () => {
     fireEvent.click(screen.getByRole('button', { name: 'قراردادها' }));
     expect(screen.getAllByText(/^قرارداد \d+$/)).toHaveLength(8);
 
-    fireEvent.click(screen.getByRole('button', { name: 'تحلیل ABC و خرید' }));
-    expect(screen.getAllByText(/^کالا \d+$/)).toHaveLength(12);
+  });
+
+  const whole = { active: true, businessId: 'b', userId: 'u', isOwnerOrAdmin: true, activeRoles: ['admin'], permissions: [], scopes: { costPriceAllowed: true } };
+  const keeper = { active: true, businessId: 'b', userId: 'k', isOwnerOrAdmin: false, activeRoles: ['warehouse'], permissions: [], scopes: { costPriceAllowed: false } };
+  const oneSale = [{ id: 'f1', number: 'F-1', type: 'sale', status: 'confirmed', partyId: 'c', partyName: 'مشتری', issueDateIso: '2027-01-01', grandTotalRial: 10, lines: [{ productId: 'prd_1', description: 'کالا 1', qty: 1, unitPriceRial: 10, netRial: 10 }] }];
+
+  it('tells which goods sell and which sit, ten at a time, under a tab with a plain name', () => {
+    renderWarehouse(stockWorkspace({ products: many(30, product), invoices: oneSale, authContext: whole }));
+    expect(screen.queryByRole('button', { name: /ABC/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'پرفروش و کم‌فروش' }));
+    const asleep = screen.getByRole('region', { name: 'در انبار مانده و فروش نرفته' });
+    expect(asleep.querySelectorAll('[data-insight-row]')).toHaveLength(10);
+    fireEvent.click(within(asleep).getByRole('button', { name: '۱۰ کالای دیگر' }));
+    expect(asleep.querySelectorAll('[data-insight-row]')).toHaveLength(20);
+    expect(document.querySelector('table')).toBeNull();
+  });
+
+  it('keeps that tab from one who does not see all the sales: what it says would not be true', () => {
+    renderWarehouse(stockWorkspace({ products: many(30, product), invoices: [], authContext: keeper }));
+    expect(screen.queryByRole('button', { name: 'پرفروش و کم‌فروش' })).toBeNull();
+    cleanup();
+    renderWarehouse(stockWorkspace({ products: many(30, product), invoices: oneSale, authContext: { ...keeper, activeRoles: ['accountant'] } }));
+    expect(screen.getByRole('button', { name: 'پرفروش و کم‌فروش' })).toBeTruthy();
+    cleanup();
+    renderWarehouse(stockWorkspace({ products: many(30, product), invoices: oneSale }));
+    expect(screen.queryByRole('button', { name: 'پرفروش و کم‌فروش' })).toBeNull();
   });
 });
 

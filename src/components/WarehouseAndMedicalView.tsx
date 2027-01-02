@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle,
   BarChart2,
   Building2,
   ClipboardCheck,
   Package,
   ShieldAlert,
-  TrendingUp,
   Warehouse as WarehouseIcon,
 } from 'lucide-react';
-import { analyzeSupplierPriceHistory, performThreeWayMatch } from '../engine/accounting.ts';
 import {
-  computeAbcInventoryAnalysis,
   computeInventoryAnalytics,
   findExpiringBatches,
   type RecallTraceReport,
@@ -24,6 +20,7 @@ import type { RoleId } from '../engine/osContracts.ts';
 import type { Product } from '../engine/types.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
+import { GoodsInsightView } from './goods/GoodsInsight.tsx';
 import { StockCount } from './goods/StockCount.tsx';
 import { WarehouseDesk } from './goods/WarehouseDesk.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
@@ -105,6 +102,9 @@ export function WarehouseAndMedicalView({
   const who = workspace.authContext;
   const mayCount = !who || (who.active !== false && who.permissions.includes('inventory.adjustment.create'));
 
+  // What sells and what sits is told from all the sales, so it is there for those the server sends all of them to.
+  const seesAllSales = !!who && who.active !== false && (who.isOwnerOrAdmin || (who.activeRoles ?? []).some((role) => role === 'admin' || role === 'accountant'));
+
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -117,21 +117,6 @@ export function WarehouseAndMedicalView({
     () => computeInventoryAnalytics(workspace.products, workspace.invoices),
     [workspace.products, workspace.invoices]
   );
-  const isAbcTab = tab === 'abc';
-  const abcItems = useMemo(
-    () => (isAbcTab ? computeAbcInventoryAnalysis(workspace.products, workspace.invoices) : []),
-    [isAbcTab, workspace.products, workspace.invoices]
-  );
-  const priceDeltas = useMemo(
-    () => (isAbcTab ? analyzeSupplierPriceHistory(workspace.invoices, workspace.products) : []),
-    [isAbcTab, workspace.invoices, workspace.products]
-  );
-  const threeWayIssues = useMemo(
-    () => (isAbcTab ? performThreeWayMatch(workspace.invoices, workspace.products) : []),
-    [isAbcTab, workspace.invoices, workspace.products]
-  );
-
-  const abcPages = usePagedList(abcItems, TABLE_PAGE_SIZE, 'abc');
   const batchPages = usePagedList(workspace.batches, TABLE_PAGE_SIZE, 'batches');
 
   // One idempotency key per form attempt; cleared after the server has answered.
@@ -223,16 +208,18 @@ export function WarehouseAndMedicalView({
                 <WarehouseIcon className="w-3.5 h-3.5" />
                 <span>{t('انبارها و انتقال', 'Warehouses')}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setTab('abc')}
-                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'abc' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <BarChart2 className="w-3.5 h-3.5" />
-                <span>{t('تحلیل ABC و خرید', 'ABC & Supply')}</span>
-              </button>
+{seesAllSales && (
+                              <button
+                  type="button"
+                  onClick={() => setTab('abc')}
+                  className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                    tab === 'abc' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <BarChart2 className="w-3.5 h-3.5" />
+                  <span>{t('پرفروش و کم‌فروش', 'Sellers & sleepers')}</span>
+                </button>
+              )}
               {mayCount && (
                 <button
                   type="button"
@@ -338,112 +325,7 @@ export function WarehouseAndMedicalView({
         />
       )}
 
-      {tab === 'abc' && (
-        <div className="space-y-5">
-          {/* ABC Pareto Table */}
-          <div className="soft-card p-5 overflow-x-auto space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <BarChart2 className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>طبقه‌بندی پارتو (ABC) کالاها بر اساس سهم درآمد/ارزش</span>
-              </h2>
-              <span className="text-xs text-[var(--text-secondary)]">A: تا ۸۰٪ · B: ۱۵٪ میانی · C: ۵٪ پایانی</span>
-            </div>
-            <table className="w-full text-xs sm:text-sm tabular-nums">
-              <thead>
-                <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                  <th className="py-2 font-medium">کالا</th>
-                  <th className="py-2 font-medium">کلاس ABC</th>
-                  <th className="py-2 font-medium">سهم فروش</th>
-                  <th className="py-2 font-medium">تجمعی</th>
-                  <th className="py-2 font-medium">ارزش موجودی</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {abcPages.items.map((item) => (
-                  <tr key={item.productId}>
-                    <td className="py-2.5 font-medium">{item.productName}</td>
-                    <td className="py-2.5 font-bold">
-                      <span
-                        className={
-                          item.abcClass === 'A'
-                            ? 'text-[var(--status-success)]'
-                            : item.abcClass === 'B'
-                              ? 'text-[var(--brand-primary)]'
-                              : 'text-[var(--text-secondary)]'
-                        }
-                      >
-                        رده {item.abcClass}
-                      </span>
-                    </td>
-                    <td className="py-2.5">{formatNum(item.revenueSharePct)}%</td>
-                    <td className="py-2.5 text-[var(--text-secondary)]">{formatNum(item.cumulativeSharePct)}%</td>
-                    <td className="py-2.5 font-semibold">{formatMoney(item.stockValueRial)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <ListPager paged={abcPages} />
-          </div>
-
-          {/* Supplier Price Comparison & Three-Way Matching Alerts */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="soft-card p-5 space-y-3">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-[var(--brand-gold)]" />
-                <span>تغییر قیمت خرید تأمین‌کنندگان</span>
-              </h3>
-              {priceDeltas.length === 0 ? (
-                <p className="text-xs text-[var(--text-secondary)]">سابقه خرید کافی برای مقایسه قیمت ثبت نشده است.</p>
-              ) : (
-                <div className="divide-y divide-[var(--border-hairline)] text-xs tabular-nums">
-                  <PagedItems items={priceDeltas} pageSize={6}>{(d) => (
-                    <div key={d.productId} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold">{d.productName}</div>
-                        <div className="text-[var(--text-secondary)]">{d.latestSupplierName}</div>
-                      </div>
-                      <div className="text-left">
-                        <div className="font-bold">{formatMoney(d.latestUnitCostRial)}</div>
-                        <div
-                          className={
-                            d.deltaPct > 0
-                              ? 'text-[var(--status-danger)]'
-                              : d.deltaPct < 0
-                                ? 'text-[var(--status-success)]'
-                                : 'text-[var(--text-secondary)]'
-                          }
-                        >
-                          {d.deltaPct > 0 ? `+${formatNum(d.deltaPct)}% افزایش` : d.deltaPct < 0 ? `${formatNum(d.deltaPct)}% کاهش` : 'بدون تغییر'}
-                        </div>
-                      </div>
-                    </div>
-                  )}</PagedItems>
-                </div>
-              )}
-            </div>
-
-            <div className="soft-card p-5 space-y-3">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-[var(--status-warning)]" />
-                <span>تطبیق سه‌جانبه خرید و هشدار سند تکراری</span>
-              </h3>
-              {threeWayIssues.length === 0 ? (
-                <p className="text-xs text-[var(--status-success)]">هیچ مغایرت قیمت یا سند تکراری در خریدها یافت نشد ✓</p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  <PagedItems items={threeWayIssues} pageSize={6}>{(iss, idx) => (
-                    <div key={`${iss.invoiceId}_${idx}`} className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-1">
-                      <div className="font-semibold text-[var(--status-warning)]">{iss.invoiceNumber} — {iss.partyName}</div>
-                      <div>{iss.description}</div>
-                    </div>
-                  )}</PagedItems>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {tab === 'abc' && seesAllSales && <GoodsInsightView workspace={workspace} />}
 
       {tab === 'stocktake' && mayCount && <StockCount workspace={workspace} token={token} onPosted={handleSaved} />}
 
