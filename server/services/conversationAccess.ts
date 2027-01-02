@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
-import { conversationIdOfSpace, isDirectConversation, recordOfConversation, type RecordRef } from '../../src/types/conversations.ts';
-import { directReaderIds } from './directConversations.ts';
+import { conversationIdOfRecord, conversationIdOfSpace, isDirectConversation, recordOfConversation, type RecordRef } from '../../src/types/conversations.ts';
+import { directConversationIds, directReaderIds } from './directConversations.ts';
 import { HttpServiceError } from './invoiceLifecycleService.ts';
-import { recordReaders, seenRecord, type SeenRecord } from './recordConversations.ts';
-import { spaceAccessFor, spaceReaderIds } from './spaceService.ts';
+import { recordReaders, seenRecord, seenRecords, type SeenRecord } from './recordConversations.ts';
+import { readableSpaces, spaceAccessFor, spaceReaderIds } from './spaceService.ts';
 
 /**
  * Who reads and who writes a conversation, asked again at every call, so a person who is taken out,
@@ -69,6 +69,45 @@ export function knownConversation(db: DatabaseSync, ctx: EffectivePermissionCont
     | ConversationRow
     | undefined;
   return { id, kind: 'space', spaceId, access, row };
+}
+
+/** A conversation somebody reads, with as much as a list of messages needs to say where each was said. */
+export interface ReadPlace {
+  id: string;
+  kind: KnownConversation['kind'];
+  spaceId: string | null;
+  record?: RecordRef & { label: string; what: string };
+}
+
+export const readPlaceOf = (conv: KnownConversation): ReadPlace => ({
+  id: conv.id,
+  kind: conv.kind,
+  spaceId: conv.spaceId,
+  ...(conv.record ? { record: { type: conv.record.type, id: conv.record.id, label: conv.record.label, what: conv.record.what } } : {}),
+});
+
+/**
+ * Every conversation this person reads now: the groups they are in, what they and a few colleagues
+ * write to each other, and what is said about each record they may see, told of it or not. It is
+ * made without looking at a word of any message, so what is searched is settled before the search.
+ */
+export function readableConversations(db: DatabaseSync, ctx: EffectivePermissionContext): Map<string, ReadPlace> {
+  const places = new Map<string, ReadPlace>();
+  if (!ctx.active) return places;
+  for (const space of readableSpaces(db, ctx)) {
+    const id = conversationIdOfSpace(space.id);
+    places.set(id, { id, kind: 'space', spaceId: space.id });
+  }
+  for (const id of directConversationIds(db, ctx)) places.set(id, { id, kind: 'direct', spaceId: null });
+  const written = db.prepare("SELECT id FROM conversations WHERE business_id = ? AND kind = 'record'").all(ctx.businessId) as Array<{ id: string }>;
+  const refs = written.flatMap((row) => recordOfConversation(row.id) ?? []);
+  const seen = seenRecords(db, ctx, refs);
+  for (const ref of refs) {
+    const id = conversationIdOfRecord(ref.type, ref.id);
+    const record = seen.get(id);
+    if (record) places.set(id, { id, kind: 'record', spaceId: null, record: { ...ref, label: record.label, what: record.what } });
+  }
+  return places;
 }
 
 /** Everybody who reads this conversation now and whose account is on: the ones who can be named in it. */

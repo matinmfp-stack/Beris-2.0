@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { repairPlaceholderWarehousePolicies } from './policyRepair.ts';
 import { ensureAiAssistantConversationSchema } from './services/aiConversationService.ts';
+import { keyAllMessages } from './services/messageSearchText.ts';
 
 export interface Migration {
   id: number;
@@ -2258,6 +2259,17 @@ export const MIGRATIONS: Migration[] = [
           PRIMARY KEY (user_id, message_id)
         );
       `);
+    },
+  },
+  {
+    // Searching what was said. Each message keeps, beside its text, the form its words are found by
+    // (one way of writing each letter and digit, no spaces), with the names of its files. It is made
+    // from the message and says nothing the message does not; a message that is taken back keeps none.
+    id: 69,
+    name: '069_message_search_text',
+    run: (db) => {
+      db.exec("ALTER TABLE conversation_messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''");
+      keyAllMessages(db);
     },
   },
 ];

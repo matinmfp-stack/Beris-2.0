@@ -297,8 +297,33 @@ C-6 (b-2), the list of one's own bookmarks (done; `src/components/spaces/MyBookm
 - Letting a bookmark go from the list has the open conversation read itself again, so the small sign
   on the message leaves too.
 
-Next: C-6 (c) search with permission (which also brings "go to one message", wanted by bookmarks and
-pins of messages that are not on screen), (d) moving a message with its source kept.
+C-6 (c-1), search on the server (done; `searchConversations`, `readableConversations`,
+`src/lib/messageSearch.ts`, `server/services/messageSearchText.ts`, migration `069_message_search_text`,
+`GET /api/conversations/search?q=&in=&before=&limit=`):
+- Permission comes before text. The set of conversations the asker reads *now* is built first, by the
+  same answers that open a conversation (groups they are in, their own direct conversations, and the
+  conversation of every record they may see, told of it or not), and only those are looked in. There is
+  no "match, then filter": nothing about an unreadable conversation can be told, not even by a count
+  or by how long the answer takes. The set is rebuilt at every search, so leaving a group or losing a
+  customer ends finding at once. With `in=` the one conversation is asked for exactly as when it is opened.
+- Each message stores a key beside its text (`search_text`): its words and the names of its files,
+  one way of writing each letter and digit, no spaces or half-spaces. The query is brought to the same
+  form and compared with `instr`, so nothing in it is a pattern. The key is written when a message is
+  posted or changed and emptied when it is taken back; a recording's machine-given file name is left
+  out; the program's own notes in a group have none. If `searchKey` ever changes what it gives, a new
+  migration must key the stored messages again (a test pins a sample).
+- No new table, so no new kind of data: the key travels with its message in a backup under the
+  message's own rule, and an older backup is keyed by the migration when it is restored.
+- Newest first, 20 at a time (50 at most), continued from `next` (moment and id of the last hit).
+  A hit is the message exactly as the conversation gives it to this reader, with its place. Searching
+  marks nothing as read. 30 searches a minute per person.
+- Measured with 100,000 messages in 40 groups: about 75 ms for a search over all of them, about 2 ms
+  inside one conversation. The readable conversations are scanned; a text index is the step after
+  this if a business ever holds millions of messages.
+
+Next: C-6 (c-2) search on the screen, then "go to one message" (a window of the conversation around
+the found message, also wanted by bookmarks and by pins of messages that are not on screen), (d)
+moving a message with its source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

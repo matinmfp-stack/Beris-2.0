@@ -190,8 +190,8 @@ export interface ConversationSummary {
   mayPost: boolean;
 }
 
-/** A message the asker kept for themselves, with where it was said. */
-export interface BookmarkedMessage {
+/** A message with the conversation it was said in, as the asker may see both now. */
+export interface PlacedMessage {
   conversationId: string;
   kind: ConversationSummary['kind'];
   spaceId: string | null;
@@ -199,7 +199,21 @@ export interface BookmarkedMessage {
   /** The people of a direct conversation; empty otherwise. */
   people: ConversationPerson[];
   message: ConversationMessage;
+}
+
+/** A message the asker kept for themselves, with where it was said. */
+export interface BookmarkedMessage extends PlacedMessage {
   savedAtIso: string;
+}
+
+/** A search takes this many letters at least, and at most (spaces and half-spaces are not counted). */
+export const SEARCH_MIN = 2;
+export const SEARCH_MAX = 80;
+
+/** What a search found, newest first. `next` is where to go on from; nothing when this was the last page. */
+export interface MessageSearchPage {
+  hits: PlacedMessage[];
+  next: string | null;
 }
 
 export interface NewMessage {

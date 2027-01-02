@@ -15,6 +15,7 @@ import {
   readConversation,
   recordTalkInfo,
   removeMessageTx,
+  searchConversations,
   setBookmarkTx,
   setPinTx,
   setReactionTx,
@@ -59,8 +60,10 @@ const mayWriteNow = perMinute(40);
 const mayUploadNow = perMinute(30);
 /** ask for this many direct conversations, */
 const mayOpenNow = perMinute(20);
-/** and put or take this many reactions, pins and bookmarks. */
+/** put or take this many reactions, pins and bookmarks, */
 const mayMarkNow = perMinute(60);
+/** and search this many times. */
+const maySearchNow = perMinute(30);
 
 /** One piece of a file, as bytes. Read only after the caller is known, and never more than one piece. */
 const readPiece = express.raw({ type: 'application/octet-stream', limit: FILE_CHUNK_BYTES });
@@ -105,6 +108,20 @@ export function registerConversationRoutes(app: Express): void {
 
   // What the caller kept for themselves, in the conversations they read now. Nobody else has a door to it.
   app.get('/api/conversations/bookmarks', requireAuth, answer(200, (actor) => ({ bookmarks: listBookmarks(db, actor) })));
+
+  // Searching what was said, in what the caller reads now and nowhere else. `in` narrows it to one conversation.
+  app.get('/api/conversations/search', requireAuth, (req: AuthenticatedRequest, res) => {
+    const actor = actorOf(req);
+    if (!maySearchNow(actor)) {
+      res.status(429).json({ error: 'جست‌وجوها پشت سر هم شد. چند لحظه صبر کنید.' });
+      return;
+    }
+    try {
+      res.json(searchConversations(db, actor, { q: req.query.q, conversationId: req.query.in, before: req.query.before, limit: req.query.limit }));
+    } catch (err) {
+      refuse(res, err);
+    }
+  });
 
   // The conversation of one record (a customer or supplier, an invoice, a product, a task), for whoever may see the record.
   app.get('/api/conversations/record/:type/:recordId', requireAuth, answer(200, (actor, req) =>

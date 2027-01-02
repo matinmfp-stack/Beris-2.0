@@ -17,17 +17,25 @@ import {
   type ConversationSummary,
   type MessageFile,
   type MessageRevision,
+  type MessageSearchPage,
   type NewMessage,
   type PinnedMessage,
+  type PlacedMessage,
   type RecordTalkInfo,
+  SEARCH_MAX,
+  SEARCH_MIN,
 } from '../../src/types/conversations.ts';
+import { searchKey } from '../../src/lib/messageSearch.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import {
   conversationReaderIds,
   knownConversation as known,
   mustWriteIn as mustWrite,
+  readableConversations,
+  readPlaceOf,
   type ConversationRow,
   type KnownConversation as Known,
+  type ReadPlace,
 } from './conversationAccess.ts';
 import { attachFiles, filesByMessage, wantedFileIds } from './conversationFiles.ts';
 import { ensureRecordConversation, ensureSpaceConversation, nextSeq } from './conversationLog.ts';
@@ -47,6 +55,7 @@ import {
   type MarkPlace,
   type MessageMarks,
 } from './messageMarks.ts';
+import { keyMessage } from './messageSearchText.ts';
 import { followedRecordConversations, followRecordConversation, recordReaders } from './recordConversations.ts';
 import { readableSpaces } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
@@ -75,6 +84,11 @@ const PAGE_MAX = 100;
 const MENTIONS_MAX = 20;
 /** How many of a person's bookmarks are shown: the newest. */
 const BOOKMARKS_SHOWN = 200;
+/** How many found messages come at a time, and the most that may be asked for. */
+const SEARCH_PAGE = 20;
+const SEARCH_PAGE_MAX = 50;
+/** Where a page of found messages stopped: the moment and the id of its last message. */
+const SEARCH_PLACE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\|(msg_[A-Za-z0-9_-]{1,80})$/;
 
 interface MessageRow {
   id: string;
@@ -352,6 +366,7 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
        VALUES (?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, ?)`
     ).run(id, ctx.businessId, conv.id, seq, ctx.userId, body, replyToSeq, JSON.stringify(mentions), clientKey, nowIso);
     attachFiles(db, { businessId: ctx.businessId, conversationId: conv.id, userId: ctx.userId, messageId: id, nowIso }, fileIds);
+    keyMessage(db, ctx.businessId, id, body);
     if (conv.record) followRecordConversation(db, ctx, { id: conv.id, record: conv.record }, { seq, mentions, nowIso });
     return oneMessage(db, ctx.businessId, id, names, ctx.userId);
   });
@@ -401,6 +416,7 @@ export function editMessageTx(db: DatabaseSync, actor: LifecycleActor, messageId
       const nowIso = new Date().toISOString();
       keepEarlierText(db, ctx.businessId, message, 'edit', nowIso);
       db.prepare('UPDATE conversation_messages SET body = ?, edited_at_iso = ? WHERE id = ? AND business_id = ?').run(body, nowIso, message.id, ctx.businessId);
+      keyMessage(db, ctx.businessId, message.id, body);
       markConversationChanged(message.conversation_id);
     }
     return oneMessage(db, ctx.businessId, message.id, namesOf(db, ctx.businessId), ctx.userId);
@@ -415,7 +431,9 @@ export function removeMessageTx(db: DatabaseSync, actor: LifecycleActor, message
     if (message.removed_at_iso === null) {
       const nowIso = new Date().toISOString();
       keepEarlierText(db, ctx.businessId, message, 'remove', nowIso);
-      db.prepare("UPDATE conversation_messages SET body = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(nowIso, message.id, ctx.businessId);
+      db.prepare("UPDATE conversation_messages SET body = '', search_text = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(
+        nowIso, message.id, ctx.businessId
+      );
       dropMarksOf(db, ctx.businessId, message.id);
       markConversationChanged(message.conversation_id);
     }
@@ -512,6 +530,16 @@ export function setBookmarkTx(db: DatabaseSync, actor: LifecycleActor, messageId
   });
 }
 
+/** A message with where it was said, for a list that gathers messages of many conversations. */
+const placed = (db: DatabaseSync, businessId: string, place: ReadPlace, message: ConversationMessage): PlacedMessage => ({
+  conversationId: place.id,
+  kind: place.kind,
+  spaceId: place.spaceId,
+  ...(place.record ? { record: place.record } : {}),
+  people: place.kind === 'direct' ? directPeople(db, businessId, place.id) : [],
+  message,
+});
+
 /**
  * What this person kept, the newest first, each with where it was said. Whether they still read that
  * conversation is asked now: a bookmark in one they have left shows nothing until they are back in it.
@@ -536,15 +564,63 @@ export function listBookmarks(db: DatabaseSync, actor: LifecycleActor): Bookmark
     return row && conv ? [{ saved, row, conv }] : [];
   });
   const messages = toMessages(db, ctx.businessId, ctx.userId, kept.map((k) => k.row), names);
-  return kept.map(({ saved, conv }, i) => ({
-    conversationId: conv.id,
-    kind: conv.kind,
-    spaceId: conv.spaceId,
-    ...(conv.record ? { record: { type: conv.record.type, id: conv.record.id, label: conv.record.label, what: conv.record.what } } : {}),
-    people: conv.kind === 'direct' ? directPeople(db, ctx.businessId, conv.id) : [],
-    message: messages[i],
-    savedAtIso: saved.created_at_iso,
-  }));
+  return kept.map(({ saved, conv }, i) => ({ ...placed(db, ctx.businessId, readPlaceOf(conv), messages[i]), savedAtIso: saved.created_at_iso }));
+}
+
+export interface SearchRequest {
+  /** The words looked for. */
+  q: unknown;
+  /** One conversation to look in; with nothing, every conversation the asker reads. */
+  conversationId?: unknown;
+  /** Where the page before this one stopped (`MessageSearchPage.next`). */
+  before?: unknown;
+  limit?: unknown;
+}
+
+/**
+ * The messages that hold these words, newest first, in what the asker reads now.
+ *
+ * Which conversations are looked in is settled first, by the same answers that open a conversation,
+ * and only then is any text compared; so nothing of a conversation the asker does not read is told,
+ * not even that the words are there. A message that was taken back is not found, and a changed one
+ * is found by what it says now. It is only a way to find: nothing is marked as read.
+ */
+export function searchConversations(db: DatabaseSync, actor: LifecycleActor, request: SearchRequest): MessageSearchPage {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const key = typeof request.q === 'string' ? searchKey(request.q.slice(0, SEARCH_MAX * 8)) : '';
+  const letters = Array.from(key).length;
+  if (letters < SEARCH_MIN) throw new HttpServiceError(400, 'برای جست‌وجو دست‌کم دو حرف بنویسید.');
+  if (letters > SEARCH_MAX) throw new HttpServiceError(400, 'متن جست‌وجو بلند است. کوتاه‌ترش کنید.');
+  const limit = Math.min(Math.max(wholeNumber(request.limit) ?? SEARCH_PAGE, 1), SEARCH_PAGE_MAX);
+  let from: { iso: string; id: string } | null = null;
+  if (request.before !== undefined && request.before !== null && request.before !== '') {
+    const given = typeof request.before === 'string' ? SEARCH_PLACE.exec(request.before) : null;
+    if (!given) throw new HttpServiceError(400, 'ادامهٔ این جست‌وجو پیدا نشد. دوباره جست‌وجو کنید.');
+    from = { iso: given[1], id: given[2] };
+  }
+
+  const one = request.conversationId;
+  const places: Map<string, ReadPlace> =
+    one === undefined || one === null || one === '' ? readableConversations(db, ctx) : new Map([readPlaceOf(known(db, ctx, one))].map((p) => [p.id, p]));
+  if (places.size === 0) return { hits: [], next: null };
+
+  const rows = db
+    .prepare(
+      `SELECT ${MESSAGE_COLUMNS} FROM conversation_messages
+       WHERE business_id = ? AND kind = 'text' AND removed_at_iso IS NULL
+         AND conversation_id IN (SELECT value FROM json_each(?))
+         AND instr(search_text, ?) > 0
+         ${from ? 'AND (created_at_iso < ? OR (created_at_iso = ? AND id < ?))' : ''}
+       ORDER BY created_at_iso DESC, id DESC LIMIT ?`
+    )
+    .all(ctx.businessId, JSON.stringify([...places.keys()]), key, ...(from ? [from.iso, from.iso, from.id] : []), limit + 1) as unknown as MessageRow[];
+  const shown = rows.slice(0, limit);
+  const messages = toMessages(db, ctx.businessId, ctx.userId, shown, namesOf(db, ctx.businessId));
+  const last = shown[shown.length - 1];
+  return {
+    hits: shown.map((row, i) => placed(db, ctx.businessId, places.get(row.conversation_id)!, messages[i])),
+    next: rows.length > limit && last ? `${last.created_at_iso}|${last.id}` : null,
+  };
 }
 
 /** Remembers how far this person has read. It only moves forward, and never past the last message. */
