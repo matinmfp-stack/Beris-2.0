@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { hashPassword } from '../auth.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { MIGRATIONS, runMigrations } from '../migrations.ts';
+import { tablesOfClass } from './dataClasses.ts';
 import { HttpServiceError } from './invoiceLifecycleService.ts';
 import { runInTransaction } from './transaction.ts';
 import { assertPassword } from './userManagementService.ts';
@@ -12,9 +13,9 @@ const FORMAT = 'beris-full-backup';
 const MAX_UNPACKED_BYTES = 400 * 1024 * 1024;
 
 /** Everything else is in the file. These hold no business data: sign-ins, retry answers and bookkeeping of the app itself. */
-export const NOT_IN_BACKUP = new Set(['user_sessions', 'idempotency_records', 'rate_limit_hits', 'schema_migrations']);
+export const NOT_IN_BACKUP = new Set(tablesOfClass('system'));
 /** What a person and the assistant told each other is theirs, so a backup holds only what belongs to whoever made it. */
-const PRIVATE_TO_USER = new Set(['ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories']);
+export const PRIVATE_TO_USER = new Set(tablesOfClass('private_personal'));
 
 interface TableContent {
   columns: string[];

@@ -1,0 +1,99 @@
+# Beris Work OS: design notes
+
+The brief is `docs/briefs/work-os-brief.md` (stages A to J). This file is the working design: what is
+reused, the rules every stage keeps, and what each stage adds. It is updated at the end of each stage.
+The short Persian summary for a new chat is in `docs/CLAUDE_MEMORY.md`.
+
+## 1. What was already there, and how it is used
+
+| Need in the brief | Already in Beris | Decision |
+|---|---|---|
+| Spaces (team, branch, project) | `work_pods`: a named group with a list of member ids, pinned notes, handoff items; tasks already point at a pod | A pod **is** the work group. It gains a kind, a purpose, a link to a warehouse/office/unit, closing, and members in rows with a place each. No second table of groups. |
+| Tasks | `work_tasks` with statuses, history, a per-person view filter | Reused. Comments, people who follow a task, steps, accept/decline and reminders are added to it (stage D). |
+| Handover between roles | `pod_handoff_items` with its own states | Reused for work passed between people; shift handover is new (stage E). |
+| Notifications | `work_notifications` with read state per person | Reused; snooze, quiet hours and preview privacy are added (stage F). |
+| Who may do what | `resolveEffectiveAuthContext` (role, policy, positions, time-bound delegations), `workspaceScopeService` (which records a person sees) | The only sources of rights. Nothing in Work OS grants access to a record. |
+| Structure | `org_departments`, `org_positions`, `position_assignments`, `permission_delegations`, `offices`, `warehouses` | Reused as what a group can be tied to. |
+| Fresh data without refresh | `/api/workspace/pulse` (one mark per business, polled) | Reused as the pattern; chat gets a mark per person so a message does not reload every screen of the business (stage C/F). |
+| Assistant | conversations and memories per person, a fake model server for tests | Reused; retrieval goes through the same access functions as the screens (stage H). |
+| Files | none (two images kept as text in rows) | New in stage C: one store, checked at every download. |
+| Live bar ("island") | one event at a time, set by the client; reminders kept on the device only | Fed from the server in stage G; reminders move to the server in stage D. |
+
+## 2. The four kinds of data
+
+Defined in code, in `server/services/dataClasses.ts`, with a test that fails when a table has no kind.
+
+- **Private personal**: one person's own (assistant conversations and memories today; notes and reminders
+  in stage D). Only that person reads it. No role reaches it. A backup holds only the maker's own rows.
+- **Shared team**: a work group, its people, and later what is said and shared in it. Read by the people
+  of the group.
+- **Business operational**: invoices, customers, stock, tasks, approvals. Read by role and scope.
+- **Immutable audit**: what happened, as it happened. Added to, never changed.
+
+(`system` is the app's own bookkeeping: sign-ins and retry answers. Never in a backup.)
+
+## 3. Rules every stage keeps
+
+1. **Being in a group is not a permission.** A member, a manager, a follower or a person in a conversation
+   gets no invoice, customer, price or stock figure from that. A record shown inside a conversation, a
+   task, a notification or an assistant answer is checked against the reader's own rights when it is read.
+2. **Whoever runs the business arranges groups but does not read them silently.** They may rename, close
+   and change who is in any group. To read what is said, they join like anyone else; joining is written
+   in the audit log and (from stage C) said in the group.
+3. **Private means private.** Personal notes and reminders are read by their owner only. A manager, an
+   administrator and a backup made by someone else do not get them.
+4. **Unknown is refused.** A person whose account is off, a group of another business, a name that is not a
+   working colleague: all get "not found" or "refused", and an outsider is not told that a group exists.
+5. **Chat is not the audit log.** Messages can be edited and removed (with their earlier text kept for the
+   people of the conversation); audit and accounting events are never touched by chat.
+6. **The assistant has the asker's rights and no more.** It never posts money or stock by itself.
+
+## 4. Stage A (done): groups and the access core
+
+- Migration `063_work_spaces`: `work_pods` + `kind`, `purpose`, `linked_type/id`, `created_by_user_id`,
+  `archived_at_iso`; new `work_space_members (space_id, business_id, user_id, role, added/removed…)`.
+  Groups made before get their people from the old id list (only those who are of the business).
+- `server/services/spaceService.ts` is the one place that answers "what may this person do in this group"
+  (`spaceAccess`: `mayRead`, `mayPost`, `mayManage`) and the one place that changes who is in a group.
+  The old id list on the group's row is kept in step for the older screens (managers and members).
+- Kinds: `team`, `department`, `branch`, `warehouse` are the standing groups and are made by whoever runs
+  the business; `project` and `temporary` can be made by anyone who works there. Places: `manager`,
+  `member`, `follower` (reads only). A group keeps a manager; only whoever runs the business may leave it
+  without one. A closed group stays readable, takes nothing new, and its people are frozen.
+- `/api/spaces` (list, make, rename, put a person in or change their place, take out or leave, close,
+  open). The older `POST /api/os/pods` goes through the same service.
+
+## 5. What the next stages add (subject to what each stage finds)
+
+- **B. Groups on screen**: the list of groups, making one in a few taps, people and places, closing;
+  suggested groups from the real structure (one per warehouse, sales, purchasing); the word «غرفه»
+  replaced by «گروه».
+- **C. Conversations**: `conversations` (of a group, between people, or about a record),
+  `conversation_messages` with a running number per conversation, replies, mentions, record links,
+  earlier text kept on edit; `collab_files` with a check at every download; a mark per person for new
+  messages; sending twice from a weak connection makes one message.
+- **D. Tasks**: comments as the task's own conversation, people who follow, steps, accept / decline /
+  send back, reminders on the server; private reminders and notes.
+- **E. Work sessions and shift handover**: start and end of a person's working time as they say it,
+  a handover that carries every open task and file and is acknowledged by whoever takes over. No payroll
+  entry is made from it.
+- **F. Notification centre**: text made at reading time against the reader's rights, snooze, quiet hours.
+- **G. Island**: real state only, fed from the server.
+- **H. Assistant**: personal, group and operational; every lookup through the access functions;
+  permission-boundary tests with the fake model.
+- **I. Memory of the business**: pinned decisions, and one timeline per record across modules.
+- **J. Whole scenarios and speed.**
+
+## 6. Decisions made here, and ones left to the owner
+
+Made (can be changed):
+- A pod is the group; no second subsystem.
+- Standing groups are made by whoever runs the business; project and temporary groups by anyone.
+- Two live groups may not share a name among the groups one person can see (a hidden group's name is
+  not given away by a refusal).
+- Full backups leave out other people's private personal data, as they already did for the assistant.
+
+For the owner, when the stage is reached:
+- Should a full backup hold direct messages between two colleagues? (Default: only the maker's own.)
+- How long are messages of a closed group kept?
+- May a group manager remove other people's messages?

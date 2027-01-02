@@ -2041,6 +2041,55 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // A work group gets a kind, a purpose, and its people in rows of their own, each with a place in the group
+    // (manager, member, follower). The list of ids in the group's own row stays for the older screens and is
+    // kept in step by the one service that changes who is in a group. A person who leaves keeps their row, closed.
+    id: 63,
+    name: '063_work_spaces',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE work_pods ADD COLUMN kind TEXT NOT NULL DEFAULT 'team';
+        ALTER TABLE work_pods ADD COLUMN purpose TEXT NOT NULL DEFAULT '';
+        ALTER TABLE work_pods ADD COLUMN linked_type TEXT;
+        ALTER TABLE work_pods ADD COLUMN linked_id TEXT;
+        ALTER TABLE work_pods ADD COLUMN created_by_user_id TEXT;
+        ALTER TABLE work_pods ADD COLUMN archived_at_iso TEXT;
+        ALTER TABLE work_pods ADD COLUMN archived_by_user_id TEXT;
+        CREATE TABLE IF NOT EXISTS work_space_members (
+          space_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member',
+          added_by_user_id TEXT,
+          added_at_iso TEXT NOT NULL,
+          removed_at_iso TEXT,
+          removed_by_user_id TEXT,
+          PRIMARY KEY (space_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_work_space_members_user ON work_space_members(business_id, user_id, removed_at_iso);
+      `);
+      // Groups made before this: their people come from the old list, and only those who are of the business.
+      const pods = db.prepare('SELECT id, business_id, member_user_ids_json, created_at FROM work_pods').all() as Array<{
+        id: string; business_id: string; member_user_ids_json: string; created_at: string;
+      }>;
+      const isColleague = db.prepare('SELECT 1 FROM users WHERE id = ? AND business_id = ?');
+      const add = db.prepare(
+        `INSERT OR IGNORE INTO work_space_members (space_id, business_id, user_id, role, added_at_iso) VALUES (?, ?, ?, 'member', ?)`
+      );
+      for (const pod of pods) {
+        let ids: unknown = [];
+        try {
+          ids = JSON.parse(pod.member_user_ids_json);
+        } catch {
+          ids = [];
+        }
+        for (const id of Array.isArray(ids) ? ids : []) {
+          if (typeof id === 'string' && isColleague.get(id, pod.business_id)) add.run(pod.id, pod.business_id, id, pod.created_at);
+        }
+      }
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

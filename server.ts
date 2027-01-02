@@ -96,6 +96,7 @@ import { registerMasterDataRoutes, validateOptionalImageDataUrl } from './server
 import { registerOsCoreRoutes } from './server/routes/osCore.ts';
 import { registerAiCommandCenterRoutes } from './server/routes/aiCommandCenter.ts';
 import { registerWorkCenterRoutes } from './server/routes/workCenter.ts';
+import { registerSpaceRoutes } from './server/routes/spaces.ts';
 import { registerExperienceOsRoutes } from './server/routes/experienceOs.ts';
 import { licenseGuard, registerLicenseRoutes } from './server/routes/license.ts';
 import { registerEnterpriseOpsRoutes } from './server/routes/enterpriseOps.ts';
@@ -2394,6 +2395,7 @@ registerExtensionRoutes(app);
 registerMasterDataRoutes(app);
 registerOsCoreRoutes(app);
 registerWorkCenterRoutes(app);
+registerSpaceRoutes(app);
 registerAiCommandCenterRoutes(app);
 registerLocalAiRoutes(app);
 registerExperienceOsRoutes(app);

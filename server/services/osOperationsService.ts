@@ -45,6 +45,7 @@ import { assertActorPermission, enforceSegregationOfDuties, resolveActorAuth, so
 import { HttpServiceError, insertJournalEntryRow, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
+import { activeSpaceMemberIds, createSpaceTx } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
 import { roleLabelFa } from '../../src/engine/auditText.ts';
 
@@ -307,63 +308,31 @@ export function createWorkPodTx(
     autoDraftForTargetRole?: boolean;
   }
 ): { pod: WorkPod } {
-  return runInTransaction(db, () => {
-    const cleanName = String(params.nameFa || '').trim();
-    if (cleanName.length < 2) {
-      throw new HttpServiceError(400, 'نام غرفه کاری حداقل باید ۲ کاراکتر باشد.');
-    }
-    const memberUserIds =
-      Array.isArray(params.memberUserIds) && params.memberUserIds.length > 0
-        ? Array.from(new Set(params.memberUserIds.map(String).filter(Boolean)))
-        : [actor.userId];
-    const allowedKinds =
-      Array.isArray(params.allowedKinds) && params.allowedKinds.length > 0
-        ? params.allowedKinds.filter((k): k is PodHandoffItem['kind'] => VALID_HANDOFF_KINDS.has(k))
-        : (['purchase_invoice', 'warehouse_receipt', 'check_notice', 'price_alert', 'task'] as PodHandoffItem['kind'][]);
-    const autoDraft = params.autoDraftForTargetRole !== false;
-
-    const id = `pod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const nowIso = new Date().toISOString();
-
-    db.prepare(
-      `INSERT INTO work_pods (
-        id, business_id, name_fa, member_user_ids_json, allowed_kinds_json,
-        auto_draft_for_target_role, pinned_notes_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?)`
-    ).run(
-      id,
-      actor.businessId,
-      cleanName.slice(0, 80),
-      JSON.stringify(memberUserIds),
-      JSON.stringify(allowedKinds),
-      autoDraft ? 1 : 0,
-      nowIso,
-      nowIso
-    );
-
-    insertAuditLogRow(db, {
-      businessId: actor.businessId,
-      userId: actor.userId,
-      userName: actor.name,
-      userRole: actor.role,
-      action: 'ایجاد غرفه همکاری',
-      targetType: 'work_pod',
-      targetId: id,
-      summary: `غرفه «${cleanName}» ساخته شد`,
-    });
-
-    return {
-      pod: {
-        id,
-        nameFa: cleanName,
-        memberUserIds,
-        allowedKinds,
-        autoDraftForTargetRole: autoDraft,
-        pinnedNotes: [],
-        items: [],
-      },
-    };
+  // A pod is a work group. It is made by the one service that makes groups, so its people are checked there:
+  // working colleagues of this business only, and the maker always in it, as its manager.
+  const allowedKinds =
+    Array.isArray(params.allowedKinds) && params.allowedKinds.length > 0
+      ? params.allowedKinds.filter((k): k is PodHandoffItem['kind'] => VALID_HANDOFF_KINDS.has(k))
+      : (['purchase_invoice', 'warehouse_receipt', 'check_notice', 'price_alert', 'task'] as PodHandoffItem['kind'][]);
+  const autoDraft = params.autoDraftForTargetRole !== false;
+  const runsBusiness = resolveActorAuth(db, actor).permissions.includes('system.org.manage');
+  const space = createSpaceTx(db, actor, {
+    name: params.nameFa,
+    kind: runsBusiness ? 'team' : 'project',
+    memberUserIds: params.memberUserIds,
+    legacy: { allowedKinds, autoDraftForTargetRole: autoDraft },
   });
+  return {
+    pod: {
+      id: space.id,
+      nameFa: space.name,
+      memberUserIds: activeSpaceMemberIds(db, actor.businessId, space.id),
+      allowedKinds,
+      autoDraftForTargetRole: autoDraft,
+      pinnedNotes: [],
+      items: [],
+    },
+  };
 }
 
 export function createPodHandoffTx(
