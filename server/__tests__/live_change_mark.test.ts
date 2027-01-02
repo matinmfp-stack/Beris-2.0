@@ -31,7 +31,10 @@ describe('every business has a mark that moves when its data changes', () => {
     expect(typeof workspace.body.changeMark).toBe('string');
     const first = await pulse(owner);
     expect(first.status).toBe(200);
-    expect(first.body).toEqual({ mark: workspace.body.changeMark });
+    expect(first.body.mark).toBe(workspace.body.changeMark);
+    // Beside it only the person's own mark for their conversations; no data of the business.
+    expect(Object.keys(first.body).sort()).toEqual(['mark', 'talk']);
+    expect(typeof first.body.talk).toBe('string');
     // Reading is not a change.
     await srv.call(owner, 'GET', '/api/workspace');
     expect((await pulse(owner)).body.mark).toBe(first.body.mark);

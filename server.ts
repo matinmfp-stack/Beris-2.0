@@ -96,6 +96,7 @@ import { registerMasterDataRoutes, validateOptionalImageDataUrl } from './server
 import { registerOsCoreRoutes } from './server/routes/osCore.ts';
 import { registerAiCommandCenterRoutes } from './server/routes/aiCommandCenter.ts';
 import { registerWorkCenterRoutes } from './server/routes/workCenter.ts';
+import { registerConversationRoutes } from './server/routes/conversations.ts';
 import { registerSpaceRoutes } from './server/routes/spaces.ts';
 import { registerExperienceOsRoutes } from './server/routes/experienceOs.ts';
 import { licenseGuard, registerLicenseRoutes } from './server/routes/license.ts';
@@ -129,6 +130,7 @@ import {
 } from './server/services/aiConversationService.ts';
 import { attachRequestContext, getRequestContext } from './server/services/requestContext.ts';
 import { changeMarkOf, markChangesOnSuccess } from './server/services/changeMark.ts';
+import { talkMark } from './server/services/conversationService.ts';
 import { executeIdempotentMutation, runInTransaction } from './server/services/transaction.ts';
 import {
   commitOnboardingImportTx,
@@ -617,7 +619,12 @@ app.get('/api/workspace', requireAuth, (req: AuthenticatedRequest, res) => {
 // The mark of the caller's business: a screen asks this every few seconds and loads the workspace
 // again only when the mark has moved.
 app.get('/api/workspace/pulse', requireAuth, (req: AuthenticatedRequest, res) => {
-  res.json({ mark: changeMarkOf(req.session!.businessId) });
+  const s = req.session!;
+  // `talk` is the person's own: it moves when something is said in a conversation they read.
+  res.json({
+    mark: changeMarkOf(s.businessId),
+    talk: talkMark(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }),
+  });
 });
 
 // Create Party (Customer/Supplier)
@@ -2396,6 +2403,7 @@ registerMasterDataRoutes(app);
 registerOsCoreRoutes(app);
 registerWorkCenterRoutes(app);
 registerSpaceRoutes(app);
+registerConversationRoutes(app);
 registerAiCommandCenterRoutes(app);
 registerLocalAiRoutes(app);
 registerExperienceOsRoutes(app);

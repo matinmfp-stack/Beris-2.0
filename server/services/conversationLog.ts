@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { conversationIdOfSpace, type ConversationEventType } from '../../src/types/conversations.ts';
+import { markConversationChanged } from './conversationMark.ts';
 
 /**
  * The lowest layer of a group's conversation: its row, its running number, and the notes the system
@@ -23,6 +24,8 @@ export function nextSeq(db: DatabaseSync, businessId: string, conversationId: st
     .prepare('UPDATE conversations SET last_seq = last_seq + 1, last_message_at_iso = ? WHERE id = ? AND business_id = ? RETURNING last_seq')
     .get(nowIso, conversationId, businessId) as { last_seq: number } | undefined;
   if (!row) throw new Error('conversation row is missing');
+  // Open screens of the group's people are told; if the writer's transaction is undone they only look once for nothing.
+  markConversationChanged(conversationId);
   return row.last_seq;
 }
 

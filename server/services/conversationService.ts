@@ -15,6 +15,7 @@ import {
 } from '../../src/types/conversations.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { ensureSpaceConversation, nextSeq } from './conversationLog.ts';
+import { markConversationChanged, markPersonRead, talkMarkOf } from './conversationMark.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { readableSpaces, spaceAccessFor, spaceReaderIds, type SpaceAccess } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
@@ -189,6 +190,12 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
   });
 }
 
+/** The mark an open screen of this person watches: it moves when there is something to load in their conversations. */
+export function talkMark(db: DatabaseSync, actor: LifecycleActor): string {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  return talkMarkOf(ctx.businessId, ctx.userId, readableSpaces(db, ctx).map((space) => conversationIdOfSpace(space.id)));
+}
+
 export interface PageRequest {
   /** Messages before this number (going back). */
   beforeSeq?: unknown;
@@ -320,6 +327,7 @@ export function editMessageTx(db: DatabaseSync, actor: LifecycleActor, messageId
       const nowIso = new Date().toISOString();
       keepEarlierText(db, ctx.businessId, message, 'edit', nowIso);
       db.prepare('UPDATE conversation_messages SET body = ?, edited_at_iso = ? WHERE id = ? AND business_id = ?').run(body, nowIso, message.id, ctx.businessId);
+      markConversationChanged(message.conversation_id);
     }
     return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
   });
@@ -334,6 +342,7 @@ export function removeMessageTx(db: DatabaseSync, actor: LifecycleActor, message
       const nowIso = new Date().toISOString();
       keepEarlierText(db, ctx.businessId, message, 'remove', nowIso);
       db.prepare("UPDATE conversation_messages SET body = '', removed_at_iso = ? WHERE id = ? AND business_id = ?").run(nowIso, message.id, ctx.businessId);
+      markConversationChanged(message.conversation_id);
     }
     return toMessage(messageRow(db, ctx.businessId, message.id)!, namesOf(db, ctx.businessId), ctx.userId);
   });
@@ -365,6 +374,7 @@ export function markConversationReadTx(db: DatabaseSync, actor: LifecycleActor, 
        ON CONFLICT (conversation_id, user_id) DO UPDATE SET
          last_read_seq = MAX(last_read_seq, excluded.last_read_seq), updated_at_iso = excluded.updated_at_iso`
     ).run(conv.id, ctx.businessId, ctx.userId, upTo, new Date().toISOString());
+    markPersonRead(ctx.businessId, ctx.userId);
     return { lastReadSeq: lastReadOf(db, ctx.businessId, conv.id, ctx.userId) };
   });
 }

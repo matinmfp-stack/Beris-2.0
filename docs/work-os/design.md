@@ -119,8 +119,16 @@ C-1, the service (done):
 - "New" for a person: other people's messages after the last one they saw, and how many of those name
   them. Reading marks only move forward. A newcomer reads the history with nothing marked new.
 
-Next: C-2 routes and a mark per person (carried by the existing pulse request), C-3 the screen, C-4
-files, C-5 direct and record conversations, C-6 reactions, pins, search.
+C-2, the routes (done):
+- `/api/conversations` (list with what is new), `/:id/messages` (page, post), `/:id/read`,
+  `/messages/:messageId` (change, take back), `/messages/:messageId/revisions`.
+- A message is not a change of the business's records, so it does not move the business's mark and
+  nobody's workspace is loaded again for it. Each conversation has its own count
+  (`conversationMark.ts`); a person's mark is made from the counts of the conversations they read at
+  that moment, and the existing pulse request carries it as `talk`. No new polling request.
+- One person may write 40 messages a minute; the count is the person's, not the office's address.
+
+Next: C-3 the screen, C-4 files, C-5 direct and record conversations, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 
