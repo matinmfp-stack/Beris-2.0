@@ -5,6 +5,7 @@ import { formatNumberFa, toPersianDigits } from '../../engine/persian.ts';
 import type { PartySide } from '../../lib/partyDraft.ts';
 import {
   ALL_PARTY_GROUPS,
+  OWED_SOON_DAYS,
   PARTY_DESK_START,
   PARTY_STEP,
   SIDE_NAME_FA,
@@ -38,6 +39,8 @@ interface PartyDeskProps {
   state: PartyDeskState;
   onState: (next: PartyDeskState) => void;
   view: PartyDeskView;
+  /** Today, so that a due day can be called «فردا» or by its date. */
+  today: string;
   chosenId?: string;
   /** The party whose card stands beside the rows. */
   onChoose: (partyId: string) => void;
@@ -55,7 +58,7 @@ interface PartyDeskProps {
  * Customers or suppliers as a desk: found by a word, cut down to who owes or who is to be called today, forty at a
  * time; whoever is chosen is shown beside the rows. A row says who, how to reach them, and who owes whom.
  */
-export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId, onChoose, onOpen, mayAdd, onAdd, note, aside }: PartyDeskProps) {
+export function PartyDesk({ side, sides, onSide, state, onState, view, today, chosenId, onChoose, onOpen, mayAdd, onAdd, note, aside }: PartyDeskProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const wide = useMediaQuery('(min-width: 1180px)');
   const pick = (partyId: string) => (wide ? onChoose(partyId) : onOpen(partyId));
@@ -77,9 +80,14 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
     if (next.dataset.open) onChoose(next.dataset.open);
   };
 
-  // The business is owed by customers and owes suppliers, so each list leads with its own.
-  const order: PartyFilter[] = side === 'supplier' ? ['owed', 'owes', 'late', 'due'] : ['owes', 'late', 'due', 'owed'];
-  const LABELS: Record<PartyFilter, string> = { all: 'همه', owes: 'بدهکار', late: 'سررسید گذشته', due: 'پیگیری امروز', owed: 'طلبکار' };
+  // The business is owed by customers and owes suppliers, so each list leads with its own: whom to collect from
+  // there, whom to pay here, and in both the ones already late before the rest.
+  const order: PartyFilter[] =
+    side === 'supplier' ? ['owed', 'owedLate', 'owedSoon', 'owes', 'late', 'due'] : ['owes', 'late', 'due', 'owed', 'owedLate', 'owedSoon'];
+  const soon = `تا ${count(OWED_SOON_DAYS)} روز دیگر`;
+  const LABELS: Record<PartyFilter, string> = {
+    all: 'همه', owes: 'بدهکار', late: 'سررسید گذشته', due: 'پیگیری امروز', owed: 'طلبکار', owedLate: 'پرداخت دیرشده', owedSoon: `سررسید ${soon}`,
+  };
   const chips = order.filter((id) => id !== 'all' && (view.counts[id as Exclude<PartyFilter, 'all'>] > 0 || state.filter === id));
 
   const status = (): string => {
@@ -87,13 +95,17 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
     if (view.totalRial === null) return who;
     if (state.filter === 'owes') return `${who}، جمع بدهی ${money(view.totalRial)} تومان`;
     if (state.filter === 'late') return `${who}، ${money(view.totalRial)} تومان از سررسید گذشته`;
+    // Where a part of what is owed has no day known here, the sum is only what is known of it.
+    const sum = `${view.totalAtLeast ? 'دست‌کم ' : ''}${money(view.totalRial)} تومان`;
+    if (state.filter === 'owedLate') return `${who}، ${sum} از سررسید پرداخت گذشته`;
+    if (state.filter === 'owedSoon') return `${who}، ${sum} ${soon} سررسید می‌شود`;
     return `${who}، جمع طلبشان از شما ${money(view.totalRial)} تومان`;
   };
 
-  const row = ({ party, balance, followUp }: PartyRow) => {
+  const row = ({ party, balance, followUp, owed }: PartyRow) => {
     // Somebody is chosen only where their card stands beside the rows.
     const isChosen = wide && chosenId === party.id;
-    const said = balanceWords(balance);
+    const said = balanceWords(balance, owed, today);
     const about = [party.phone ? toPersianDigits(party.phone) : '', party.city ?? ''].filter(Boolean).join('، ');
     return (
       <div
@@ -199,7 +211,7 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
                         className={`min-h-11 cursor-pointer whitespace-nowrap rounded-full border px-3.5 text-[13px] font-medium sm:min-h-9 ${
                           pressed
                             ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
-                            : id === 'late'
+                            : id === 'late' || id === 'owedLate'
                               ? 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--status-danger)]'
                               : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
                         }`}

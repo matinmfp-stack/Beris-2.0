@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Party, PartyBalanceSummary } from '../../engine/types.ts';
+import type { OwedAge } from '../partyOwed.ts';
 import {
+  PARTY_DESK_START,
   balanceWords,
   filterTotalRial,
   findParties,
@@ -11,6 +13,7 @@ import {
   onSide,
   orderParties,
   partyCounts,
+  partyDeskView,
   partyListName,
   partyRows,
   sidesToShow,
@@ -29,6 +32,13 @@ const balance = (partyId: string, netReceivableRial: number, maxOverdueDays = 0,
   }) as unknown as PartyBalanceSummary;
 
 const balances = (...list: PartyBalanceSummary[]) => new Map(list.map((b) => [b.partyId, b]));
+
+/** What the business owes somebody, by due day; see `partyOwed.ts`. */
+const owed = (owedRial: number, over: Partial<OwedAge> = {}): OwedAge => ({
+  owedRial, lateRial: 0, lateDays: 0, nextDueRial: 0, soonRial: 0, undatedRial: 0,
+  aging: { currentRial: owedRial, days1To30Rial: 0, days31To60Rial: 0, days61To90Rial: 0, over90DaysRial: 0 },
+  ...over,
+});
 
 describe('which list a party stands in', () => {
   it('puts one who is both in both lists', () => {
@@ -135,7 +145,7 @@ describe('cutting the list down to the work of the day', () => {
   });
 
   it('counts each of them for the buttons', () => {
-    expect(partyCounts(rows)).toEqual({ owes: 2, late: 1, due: 2, owed: 1 });
+    expect(partyCounts(rows)).toEqual({ owes: 2, late: 1, due: 2, owed: 1, owedLate: 0, owedSoon: 0 });
   });
 
   it('adds up what a filter shows, and says nothing when a balance is not known', () => {
@@ -163,6 +173,82 @@ describe('cutting the list down to the work of the day', () => {
   it('keeps what was searched in the order it was found', () => {
     const searched = partyRows([party('b', 'نگارستان'), party('a', 'الف نگار')], new Map(), TODAY);
     expect(orderParties(searched, 'all', true).map((row) => row.party.id)).toEqual(['b', 'a']);
+  });
+});
+
+describe('suppliers the business is late with, or is to pay within a week', () => {
+  const suppliers = [
+    party('late', 'پخش البرز', { type: 'supplier' }),
+    party('later', 'پخش دماوند', { type: 'supplier' }),
+    party('soon', 'پخش سهند', { type: 'supplier' }),
+    party('sooner', 'پخش تفتان', { type: 'supplier' }),
+    party('far', 'پخش کارون', { type: 'supplier' }),
+    party('even', 'پخش بینالود', { type: 'supplier' }),
+  ];
+  const what = new Map<string, OwedAge>([
+    ['late', owed(90_000_000, { lateRial: 40_000_000, lateDays: 12, nextDueIso: '2026-06-14', nextDueRial: 50_000_000, soonRial: 50_000_000 })],
+    ['later', owed(20_000_000, { lateRial: 20_000_000, lateDays: 46 })],
+    ['soon', owed(30_000_000, { nextDueIso: '2026-06-16', nextDueRial: 10_000_000, soonRial: 10_000_000 })],
+    ['sooner', owed(8_000_000, { nextDueIso: '2026-06-11', nextDueRial: 8_000_000, soonRial: 8_000_000 })],
+    ['far', owed(70_000_000, { nextDueIso: '2026-08-01', nextDueRial: 70_000_000 })],
+  ]);
+  const rows = partyRows(
+    suppliers,
+    balances(balance('late', -90_000_000), balance('later', -20_000_000), balance('soon', -30_000_000), balance('sooner', -8_000_000), balance('far', -70_000_000), balance('even', 0)),
+    TODAY,
+    what
+  );
+  const ids = (filter: Parameters<typeof inPartyFilter>[1]) => orderParties(rows.filter((row) => inPartyFilter(row, filter)), filter).map((row) => row.party.id);
+
+  it('keeps what is owed to each with its row', () => {
+    expect(rows.find((row) => row.party.id === 'late')?.owed).toBe(what.get('late'));
+    expect(rows.find((row) => row.party.id === 'even')?.owed).toBeUndefined();
+  });
+
+  it('finds them, the longest delay first and the nearest day first', () => {
+    expect(ids('owedLate')).toEqual(['later', 'late']);
+    expect(ids('owedSoon')).toEqual(['sooner', 'late', 'soon']);
+    // Being late with a supplier is not the supplier being late.
+    expect(ids('late')).toEqual([]);
+    expect(partyCounts(rows)).toEqual({ owes: 0, late: 0, due: 0, owed: 5, owedLate: 2, owedSoon: 3 });
+  });
+
+  it('adds up only the part that is late, or the part that falls due in the week', () => {
+    expect(filterTotalRial(rows.filter((row) => inPartyFilter(row, 'owedLate')), 'owedLate')).toBe(60_000_000);
+    expect(filterTotalRial(rows.filter((row) => inPartyFilter(row, 'owedSoon')), 'owedSoon')).toBe(68_000_000);
+  });
+
+  it('calls the sum «at least» when a part of what is owed to somebody has no day', () => {
+    const view = (filter: Parameters<typeof inPartyFilter>[1], extra: Array<[string, OwedAge]> = []) =>
+      partyDeskView({
+        parties: suppliers,
+        balances: balances(balance('late', -90_000_000), balance('later', -20_000_000), balance('soon', -30_000_000), balance('sooner', -8_000_000), balance('far', -70_000_000), balance('even', 0)),
+        todayIso: TODAY, side: 'supplier', state: { ...PARTY_DESK_START, filter }, searchQuery: '', owed: new Map([...what, ...extra]),
+      });
+    expect(view('owedLate').totalAtLeast).toBe(false);
+    expect(view('owedSoon').totalAtLeast).toBe(false);
+    // 30 of what is owed to «far» is in no invoice given: it may be late, or fall due this week, and nobody here knows.
+    const partly: Array<[string, OwedAge]> = [['far', owed(70_000_000, { nextDueIso: '2026-08-01', nextDueRial: 40_000_000, undatedRial: 30_000_000 })]];
+    expect(view('owedLate', partly).totalAtLeast).toBe(true);
+    expect(view('owedSoon', partly).totalAtLeast).toBe(true);
+    // All that is owed is all that is owed, whatever its day.
+    expect(view('owed', partly).totalAtLeast).toBe(false);
+    expect(view('all', partly).totalAtLeast).toBe(false);
+  });
+
+  it('knows nothing of it where nobody worked it out', () => {
+    const bare = partyRows(suppliers, balances(balance('late', -90_000_000)), TODAY);
+    expect(bare.filter((row) => inPartyFilter(row, 'owedLate') || inPartyFilter(row, 'owedSoon'))).toEqual([]);
+  });
+
+  it('says in the row how late the business is, or the day it is to pay', () => {
+    expect(balanceWords(balance('late', -90_000_000), what.get('late'), TODAY)).toEqual({ rial: 90_000_000, words: 'طلبکار از شما، ۱۲ روز از سررسید گذشته', tone: 'late' });
+    expect(balanceWords(balance('soon', -30_000_000), what.get('soon'), TODAY)).toEqual({ rial: 30_000_000, words: 'طلبکار از شما، سررسید ۲۶ خرداد', tone: 'owed' });
+    expect(balanceWords(balance('sooner', -8_000_000), what.get('sooner'), TODAY)).toEqual({ rial: 8_000_000, words: 'طلبکار از شما، سررسید فردا', tone: 'owed' });
+    // Nothing waits for a day: only who owes whom.
+    expect(balanceWords(balance('x', -5_000_000), owed(5_000_000), TODAY)).toEqual({ rial: 5_000_000, words: 'طلبکار از شما', tone: 'owed' });
+    // What a customer owes is said as before, whatever is passed along.
+    expect(balanceWords(balance('a', 25_000_000, 12), what.get('late'), TODAY)).toEqual({ rial: 25_000_000, words: '۱۲ روز از سررسید گذشته', tone: 'late' });
   });
 });
 

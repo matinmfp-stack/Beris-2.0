@@ -8,6 +8,7 @@ import type { InvoiceRecord, Party, PartyBalanceSummary } from '../engine/types.
 import { paymentWords, shortDate, stateWords } from './invoiceList.ts';
 import { decidesPartyTerms } from './partyDraft.ts';
 import { groupLabel, groupOfParty } from './partyList.ts';
+import { dueDayWords, type OwedAge } from './partyOwed.ts';
 
 const toman = (rial: number) => formatToman(rial, { withUnit: false });
 
@@ -62,10 +63,21 @@ export function partyMay(who: Who, party: Pick<Party, 'type' | 'assignedSalesper
 export interface CardLine {
   text: string;
   tone: 'plain' | 'danger';
+  /** «undated»: how much of what the business owes has no day known here. Left out where a bar beside it says so. */
+  kind?: 'undated';
 }
 
-/** What is said under the balance, the most pressing first. A line with nothing to say is not there. */
-export function moneyLines(party: Pick<Party, 'type' | 'creditLimitRial'>, balance: PartyBalanceSummary | undefined): CardLine[] {
+/**
+ * What is said under the balance, the most pressing first. A line with nothing to say is not there. With `owed`,
+ * somebody the business owes gets the same two things a customer's debt gets: how much of it is late, and the day
+ * the next of it falls due.
+ */
+export function moneyLines(
+  party: Pick<Party, 'type' | 'creditLimitRial'>,
+  balance: PartyBalanceSummary | undefined,
+  owed?: OwedAge | null,
+  todayIso?: string
+): CardLine[] {
   if (!balance) return [];
   const lines: CardLine[] = [];
   const net = balance.netReceivableRial;
@@ -74,6 +86,22 @@ export function moneyLines(party: Pick<Party, 'type' | 'creditLimitRial'>, balan
     const since = balance.maxOverdueDays > 0 ? `، قدیمی‌ترین ${toPersianDigits(balance.maxOverdueDays)} روز` : '';
     // The amount stands right above; when all of it is late it is not said a second time.
     lines.push({ text: `${overdue >= net ? 'همهٔ آن' : `${toman(overdue)} تومان`} از سررسید گذشته${since}`, tone: 'danger' });
+  }
+  if (net < 0 && owed) {
+    if (owed.lateRial > 0) {
+      const since = owed.lateDays > 0 ? `، قدیمی‌ترین ${toPersianDigits(owed.lateDays)} روز` : '';
+      lines.push({ text: `${owed.lateRial >= owed.owedRial ? 'همهٔ آن' : `${toman(owed.lateRial)} تومان`} از سررسید گذشته${since}`, tone: 'danger' });
+    }
+    if (owed.nextDueIso && todayIso) {
+      const ahead = diffDaysIso(todayIso, owed.nextDueIso);
+      const day = ahead > 1 ? `${dueDayWords(owed.nextDueIso, todayIso)} (${toPersianDigits(ahead)} روز دیگر)` : dueDayWords(owed.nextDueIso, todayIso);
+      // When all of it falls due on one day, the amount above is the amount of that day. (Nothing is late then:
+      // what is late and what falls due next are two parts of the whole.)
+      const whole = owed.nextDueRial >= owed.owedRial;
+      lines.push({ text: whole ? `سررسید ${day}` : `سررسید بعدی ${day}، ${toman(owed.nextDueRial)} تومان`, tone: 'plain' });
+    }
+    // The part in no invoice given is not passed over: unsaid, it would read as «not yet due».
+    if (owed.undatedRial > 0 && lines.length > 0) lines.push({ text: `سررسید ${toman(owed.undatedRial)} تومان آن معلوم نیست`, tone: 'plain', kind: 'undated' });
   }
   if (balance.bouncedChecksCount > 0) lines.push({ text: `${toPersianDigits(balance.bouncedChecksCount)} چک برگشتی`, tone: 'danger' });
   if (balance.openChecksCount > 0) lines.push({ text: `${toPersianDigits(balance.openChecksCount)} چک در جریان`, tone: 'plain' });

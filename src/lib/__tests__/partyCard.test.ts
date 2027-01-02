@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InvoiceRecord, Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { docLine, moneyLines, partyKind, partyMay, settleWord, tradeFacts } from '../partyCard.ts';
+import type { OwedAge } from '../partyOwed.ts';
 
 const TODAY = '2026-06-10';
 
@@ -103,6 +104,65 @@ describe('what is said under the balance', () => {
     expect(texts(moneyLines(limited, balance(-10_000_000)))).toEqual(['plain: سقف نسیه ۵۰٬۰۰۰٬۰۰۰ تومان، ۵۰٬۰۰۰٬۰۰۰ تومان آن مانده']);
     // A supplier sells to the business; its limit, if somebody typed one, says nothing about what the business owes it.
     expect(moneyLines(party({ type: 'supplier', creditLimitRial: 500_000_000 }), balance(-10_000_000))).toEqual([]);
+  });
+
+  describe('for somebody the business owes', () => {
+    const supplier = party({ type: 'supplier' });
+    const owed = (owedRial: number, over: Partial<OwedAge> = {}): OwedAge => ({
+      owedRial, lateRial: 0, lateDays: 0, nextDueRial: 0, soonRial: 0, undatedRial: 0,
+      aging: { currentRial: owedRial, days1To30Rial: 0, days31To60Rial: 0, days61To90Rial: 0, over90DaysRial: 0 },
+      ...over,
+    });
+    const said = (rial: number, over: Partial<OwedAge> = {}) => texts(moneyLines(supplier, balance(-rial), owed(rial, over), TODAY));
+
+    it('says how much of it the business is late with, and the day the rest falls due', () => {
+      expect(said(90_000_000, { lateRial: 40_000_000, lateDays: 12, nextDueIso: '2026-06-15', nextDueRial: 30_000_000 })).toEqual([
+        'danger: ۴٬۰۰۰٬۰۰۰ تومان از سررسید گذشته، قدیمی‌ترین ۱۲ روز',
+        'plain: سررسید بعدی ۲۵ خرداد (۵ روز دیگر)، ۳٬۰۰۰٬۰۰۰ تومان',
+      ]);
+      expect(said(40_000_000, { lateRial: 40_000_000, lateDays: 46 })).toEqual(['danger: همهٔ آن از سررسید گذشته، قدیمی‌ترین ۴۶ روز']);
+    });
+
+    it('says the day alone when all of it falls due on one day', () => {
+      expect(said(30_000_000, { nextDueIso: '2026-06-15', nextDueRial: 30_000_000 })).toEqual(['plain: سررسید ۲۵ خرداد (۵ روز دیگر)']);
+      expect(said(30_000_000, { nextDueIso: '2026-06-10', nextDueRial: 30_000_000 })).toEqual(['plain: سررسید امروز']);
+      expect(said(30_000_000, { nextDueIso: '2026-06-11', nextDueRial: 10_000_000 })).toEqual(['plain: سررسید بعدی فردا، ۱٬۰۰۰٬۰۰۰ تومان']);
+    });
+
+    it('says nothing of a day when nothing waits for one, or when nobody worked it out', () => {
+      expect(said(30_000_000)).toEqual([]);
+      expect(moneyLines(supplier, balance(-30_000_000))).toEqual([]);
+    });
+
+    it('does not call all of it late, or all of it due on a day, when a part of it has no day, and says how much that is', () => {
+      // 40 is late and 60 is in no invoice this person is shown: «all of it» would be a guess, and so would silence
+      // about the rest, which reads as «not yet due».
+      expect(said(100_000_000, { lateRial: 40_000_000, lateDays: 46, undatedRial: 60_000_000 })).toEqual([
+        'danger: ۴٬۰۰۰٬۰۰۰ تومان از سررسید گذشته، قدیمی‌ترین ۴۶ روز',
+        'plain: سررسید ۶٬۰۰۰٬۰۰۰ تومان آن معلوم نیست',
+      ]);
+      expect(said(100_000_000, { nextDueIso: '2026-06-15', nextDueRial: 40_000_000, undatedRial: 60_000_000 })).toEqual([
+        'plain: سررسید بعدی ۲۵ خرداد (۵ روز دیگر)، ۴٬۰۰۰٬۰۰۰ تومان',
+        'plain: سررسید ۶٬۰۰۰٬۰۰۰ تومان آن معلوم نیست',
+      ]);
+      // With no day known for any of it there is nothing to set it against.
+      expect(said(100_000_000, { undatedRial: 100_000_000 })).toEqual([]);
+      // The page draws the same as a part of its bar, and asks for the line to be left out there.
+      const lines = moneyLines(supplier, balance(-100_000_000), owed(100_000_000, { lateRial: 40_000_000, lateDays: 46, undatedRial: 60_000_000 }), TODAY);
+      expect(lines.map((line) => line.kind)).toEqual([undefined, 'undated']);
+    });
+
+    it('says it for one who is both, and never for one who owes the business', () => {
+      const late = owed(40_000_000, { lateRial: 40_000_000, lateDays: 46 });
+      expect(texts(moneyLines(party({ type: 'both' }), balance(-40_000_000), late, TODAY))).toEqual(['danger: همهٔ آن از سررسید گذشته، قدیمی‌ترین ۴۶ روز']);
+      expect(moneyLines(party(), balance(40_000_000), late, TODAY)).toEqual([]);
+    });
+
+    it('puts no dot beside a digit', () => {
+      for (const line of moneyLines(supplier, balance(-90_000_000), owed(90_000_000, { lateRial: 40_000_000, lateDays: 12, nextDueIso: '2026-06-15', nextDueRial: 30_000_000 }), TODAY)) {
+        expect(line.text).not.toMatch(/[·•]\s*[۰-۹0-9]|[۰-۹0-9٪]\s*[·•]/);
+      }
+    });
   });
 
   it('puts no dot beside a digit', () => {

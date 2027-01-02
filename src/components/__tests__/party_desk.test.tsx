@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Party, PartyBalanceSummary } from '../../engine/types.ts';
+import { addDaysIso, todayIsoDate } from '../../engine/jalali.ts';
+import type { InvoiceRecord, Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { PartiesView } from '../PartiesView.tsx';
 
 /** Wide enough for a card beside the rows, or a phone where a row opens the whole page. */
@@ -214,6 +215,76 @@ describe('customers and suppliers, each in a list of their own', () => {
     press('بازگشت به فهرست');
     expect(screen.getByRole('button', { name: 'تأمین‌کنندگان' }).getAttribute('aria-pressed')).toBe('true');
     expect(rows().find((row) => row.getAttribute('aria-current') === 'true')?.textContent).toContain('پخش دوردست');
+  });
+});
+
+describe('the list of suppliers, and what the business is to pay them', () => {
+  const inDays = (days: number) => addDaysIso(todayIsoDate(), days);
+  /** A posted purchase with all of it still to be paid, falling due so many days from today. */
+  const bought = (id: string, partyId: string, dueIn: number, openRial: number): InvoiceRecord =>
+    ({
+      id, businessId: 'b', number: id, type: 'purchase', status: 'confirmed', partyId, partyName: '', issueDateIso: inDays(dueIn - 30), dueDateIso: inDays(dueIn),
+      grandTotalRial: openRial, openBalanceRial: openRial, remainingCreditRial: openRial, lines: [], createdBy: 'u', createdAt: `${inDays(dueIn - 30)}T08:00:00.000Z`,
+    }) as unknown as InvoiceRecord;
+  const suppliers = [
+    party('s_late', 'پخش البرز', { type: 'supplier' }),
+    party('s_later', 'پخش دماوند', { type: 'supplier' }),
+    party('s_soon', 'پخش سهند', { type: 'supplier' }),
+    party('s_far', 'پخش کارون', { type: 'supplier' }),
+    party('s_even', 'پخش بینالود', { type: 'supplier' }),
+  ];
+  const owing = {
+    partyBalances: [balance('s_late', -90_000_000), balance('s_later', -20_000_000), balance('s_soon', -30_000_000), balance('s_far', -70_000_000), balance('s_even')],
+    invoices: [bought('P-1', 's_late', -12, 40_000_000), bought('P-2', 's_late', 4, 50_000_000), bought('P-3', 's_later', -46, 20_000_000), bought('P-4', 's_soon', 1, 30_000_000), bought('P-5', 's_far', 40, 70_000_000)],
+  };
+  const rowOf = (name: string) => rows().find((row) => row.textContent?.includes(name))!;
+  const chips = () => within(screen.getByRole('group', { name: 'صافی فهرست' })).getAllByRole('button').map((button) => button.textContent);
+
+  it('says in each row how late the business is, or the day it is to pay', () => {
+    show(suppliers, owing);
+    expect(rowOf('پخش البرز').textContent).toContain('۹٬۰۰۰٬۰۰۰ تومان');
+    expect(within(rowOf('پخش البرز')).getByText('طلبکار از شما، ۱۲ روز از سررسید گذشته').className).toContain('status-danger');
+    expect(within(rowOf('پخش دماوند')).getByText('طلبکار از شما، ۴۶ روز از سررسید گذشته')).toBeTruthy();
+    const soon = within(rowOf('پخش سهند')).getByText('طلبکار از شما، سررسید فردا');
+    expect(soon.className).not.toContain('status-danger');
+    expect(within(rowOf('پخش کارون')).getByText(/^طلبکار از شما، سررسید [۰-۹]+ \S+( [۰-۹]+)?$/)).toBeTruthy();
+    expect(rowOf('پخش بینالود').textContent).toContain('تسویه');
+    for (const row of rows()) expect(row.textContent).not.toMatch(DOT_BESIDE_DIGIT);
+  });
+
+  it('cuts the list down to whom the business is late with, and whom it is to pay within a week', () => {
+    show(suppliers, owing);
+    expect(chips()).toEqual(['همه', 'طلبکار (۴)', 'پرداخت دیرشده (۲)', 'سررسید تا ۷ روز دیگر (۲)']);
+    press('پرداخت دیرشده (۲)');
+    expect(names()).toEqual(['پخش دماوند', 'پخش البرز']);
+    expect(screen.getByRole('status').textContent).toBe('۲ تأمین‌کننده، ۶٬۰۰۰٬۰۰۰ تومان از سررسید پرداخت گذشته');
+    press('سررسید تا ۷ روز دیگر (۲)');
+    expect(names()).toEqual(['پخش سهند', 'پخش البرز']);
+    expect(screen.getByRole('status').textContent).toBe('۲ تأمین‌کننده، ۸٬۰۰۰٬۰۰۰ تومان تا ۷ روز دیگر سررسید می‌شود');
+    expect(screen.getByRole('status').textContent).not.toMatch(DOT_BESIDE_DIGIT);
+  });
+
+  it('says «at least» of the sum to somebody who is shown only some of the invoices', () => {
+    // 90 is owed to «پخش البرز» and only the late 40 of it is in an invoice this person is shown.
+    show(suppliers, { ...owing, invoices: owing.invoices.filter((inv) => inv.id !== 'P-2') });
+    press('پرداخت دیرشده (۲)');
+    expect(screen.getByRole('status').textContent).toBe('۲ تأمین‌کننده، دست‌کم ۶٬۰۰۰٬۰۰۰ تومان از سررسید پرداخت گذشته');
+    press('سررسید تا ۷ روز دیگر (۱)');
+    expect(screen.getByRole('status').textContent).toBe('۱ تأمین‌کننده، دست‌کم ۳٬۰۰۰٬۰۰۰ تومان تا ۷ روز دیگر سررسید می‌شود');
+    press('طلبکار (۴)');
+    expect(screen.getByRole('status').textContent).toBe('۴ تأمین‌کننده، جمع طلبشان از شما ۲۱٬۰۰۰٬۰۰۰ تومان');
+  });
+
+  it('offers neither where the business is late with nobody and pays nobody this week', () => {
+    show(suppliers, { ...owing, invoices: [bought('P-5', 's_far', 40, 70_000_000)] });
+    expect(chips()).toEqual(['همه', 'طلبکار (۴)']);
+  });
+
+  it('says none of it to somebody the balances are not shown to', () => {
+    // The server sends no balance to one who does not see them, and the invoices alone tell nobody what is owed.
+    show(suppliers, { ...owing, partyBalances: [] });
+    expect(screen.queryByRole('group', { name: 'صافی فهرست' })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/طلبکار|سررسید|دیرشده/);
   });
 });
 

@@ -1,5 +1,4 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { analyzeSupplierPriceHistory } from '../../engine/accounting.ts';
 import { computeCustomerDossierMetrics, computeSupplierDossierMetrics } from '../../engine/catalog.ts';
 import { formatToman } from '../../engine/money.ts';
 import { toPersianDigits } from '../../engine/persian.ts';
@@ -8,8 +7,9 @@ import type {
 } from '../../engine/types.ts';
 import { shortDate } from '../../lib/invoiceList.ts';
 import { docLine, type PartyMay } from '../../lib/partyCard.ts';
+import type { OwedAge } from '../../lib/partyOwed.ts';
 import {
-  ACTIVITY_KINDS, agingParts, buyingLines, chequeLine, contactLog, partyDocs, priceChangeWords, supplyGoodWords, supplyLines, termLines, type ContactEntry,
+  ACTIVITY_KINDS, agingParts, buyingLines, chequeLine, contactLog, partyDocs, priceChangeWords, suppliedGoodWords, suppliedGoods, supplyLines, termLines, type ContactEntry,
 } from '../../lib/partyPage.ts';
 import { DebtReminder } from '../DebtReminder.tsx';
 import { DateInput } from '../forms/DateInput.tsx';
@@ -38,6 +38,8 @@ export interface PartyPageProps {
   party: Party;
   /** Absent for somebody the server does not tell balances to: then nothing about what is owed is said. */
   balance: PartyBalanceSummary | undefined;
+  /** What the business owes them, by due day; only for somebody it owes. */
+  owed?: OwedAge;
   may: PartyMay;
   /** Whether this person is told what goods cost. */
   seesCost: boolean;
@@ -76,11 +78,17 @@ function Part({ name, beside, children }: { name: string; beside?: ReactNode; ch
   );
 }
 
-const AGE_TONE = { plain: 'bg-[var(--text-tertiary)]', late: 'bg-[var(--status-warning)]', danger: 'bg-[var(--status-danger)]' } as const;
+const AGE_TONE = {
+  plain: 'bg-[var(--text-tertiary)]',
+  // Fainter than what is known not to be due: nobody here knows its day.
+  unknown: 'bg-[var(--text-tertiary)] opacity-40',
+  late: 'bg-[var(--status-warning)]',
+  danger: 'bg-[var(--status-danger)]',
+} as const;
 
 /** How old a debt is: one thin bar, and under it the same in words. */
-function DebtAge({ balance }: { balance: PartyBalanceSummary | undefined }) {
-  const parts = agingParts(balance);
+function DebtAge({ balance, owed }: { balance: PartyBalanceSummary | undefined; owed?: OwedAge }) {
+  const parts = agingParts(balance, owed);
   if (parts.length === 0) return null;
   const whole = parts.reduce((sum, part) => sum + part.rial, 0);
   return (
@@ -198,7 +206,7 @@ const STATE_TONE: Record<ContactEntry['tone'], string> = {
 
 /** The whole page of one customer or supplier: who and how much, then what was said, the documents, and what is known of the trade. */
 export function PartyPage({
-  party, balance, may, seesCost, today, invoices, checks, messages, promises, activities, products, productSuppliers,
+  party, balance, owed, may, seesCost, today, invoices, checks, messages, promises, activities, products, productSuppliers,
   onInspectTrace, onSettle, onEdit, onOpenInvoice, onOpenProductDetail, onSendMessage, onCreatePromise, onUpdatePromiseStatus, onLogActivity,
 }: PartyPageProps) {
   const [form, setForm] = useState<'note' | 'promise' | 'remind' | null>(null);
@@ -218,17 +226,7 @@ export function PartyPage({
   const terms = termLines(party);
   const buying = useMemo(() => (sells ? computeCustomerDossierMetrics(party.id, invoices) : null), [sells, party.id, invoices]);
   const supply = useMemo(() => (buys ? computeSupplierDossierMetrics(party.id, invoices, productSuppliers) : null), [buys, party.id, invoices, productSuppliers]);
-  const brought = useMemo(() => (buys ? productSuppliers.filter((link) => link.supplierId === party.id) : []), [buys, productSuppliers, party.id]);
-  const priceChanges = useMemo(
-    () =>
-      buys && seesCost
-        ? analyzeSupplierPriceHistory(invoices, products).filter(
-            (d) => d.deltaPct !== 0 && (brought.some((link) => link.productId === d.productId) || d.latestSupplierName === party.name)
-          )
-        : [],
-    [buys, seesCost, invoices, products, brought, party.name]
-  );
-  const productName = useMemo(() => new Map(products.map((p) => [p.id, p.name])), [products]);
+  const brought = useMemo(() => (buys ? suppliedGoods(party.id, invoices, productSuppliers, products) : []), [buys, party.id, invoices, productSuppliers, products]);
 
   const mayNote = may.log && !!onLogActivity;
   const mayPromise = may.promise && !!onCreatePromise && owes;
@@ -405,7 +403,7 @@ export function PartyPage({
   );
 
   const brings = [party.suppliedCategories?.length ? `می‌آورد: ${party.suppliedCategories.join('، ')}` : '', party.suppliedBrands?.length ? `برندها: ${party.suppliedBrands.join('، ')}` : ''].filter(Boolean);
-  const buyingFromThem = buys && (supplySaid.length > 0 || brings.length > 0 || brought.length > 0 || priceChanges.length > 0) && (
+  const buyingFromThem = buys && (supplySaid.length > 0 || brings.length > 0 || brought.length > 0) && (
     <Part name="خرید از او">
       {(supplySaid.length > 0 || brings.length > 0) && (
         <div className="space-y-0.5">
@@ -418,39 +416,19 @@ export function PartyPage({
           <p className={QUIET}>{`کالاهایی که از او می‌خرید (${toPersianDigits(brought.length)})`}</p>
           <div className={ROWS}>
             <PagedItems items={brought} pageSize={6} resetKey={party.id}>
-              {(link) => {
-                const name = productName.get(link.productId);
-                const words = supplyGoodWords(link);
-                if (!name) return null;
+              {(good) => {
+                const productId = good.productId;
+                // How the price moved is said only to somebody who sees what goods cost.
+                const moved = seesCost ? priceChangeWords({ deltaPct: good.changePct }) : null;
                 return (
-                  <div key={link.id} className="py-2">
-                    {onOpenProductDetail ? (
-                      <button type="button" onClick={() => onOpenProductDetail(link.productId)} className="min-h-11 cursor-pointer text-start font-medium text-[var(--brand-primary)] lg:min-h-0">{name}</button>
+                  <div key={good.key} data-good={good.name} className="py-2">
+                    {onOpenProductDetail && productId ? (
+                      <button type="button" onClick={() => onOpenProductDetail(productId)} className="min-h-11 cursor-pointer text-start font-medium text-[var(--brand-primary)] lg:min-h-0">{good.name}</button>
                     ) : (
-                      <div className="font-medium">{name}</div>
+                      <div className="font-medium">{good.name}</div>
                     )}
-                    {words && <div className={`text-[12px] leading-5 tabular-nums ${QUIET}`}>{words}</div>}
-                  </div>
-                );
-              }}
-            </PagedItems>
-          </div>
-        </div>
-      )}
-      {priceChanges.length > 0 && (
-        <div className="space-y-1">
-          <p className={QUIET}>قیمت این‌ها در آخرین خرید عوض شد</p>
-          <div className={ROWS}>
-            <PagedItems items={priceChanges} pageSize={4} resetKey={party.id}>
-              {(change) => {
-                const said = priceChangeWords(change);
-                return (
-                  <div key={change.productId} className="flex items-baseline justify-between gap-3 py-2">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{change.productName}</div>
-                      {said && <div className={`text-[12px] leading-5 ${said.tone === 'danger' ? DANGER : 'text-[var(--status-success)]'}`}>{said.words}</div>}
-                    </div>
-                    <div className="shrink-0 font-semibold tabular-nums">{money(change.latestUnitCostRial)}</div>
+                    <div className={`text-[12px] leading-5 tabular-nums ${QUIET}`}>{suppliedGoodWords(good, today, seesCost)}</div>
+                    {moved && <div className={`text-[12px] leading-5 ${moved.tone === 'danger' ? DANGER : 'text-[var(--status-success)]'}`}>{moved.words}</div>}
                   </div>
                 );
               }}
@@ -494,10 +472,10 @@ export function PartyPage({
             {party.address && <p className={`text-[13px] leading-6 ${QUIET}`}>{`نشانی: ${party.address}`}</p>}
           </div>
           <div className="text-[13px] leading-6">
-            <PartyMoney party={party} balance={balance} />
+            <PartyMoney party={party} balance={balance} owed={owed} today={today} aged={agingParts(balance, owed).length > 0} />
           </div>
         </div>
-        <DebtAge balance={balance} />
+        <DebtAge balance={balance} owed={owed} />
         <div className="flex flex-wrap items-center gap-2">
           <PartyButtons balance={balance} may={may} onSettle={onSettle} onEdit={onEdit}>
             {balance && (

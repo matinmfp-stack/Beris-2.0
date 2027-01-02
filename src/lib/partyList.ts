@@ -4,9 +4,17 @@ import { findDuplicateParties, overdueRial } from '../engine/accounting.ts';
 import { createPersianMatcher, normalizePersianText, normalizePersianTight, toAsciiDigits, toPersianDigits } from '../engine/persian.ts';
 import type { DuplicatePartyMatch, Party, PartyBalanceSummary } from '../engine/types.ts';
 import { partyGroups, type PartySide } from './partyDraft.ts';
+import { SOON_DAYS, dueDayWords, type OwedAge } from './partyOwed.ts';
 
-/** «owes»: owes the business. «late»: owes and a due day has passed. «due»: to be followed up by today. «owed»: the business owes them. */
-export type PartyFilter = 'all' | 'owes' | 'late' | 'due' | 'owed';
+/**
+ * «owes»: owes the business. «late»: owes and a due day has passed. «due»: to be followed up by today.
+ * «owed»: the business owes them. «owedLate»: the business owes them and is past a due day.
+ * «owedSoon»: the business is to pay them something within a week.
+ */
+export type PartyFilter = 'all' | 'owes' | 'late' | 'due' | 'owed' | 'owedLate' | 'owedSoon';
+const FILTERS = ['owes', 'late', 'due', 'owed', 'owedLate', 'owedSoon'] as const;
+/** The days the filter «owedSoon» looks ahead. */
+export const OWED_SOON_DAYS = SOON_DAYS;
 
 /** One who is both stands in both lists. */
 export const onSide = (party: Pick<Party, 'type'>, side: PartySide): boolean => party.type === 'both' || party.type === side;
@@ -82,13 +90,21 @@ export interface PartyRow {
   balance?: PartyBalanceSummary;
   /** A day was set to follow them up, and it has come. */
   followUp: boolean;
+  /** What the business owes them, by due day; missing for one it owes nothing, and where nobody worked it out. */
+  owed?: OwedAge;
 }
 
-export function partyRows(parties: readonly Party[], balances: ReadonlyMap<string, PartyBalanceSummary>, todayIso: string): PartyRow[] {
+export function partyRows(
+  parties: readonly Party[],
+  balances: ReadonlyMap<string, PartyBalanceSummary>,
+  todayIso: string,
+  owed?: ReadonlyMap<string, OwedAge>
+): PartyRow[] {
   return parties.map((party) => ({
     party,
     balance: balances.get(party.id),
     followUp: !!party.nextFollowUpIso && party.nextFollowUpIso.slice(0, 10) <= todayIso,
+    owed: owed?.get(party.id),
   }));
 }
 
@@ -101,6 +117,10 @@ export function inPartyFilter(row: PartyRow, filter: PartyFilter): boolean {
       return net > 0 && (row.balance?.maxOverdueDays ?? 0) > 0;
     case 'owed':
       return net < 0;
+    case 'owedLate':
+      return net < 0 && (row.owed?.lateRial ?? 0) > 0;
+    case 'owedSoon':
+      return net < 0 && (row.owed?.soonRial ?? 0) > 0;
     case 'due':
       return row.followUp;
     default:
@@ -109,23 +129,27 @@ export function inPartyFilter(row: PartyRow, filter: PartyFilter): boolean {
 }
 
 export function partyCounts(rows: readonly PartyRow[]): Record<Exclude<PartyFilter, 'all'>, number> {
-  const counts = { owes: 0, late: 0, due: 0, owed: 0 };
+  const counts = { owes: 0, late: 0, due: 0, owed: 0, owedLate: 0, owedSoon: 0 };
   for (const row of rows) {
-    for (const filter of ['owes', 'late', 'due', 'owed'] as const) if (inPartyFilter(row, filter)) counts[filter] += 1;
+    for (const filter of FILTERS) if (inPartyFilter(row, filter)) counts[filter] += 1;
   }
   return counts;
 }
 
 /**
- * The sum a filter is about: what is owed, the part of it past its due day, or what the business owes. Nothing
- * for the whole list or for follow-ups, and nothing when one of the balances is not known.
+ * The sum a filter is about: what is owed, the part of it past its due day, what the business owes, the part of
+ * that it is late with, or the part it is to pay within a week. Nothing for the whole list or for follow-ups, and
+ * nothing when one of the balances is not known.
  */
 export function filterTotalRial(rows: readonly PartyRow[], filter: PartyFilter): number | null {
   if (filter === 'all' || filter === 'due' || rows.length === 0) return null;
   let total = 0;
   for (const row of rows) {
     if (!row.balance) return null;
-    total += filter === 'late' ? overdueRial(row.balance) : Math.abs(row.balance.netReceivableRial);
+    if (filter === 'late') total += overdueRial(row.balance);
+    else if (filter === 'owedLate') total += row.owed?.lateRial ?? 0;
+    else if (filter === 'owedSoon') total += row.owed?.soonRial ?? 0;
+    else total += Math.abs(row.balance.netReceivableRial);
   }
   return total;
 }
@@ -146,6 +170,10 @@ export function orderParties(rows: readonly PartyRow[], filter: PartyFilter, sea
       return [...rows].sort((a, b) => net(a) - net(b) || byName(a, b));
     case 'late':
       return [...rows].sort((a, b) => (b.balance?.maxOverdueDays ?? 0) - (a.balance?.maxOverdueDays ?? 0) || net(b) - net(a));
+    case 'owedLate':
+      return [...rows].sort((a, b) => (b.owed?.lateDays ?? 0) - (a.owed?.lateDays ?? 0) || (b.owed?.lateRial ?? 0) - (a.owed?.lateRial ?? 0) || byName(a, b));
+    case 'owedSoon':
+      return [...rows].sort((a, b) => (a.owed?.nextDueIso ?? '').localeCompare(b.owed?.nextDueIso ?? '') || (b.owed?.soonRial ?? 0) - (a.owed?.soonRial ?? 0) || byName(a, b));
     case 'due':
       return [...rows].sort((a, b) => (a.party.nextFollowUpIso ?? '').localeCompare(b.party.nextFollowUpIso ?? '') || byName(a, b));
     default:
@@ -155,15 +183,27 @@ export function orderParties(rows: readonly PartyRow[], filter: PartyFilter, sea
 
 export type BalanceTone = 'owes' | 'late' | 'owed' | 'even';
 
-/** A balance as a person says it: how much, and who owes whom. Nothing for a balance that is not shown. */
-export function balanceWords(balance: PartyBalanceSummary | undefined): { rial: number; words: string; tone: BalanceTone } | null {
+/**
+ * A balance as a person says it: how much, and who owes whom. Nothing for a balance that is not shown. With
+ * `owed`, somebody the business owes is also said to be waiting past a due day, or the day they are to be paid.
+ */
+export function balanceWords(
+  balance: PartyBalanceSummary | undefined,
+  owed?: OwedAge,
+  todayIso?: string
+): { rial: number; words: string; tone: BalanceTone } | null {
   if (!balance) return null;
   const net = balance.netReceivableRial;
   if (net > 0 && balance.maxOverdueDays > 0) {
     return { rial: net, words: `${toPersianDigits(balance.maxOverdueDays)} روز از سررسید گذشته`, tone: 'late' };
   }
   if (net > 0) return { rial: net, words: 'بدهکار به شما', tone: 'owes' };
-  if (net < 0) return { rial: -net, words: 'طلبکار از شما', tone: 'owed' };
+  if (net < 0) {
+    // The business being late is said as loudly as a customer being late: it is the row to act on.
+    if (owed && owed.lateDays > 0) return { rial: -net, words: `طلبکار از شما، ${toPersianDigits(owed.lateDays)} روز از سررسید گذشته`, tone: 'late' };
+    if (owed?.nextDueIso && todayIso) return { rial: -net, words: `طلبکار از شما، سررسید ${dueDayWords(owed.nextDueIso, todayIso)}`, tone: 'owed' };
+    return { rial: -net, words: 'طلبکار از شما', tone: 'owed' };
+  }
   return { rial: 0, words: 'تسویه', tone: 'even' };
 }
 
@@ -188,6 +228,11 @@ export interface PartyDeskView {
   counts: Record<Exclude<PartyFilter, 'all'>, number>;
   groups: Array<{ id: string; label: string; count: number }>;
   totalRial: number | null;
+  /**
+   * The sum is a floor, not the whole: a part of what is owed to somebody in this list has no day known here, and
+   * may be late or fall due as well.
+   */
+  totalAtLeast: boolean;
   /** The word the list was searched by: the one typed in the page, or the one of the whole app. */
   word: string;
   narrowed: boolean;
@@ -204,8 +249,10 @@ export function partyDeskView(input: {
   state: PartyDeskState;
   /** What was typed in the search of the whole app; the list has a field of its own as well. */
   searchQuery: string;
+  /** What the business owes each of them, by due day; see `owedByParty`. */
+  owed?: ReadonlyMap<string, OwedAge>;
 }): PartyDeskView {
-  const { parties, balances, todayIso, side, state } = input;
+  const { parties, balances, todayIso, side, state, owed } = input;
   const own = state.typed.trim();
   const app = input.searchQuery.trim();
   const word = own || app;
@@ -216,16 +263,18 @@ export function partyDeskView(input: {
     return found.filter((party) => also.has(party.id));
   };
   const here = parties.filter((party) => onSide(party, side));
-  const cut = partyRows(fits(here), balances, todayIso).filter(
+  const cut = partyRows(fits(here), balances, todayIso, owed).filter(
     (row) => inPartyFilter(row, state.filter) && (state.group === ALL_PARTY_GROUPS || groupOfParty(row.party) === state.group)
   );
   const rows = orderParties(cut, state.filter, word !== '');
+  const byDay = state.filter === 'owedLate' || state.filter === 'owedSoon';
   return {
     sideCount: here.length,
     rows,
-    counts: partyCounts(partyRows(here, balances, todayIso)),
+    counts: partyCounts(partyRows(here, balances, todayIso, owed)),
     groups: groupsOfParties(here),
     totalRial: filterTotalRial(rows, state.filter),
+    totalAtLeast: byDay && here.some((party) => (owed?.get(party.id)?.undatedRial ?? 0) > 0),
     word,
     narrowed: word !== '' || state.filter !== 'all' || state.group !== ALL_PARTY_GROUPS,
     elsewhere: rows.length === 0 && word !== '' ? fits(parties.filter((party) => !onSide(party, side))).length : 0,

@@ -6,6 +6,7 @@ import { toPersianDigits } from '../engine/persian.ts';
 import type { CheckRecord, CheckStatus, InteractionMessage, InvoiceRecord, Party, PartyActivity, PartyActivityType, PartyBalanceSummary, PaymentPromise, ProductSupplierLink, SupplierPriceDelta } from '../engine/types.ts';
 import { shortDate } from './invoiceList.ts';
 import { isUnpaid, newestFirst } from './partyCard.ts';
+import type { OwedAge } from './partyOwed.ts';
 
 const toman = (rial: number) => formatToman(rial, { withUnit: false });
 const count = (n: number) => toPersianDigits(n);
@@ -13,20 +14,28 @@ const count = (n: number) => toPersianDigits(n);
 export interface AgingPart {
   label: string;
   rial: number;
-  tone: 'plain' | 'late' | 'danger';
+  /** «unknown»: a part whose due day nobody here knows. */
+  tone: 'plain' | 'unknown' | 'late' | 'danger';
 }
 
-/** What a party owes, split by how long past its day. Empty unless some of it is late: the head says the rest. */
-export function agingParts(balance: PartyBalanceSummary | undefined): AgingPart[] {
-  if (!balance || balance.netReceivableRial <= 0) return [];
-  const a = balance.aging;
+/**
+ * What a party owes, split by how long past its day; or, with `owed`, what the business owes them. Empty unless
+ * some of it is late: the head says the rest.
+ */
+export function agingParts(balance: PartyBalanceSummary | undefined, owed?: Pick<OwedAge, 'aging' | 'undatedRial'> | null): AgingPart[] {
+  if (!balance || balance.netReceivableRial === 0) return [];
+  const a = balance.netReceivableRial > 0 ? balance.aging : owed?.aging;
+  if (!a) return [];
+  // Of what the business owes, the part in no invoice shown here is not called «not yet due».
+  const undated = balance.netReceivableRial < 0 ? Math.min(a.currentRial, owed?.undatedRial ?? 0) : 0;
   const parts: AgingPart[] = [
-    { label: 'هنوز سررسید نشده', rial: a.currentRial, tone: 'plain' },
+    { label: 'هنوز سررسید نشده', rial: a.currentRial - undated, tone: 'plain' },
+    { label: 'سررسید نامعلوم', rial: undated, tone: 'unknown' },
     { label: 'تا ۳۰ روز گذشته', rial: a.days1To30Rial, tone: 'late' },
     { label: '۳۱ تا ۶۰ روز گذشته', rial: a.days31To60Rial, tone: 'danger' },
     { label: 'بیش از ۶۰ روز گذشته', rial: a.days61To90Rial + a.over90DaysRial, tone: 'danger' },
   ];
-  if (!parts.slice(1).some((part) => part.rial > 0)) return [];
+  if (!parts.some((part) => part.rial > 0 && (part.tone === 'late' || part.tone === 'danger'))) return [];
   return parts.filter((part) => part.rial > 0);
 }
 
@@ -66,12 +75,86 @@ export function supplyLines(metrics: SupplierDossierMetrics | null): string[] {
   return lines;
 }
 
-/** What is known of one good a supplier brings. The price is 0 for somebody who does not see what goods cost. */
-export function supplyGoodWords(link: Pick<ProductSupplierLink, 'lastQuotedPriceRial' | 'minOrderQty' | 'leadTimeDays'>): string {
+export interface SuppliedGood {
+  key: string;
+  /** Missing for a line of an invoice that nobody tied to a good. */
+  productId?: string;
+  name: string;
+  /** The last day it was bought from them; missing for a good that is only tied to them. */
+  lastDayIso?: string;
+  lastQty: number;
+  unit: string;
+  /** What one of it cost the last time; for a good not bought yet, the price they last gave. 0 when not known. */
+  unitPriceRial: number;
+  /** Against the buying before it from the same supplier, in percent; 0 when there was none or it cost the same. */
+  changePct: number;
+  minOrderQty: number;
+  leadTimeDays: number;
+}
+
+/**
+ * The goods one supplier brings: what was really bought from them, the newest first, each with its last buying and
+ * how its price moved against their invoice before it; then the goods somebody tied to them that were not bought yet.
+ */
+export function suppliedGoods(
+  partyId: string,
+  invoices: readonly InvoiceRecord[],
+  links: readonly ProductSupplierLink[],
+  products: ReadonlyArray<{ id: string; name: string }>
+): SuppliedGood[] {
+  const nameOf = new Map(products.map((product) => [product.id, product.name]));
+  const own = links.filter((link) => link.supplierId === partyId);
+  const linkOf = new Map(own.map((link) => [link.productId, link]));
+  const goods = new Map<string, SuppliedGood & { invoiceId: string; compared: boolean }>();
+  const purchases = newestFirst(invoices.filter((inv) => inv.partyId === partyId && inv.type === 'purchase' && inv.status === 'confirmed' && (!inv.docKind || inv.docKind === 'invoice')));
+  for (const inv of purchases) {
+    for (const line of inv.lines) {
+      const key = line.productId ? `p:${line.productId}` : `d:${line.description}`;
+      const seen = goods.get(key);
+      if (!seen) {
+        const link = line.productId ? linkOf.get(line.productId) : undefined;
+        goods.set(key, {
+          key, productId: line.productId, name: (line.productId && nameOf.get(line.productId)) || line.description,
+          lastDayIso: inv.issueDateIso, lastQty: line.qty, unit: line.unit, unitPriceRial: line.unitPriceRial, changePct: 0,
+          minOrderQty: link?.minOrderQty ?? 0, leadTimeDays: link?.leadTimeDays ?? 0, invoiceId: inv.id, compared: false,
+        });
+      } else if (!seen.compared && seen.invoiceId !== inv.id && line.unitPriceRial > 0) {
+        // The first older invoice that has it is the buying before.
+        seen.changePct = Math.round(((seen.unitPriceRial - line.unitPriceRial) / line.unitPriceRial) * 100);
+        seen.compared = true;
+      }
+    }
+  }
+  const bought: SuppliedGood[] = [...goods.values()].map(({ invoiceId: _invoiceId, compared: _compared, ...good }) => good);
+  const tiedOnly: SuppliedGood[] = own
+    .filter((link) => !goods.has(`p:${link.productId}`) && nameOf.has(link.productId))
+    .map((link) => ({
+      key: `p:${link.productId}`, productId: link.productId, name: nameOf.get(link.productId)!, lastQty: 0, unit: '',
+      unitPriceRial: link.lastQuotedPriceRial, changePct: 0, minOrderQty: link.minOrderQty, leadTimeDays: link.leadTimeDays,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'fa', { numeric: true }));
+  return [...bought, ...tiedOnly];
+}
+
+/** A part of a unit the Persian way: «۲٫۵». */
+const qtyFa = (qty: number) => toPersianDigits(String(qty)).replace('.', '٫');
+
+/**
+ * One good a supplier brings, in a line: the last buying, then what is known of ordering it. What one of it cost is
+ * said only to somebody who sees what goods cost.
+ */
+export function suppliedGoodWords(good: SuppliedGood, todayIso: string, seesCost: boolean): string {
   const parts: string[] = [];
-  if (link.lastQuotedPriceRial > 0) parts.push(`آخرین قیمت ${toman(link.lastQuotedPriceRial)} تومان`);
-  if (link.minOrderQty > 1) parts.push(`کمترین سفارش ${count(link.minOrderQty)}`);
-  if (link.leadTimeDays > 0) parts.push(`تحویل ${count(link.leadTimeDays)} روزه`);
+  const priced = seesCost && good.unitPriceRial > 0;
+  if (good.lastDayIso) {
+    parts.push(`آخرین خرید ${shortDate(good.lastDayIso, todayIso)}`, `${qtyFa(good.lastQty)} ${good.unit}`.trim());
+    if (priced) parts.push(`هر ${good.unit} ${toman(good.unitPriceRial)} تومان`);
+  } else {
+    parts.push('هنوز از او خریده نشده');
+    if (priced) parts.push(`آخرین قیمت ${toman(good.unitPriceRial)} تومان`);
+  }
+  if (good.minOrderQty > 1) parts.push(`کمترین سفارش ${count(good.minOrderQty)}`);
+  if (good.leadTimeDays > 0) parts.push(`تحویل ${count(good.leadTimeDays)} روزه`);
   return parts.join('، ');
 }
 

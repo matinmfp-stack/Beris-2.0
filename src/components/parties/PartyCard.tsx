@@ -6,6 +6,7 @@ import { formatToman } from '../../engine/money.ts';
 import { toAsciiDigits, toPersianDigits } from '../../engine/persian.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { docLine, moneyLines, partyKind, settleWord, tradeFacts, type PartyMay } from '../../lib/partyCard.ts';
+import type { OwedAge } from '../../lib/partyOwed.ts';
 
 const money = (rial: number) => formatToman(rial, { withUnit: false });
 const BOX = 'rounded-2xl bg-[var(--bg-surface-solid)] px-4 py-3 text-[13px] leading-6';
@@ -59,11 +60,23 @@ export function PartyWho({ party, level = 2 }: { party: Party; level?: 2 | 3 }) 
   );
 }
 
-/** Who owes whom and how much, and under it only what has something to say. */
-export function PartyMoney({ party, balance }: { party: Party; balance: PartyBalanceSummary | undefined }) {
+/**
+ * Who owes whom and how much, and under it only what has something to say. `owed` is what the business owes them
+ * by due day, for somebody it owes.
+ */
+export function PartyMoney({
+  party, balance, owed, today, aged = false,
+}: {
+  party: Party;
+  balance: PartyBalanceSummary | undefined;
+  owed?: OwedAge;
+  today: string;
+  /** The debt is drawn split by its age right beside this: what that split says is not said twice. */
+  aged?: boolean;
+}) {
   if (!balance) return <p className={QUIET}>{BALANCE_NOT_SHOWN_FA}</p>;
   const net = balance.netReceivableRial;
-  const lines = moneyLines(party, balance);
+  const lines = moneyLines(party, balance, owed, today).filter((line) => !(aged && line.kind === 'undated'));
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -120,6 +133,8 @@ export function PartyButtons({
 interface PartyCardProps {
   party: Party;
   balance: PartyBalanceSummary | undefined;
+  /** What the business owes them, by due day. */
+  owed?: OwedAge;
   invoices: readonly InvoiceRecord[];
   today: string;
   may: PartyMay;
@@ -132,7 +147,7 @@ interface PartyCardProps {
  * The one chosen, beside the rows: who, how to reach them, who owes whom, the last of the trade, and what this
  * person may do. Everything else is a tap away on the whole page.
  */
-export function PartyCard({ party, balance, invoices, today, may, onSettle, onEdit, onOpen }: PartyCardProps) {
+export function PartyCard({ party, balance, owed, invoices, today, may, onSettle, onEdit, onOpen }: PartyCardProps) {
   // Somebody the balance is not shown to is told what was traded and when, not what is still owed for it.
   const owedShown = !!balance;
   const trade = tradeFacts(party, invoices, today, owedShown);
@@ -147,7 +162,7 @@ export function PartyCard({ party, balance, invoices, today, may, onSettle, onEd
       </div>
 
       <div className={BOX}>
-        <PartyMoney party={party} balance={balance} />
+        <PartyMoney party={party} balance={balance} owed={owed} today={today} />
       </div>
 
       {(trade.lines.length > 0 || trade.recent.length > 0) && (

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addDaysIso, todayIsoDate } from '../../engine/jalali.ts';
 import type { CheckRecord, InteractionMessage, InvoiceRecord, Party, PartyActivity, PartyBalanceSummary, PaymentPromise } from '../../engine/types.ts';
+import { shortDate } from '../../lib/invoiceList.ts';
 import { PartiesView } from '../PartiesView.tsx';
 
 afterEach(() => {
@@ -305,16 +306,70 @@ describe('the page of a supplier, under its head', () => {
     };
     const props = open('s_alborz', over);
     const supply = part('خرید از او');
-    expect(within(supply).getByText('کالاهایی که از او می‌خرید (۱)')).toBeTruthy();
-    expect(within(supply).getByText('آخرین قیمت ۱۲۰٬۰۰۰ تومان، کمترین سفارش ۱۰، تحویل ۳ روزه')).toBeTruthy();
+    // What was really bought, not only what somebody tied to the supplier by hand.
+    expect(within(supply).getByText('کالاهایی که از او می‌خرید (۲)')).toBeTruthy();
+    const rows = [...supply.querySelectorAll<HTMLElement>('[data-good]')];
+    expect(rows.map((row) => row.dataset.good)).toEqual(['برنج طارم', 'روغن مایع']);
+    const day = shortDate(ago(3), TODAY);
+    expect(within(rows[0]).getByText(`آخرین خرید ${day}، ۵ کیسه، هر کیسه ۱۲۰٬۰۰۰ تومان، کمترین سفارش ۱۰، تحویل ۳ روزه`)).toBeTruthy();
+    expect(within(rows[0]).getByText('۲۰٪ گران‌تر از خرید قبل').className).toContain('status-danger');
+    expect(within(rows[1]).getByText(`آخرین خرید ${day}، ۵ عدد، هر عدد ۵۰٬۰۰۰ تومان`)).toBeTruthy();
+    // What cost the same as before is no news.
+    expect(rows[1].textContent).not.toMatch(/گران‌تر|ارزان‌تر/);
+    expect(supply.textContent).not.toContain('قیمت این‌ها در آخرین خرید عوض شد');
+    expect(supply.textContent).not.toMatch(DOT_BESIDE_DIGIT);
     fireEvent.click(within(supply).getByRole('button', { name: 'برنج طارم' }));
     expect(props.onOpenProductDetail).toHaveBeenCalledWith('prd_rice');
-    expect(within(supply).getByText('۲۰٪ گران‌تر از خرید قبل')).toBeTruthy();
-    // What cost the same as before is no news.
-    expect(supply.textContent).not.toContain('روغن مایع');
+    cleanup();
+
+    // A line of an invoice that nobody tied to a good has no page to open: it is named, not offered as a button.
+    const loose = invoice('B-3', { type: 'purchase', partyId: 's_alborz', partyName: 'پخش البرز', issueDateIso: ago(1), lines: [
+      { description: 'کارتن خالی', qty: 20, unit: 'عدد', unitPriceRial: 10_000, lineTotalRial: 200_000 },
+    ] as never });
+    open('s_alborz', { ...over, invoices: [...over.invoices, loose] });
+    const withLoose = part('خرید از او');
+    expect([...withLoose.querySelectorAll<HTMLElement>('[data-good]')].map((row) => row.dataset.good)).toEqual(['کارتن خالی', 'برنج طارم', 'روغن مایع']);
+    expect(within(withLoose).queryByRole('button', { name: 'کارتن خالی' })).toBeNull();
+    expect(within(withLoose).getByText('کارتن خالی')).toBeTruthy();
     cleanup();
 
     open('s_alborz', { ...over, authContext: { ...BUYER, scopes: {} } });
-    expect(part('خرید از او').textContent).not.toMatch(/گران‌تر|ارزان‌تر/);
+    const unpriced = part('خرید از او');
+    expect(unpriced.textContent).not.toMatch(/گران‌تر|ارزان‌تر|هر کیسه|هر عدد/);
+    expect(within(unpriced).getByText(`آخرین خرید ${day}، ۵ کیسه، کمترین سفارش ۱۰، تحویل ۳ روزه`)).toBeTruthy();
+  });
+
+  it('says at the head how old the debt of the business to them is, and when the rest falls due', () => {
+    const bought = (id: string, dueIn: number, openRial: number) =>
+      invoice(id, { type: 'purchase', partyId: 's_alborz', partyName: 'پخش البرز', issueDateIso: ago(30 - dueIn), dueDateIso: addDaysIso(TODAY, dueIn), grandTotalRial: openRial, remainingCreditRial: openRial });
+    open('s_alborz', { invoices: [bought('P-1', -46, 10_000_000), bought('P-2', -5, 10_000_000), bought('P-3', 9, 20_000_000)] });
+    const head = part('پخش البرز');
+    expect(within(head).getByText('۲٬۰۰۰٬۰۰۰ تومان از سررسید گذشته، قدیمی‌ترین ۴۶ روز')).toBeTruthy();
+    expect(within(head).getByText(`سررسید بعدی ${shortDate(addDaysIso(TODAY, 9), TODAY)} (۹ روز دیگر)، ۲٬۰۰۰٬۰۰۰ تومان`)).toBeTruthy();
+    const ages = within(head).getByRole('list', { name: 'سررسید بدهی' });
+    expect([...ages.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['هنوز سررسید نشده۲٬۰۰۰٬۰۰۰ تومان', 'تا ۳۰ روز گذشته۱٬۰۰۰٬۰۰۰ تومان', '۳۱ تا ۶۰ روز گذشته۱٬۰۰۰٬۰۰۰ تومان']);
+    expect(head.textContent).not.toMatch(DOT_BESIDE_DIGIT);
+    cleanup();
+
+    // Somebody shown only one of the invoices is not told that the rest «is not yet due».
+    open('s_alborz', { invoices: [bought('P-1', -46, 10_000_000)], authContext: BUYER });
+    const partly = within(part('پخش البرز'));
+    expect(partly.getByText('۱٬۰۰۰٬۰۰۰ تومان از سررسید گذشته، قدیمی‌ترین ۴۶ روز')).toBeTruthy();
+    expect([...partly.getByRole('list', { name: 'سررسید بدهی' }).querySelectorAll('li')].map((li) => li.textContent)).toEqual(['سررسید نامعلوم۳٬۰۰۰٬۰۰۰ تومان', '۳۱ تا ۶۰ روز گذشته۱٬۰۰۰٬۰۰۰ تومان']);
+    // Said once: the bar says it here, so the line of the card is left out.
+    expect(partly.queryByText('سررسید ۳٬۰۰۰٬۰۰۰ تومان آن معلوم نیست')).toBeNull();
+    cleanup();
+
+    // With nothing late no bar is drawn, and then the line says it.
+    open('s_alborz', { invoices: [bought('P-3', 9, 10_000_000)], authContext: BUYER });
+    const ahead = within(part('پخش البرز'));
+    expect(ahead.getByText('سررسید ۳٬۰۰۰٬۰۰۰ تومان آن معلوم نیست')).toBeTruthy();
+    expect(ahead.queryByRole('list', { name: 'سررسید بدهی' })).toBeNull();
+    cleanup();
+
+    // Nothing late: the day is said, and no bar is drawn.
+    open('s_alborz', { invoices: [bought('P-3', 9, 40_000_000)] });
+    expect(within(part('پخش البرز')).getByText(`سررسید ${shortDate(addDaysIso(TODAY, 9), TODAY)} (۹ روز دیگر)`)).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'سررسید بدهی' })).toBeNull();
   });
 });

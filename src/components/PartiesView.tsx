@@ -23,6 +23,7 @@ import type { EffectivePermissionContext } from '../engine/authorization.ts';
 import { partyMay } from '../lib/partyCard.ts';
 import type { PartySide } from '../lib/partyDraft.ts';
 import { PARTY_DESK_START, likelyTwice, onSide, partyDeskView, partyListName, sidesToShow, stepsToShow, type PartyDeskState } from '../lib/partyList.ts';
+import { owedByParty } from '../lib/partyOwed.ts';
 import { PartyCard } from './parties/PartyCard.tsx';
 import { PartyDesk } from './parties/PartyDesk.tsx';
 import { PartyPage } from './parties/PartyPage.tsx';
@@ -147,9 +148,13 @@ export function PartiesView({
   // Looked for only where two can be made one; it compares every name with every other.
   const duplicates = useMemo(() => (canMerge ? likelyTwice(parties) : []), [canMerge, parties]);
 
+  // What the business owes each supplier, by due day. Worked out of the balances, so somebody the server tells no
+  // balance to is told none of it.
+  const owedBy = useMemo(() => owedByParty(summaryByPartyId.values(), invoices, today), [summaryByPartyId, invoices, today]);
+
   const view = useMemo(
-    () => partyDeskView({ parties, balances: summaryByPartyId, todayIso: today, side, state: desk, searchQuery }),
-    [parties, summaryByPartyId, today, side, desk, searchQuery]
+    () => partyDeskView({ parties, balances: summaryByPartyId, todayIso: today, side, state: desk, searchQuery, owed: owedBy }),
+    [parties, summaryByPartyId, today, side, desk, searchQuery, owedBy]
   );
 
   // The card beside the rows is of somebody who is drawn in them: the one chosen, or the first.
@@ -193,6 +198,7 @@ export function PartiesView({
           key={pageParty.id}
           party={pageParty}
           balance={summaryByPartyId.get(pageParty.id)}
+          owed={owedBy.get(pageParty.id)}
           may={may}
           seesCost={seesCost}
           today={today}
@@ -257,6 +263,7 @@ export function PartiesView({
         state={desk}
         onState={setDesk}
         view={view}
+        today={today}
         chosenId={chosenParty?.id}
         onChoose={setSelectedPartyId}
         onOpen={openPage}
@@ -311,6 +318,7 @@ export function PartiesView({
             <PartyCard
               party={chosenParty}
               balance={summaryByPartyId.get(chosenParty.id)}
+              owed={owedBy.get(chosenParty.id)}
               invoices={invoices}
               today={today}
               may={may}

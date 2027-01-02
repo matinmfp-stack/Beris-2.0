@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addDaysIso, todayIsoDate } from '../../engine/jalali.ts';
 import type { InvoiceRecord, Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { PartiesView } from '../PartiesView.tsx';
 
@@ -125,6 +126,29 @@ describe('the card beside the rows', () => {
     expect(sheet.textContent).toContain('طلبکار از شما');
     fireEvent.click(within(sheet).getByRole('button', { name: 'پرداخت وجه' }));
     expect(props.onOpenSettlement).toHaveBeenCalledWith('s_alborz');
+  });
+
+  it('says on the card of a supplier how much the business is late with, and the day the rest falls due', () => {
+    wideScreen(true);
+    const inDays = (days: number) => addDaysIso(todayIsoDate(), days);
+    const bought = (id: string, dueIn: number, openRial: number) =>
+      invoice(id, { type: 'purchase', partyId: 's_alborz', partyName: 'پخش البرز', issueDateIso: inDays(dueIn - 30), dueDateIso: inDays(dueIn), grandTotalRial: openRial, remainingCreditRial: openRial });
+    show({ parties: suppliers, authContext: BUYER, invoices: [bought('P-1', -46, 10_000_000), bought('P-2', 1, 30_000_000)] });
+    const sheet = card('برگهٔ تأمین‌کننده');
+    expect(sheet.textContent).toContain('۴٬۰۰۰٬۰۰۰ تومان');
+    expect(within(sheet).getByText('۱٬۰۰۰٬۰۰۰ تومان از سررسید گذشته، قدیمی‌ترین ۴۶ روز').className).toContain('status-danger');
+    expect(within(sheet).getByText('سررسید بعدی فردا، ۳٬۰۰۰٬۰۰۰ تومان')).toBeTruthy();
+    expect(sheet.textContent).not.toContain('معلوم نیست');
+    cleanup();
+
+    // Shown only the late invoice: the rest is not passed over in silence, which would read as «not yet due».
+    show({ parties: suppliers, authContext: BUYER, invoices: [bought('P-1', -46, 10_000_000)] });
+    expect(within(card('برگهٔ تأمین‌کننده')).getByText('سررسید ۳٬۰۰۰٬۰۰۰ تومان آن معلوم نیست').className).not.toContain('status-danger');
+    cleanup();
+
+    // One the balance is not shown to is told neither.
+    show({ parties: suppliers, authContext: KEEPER, partyBalances: [], invoices: [bought('P-1', -46, 10_000_000)] });
+    expect(card('برگهٔ تأمین‌کننده').textContent).not.toMatch(/سررسید|طلبکار/);
   });
 
   it('offers each person what the server takes from them, and nobody a form that would be refused', () => {
