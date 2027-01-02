@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, AtSign, Check, Mic, Paperclip, Pencil, Reply, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Bookmark, BookmarkMinus, Check, Mic, Paperclip, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from 'lucide-react';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
@@ -18,9 +18,18 @@ import {
 import { FileUrls } from '../../lib/fileUpload.ts';
 import { durationWords } from '../../lib/messageFiles.ts';
 import { canRecordAudio } from '../../lib/voiceInput.ts';
-import { FILE_ACCEPT, MESSAGE_MAX_CHARS, VOICE_MAX_MS, type ConversationMessage, type ConversationPage, type MessageRevision } from '../../types/conversations.ts';
+import {
+  FILE_ACCEPT,
+  MESSAGE_MAX_CHARS,
+  VOICE_MAX_MS,
+  type ConversationMessage,
+  type ConversationPage,
+  type MessageRevision,
+  type PinnedMessage,
+} from '../../types/conversations.ts';
 import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { MessageFiles } from './MessageFiles.tsx';
+import { PinnedBar, ReactionChips, ReactionPicker } from './MessageMarks.tsx';
 import { OutgoingFiles } from './OutgoingFiles.tsx';
 import { useOutgoingFiles } from './useOutgoingFiles.ts';
 import { useVoiceRecorder } from './useVoiceRecorder.ts';
@@ -87,6 +96,12 @@ export function GroupConversation({
   const [earlierTexts, setEarlierTexts] = useState<Record<string, MessageRevision[]>>({});
   /** Messages of others that arrived under where the reader is, while they were up at older ones. */
   const [below, setBelow] = useState(0);
+  /** What is pinned here for every reader, the newest pin first, and whether the list is open. */
+  const [pins, setPins] = useState<PinnedMessage[]>([]);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  /** The message whose row of reactions is open, and the one the reader was just taken to. */
+  const [pickerSeq, setPickerSeq] = useState<number | null>(null);
+  const [shownSeq, setShownSeq] = useState<number | null>(null);
 
   /** Files picked for the message being written; each travels as soon as it is picked. */
   const out = useOutgoingFiles(token, conversationId);
@@ -161,8 +176,21 @@ export function GroupConversation({
     [path, token]
   );
 
+  const loadPins = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const got = await fetchApiJson<{ pins: PinnedMessage[] }>({ url: `${path}/pins`, token, signal });
+        if (!signal?.aborted) setPins(got.pins ?? []);
+      } catch {
+        // The conversation reads without them; they are asked again with the next thing that is loaded.
+      }
+    },
+    [path, token]
+  );
+
   const load = useCallback(
     async (first: boolean, signal?: AbortSignal) => {
+      void loadPins(signal);
       try {
         const got = await fetchApiJson<ConversationPage>({ url: `${path}/messages`, token, signal });
         if (signal?.aborted) return;
@@ -197,7 +225,7 @@ export function GroupConversation({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [path, token, markRead]
+    [path, token, markRead, loadPins]
   );
 
   // Another group: begin again from nothing.
@@ -216,6 +244,10 @@ export function GroupConversation({
     setActiveSeq(null);
     setEarlierTexts({});
     setBelow(0);
+    setPins([]);
+    setPinsOpen(false);
+    setPickerSeq(null);
+    setShownSeq(null);
     sendKey.current = null;
     heldDraft.current = '';
     readSeq.current = 0;
@@ -391,6 +423,34 @@ export function GroupConversation({
     setActiveSeq(null);
   };
 
+  /** Puts a reaction, a pin or a bookmark on a message, or takes it off. The server answers with the message as it is now. */
+  const mark = async (m: ConversationMessage, what: 'reaction' | 'pin' | 'bookmark', body: Record<string, unknown>) => {
+    try {
+      const done = await mutateApiJson<{ message: ConversationMessage }>({ url: `/api/conversations/messages/${m.id}/${what}`, method: 'PUT', token, body });
+      // A pinned message from long ago is in the list of pins and not among the ones on screen: it is not brought in alone.
+      setMessages((have) => (have.some((h) => h.id === done.message.id) ? mergeMessages(have, [done.message]) : have));
+      if (what === 'pin') void loadPins();
+      setProblem(null);
+    } catch (err) {
+      setProblem({ text: said(err), again: false });
+    }
+  };
+
+  const goToMessage = (m: ConversationMessage) => {
+    setPinsOpen(false);
+    const place = logRef.current?.querySelector<HTMLElement>(`[data-seq="${m.seq}"]`);
+    if (!place) return;
+    place.scrollIntoView?.({ block: 'center' });
+    place.focus({ preventScroll: true });
+    setShownSeq(m.seq);
+  };
+  // The ring around the message the reader was taken to fades by itself.
+  useEffect(() => {
+    if (shownSeq === null) return;
+    const timer = window.setTimeout(() => setShownSeq(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [shownSeq]);
+
   const toggleEarlierTexts = async (m: ConversationMessage) => {
     if (earlierTexts[m.id]) {
       setEarlierTexts(({ [m.id]: _gone, ...rest }) => rest);
@@ -414,25 +474,37 @@ export function GroupConversation({
   const bubble = (m: ConversationMessage, showAuthor: boolean) => {
     const time = timeWords(m.createdAtIso);
     const quote = m.replyToSeq !== null && !m.removed ? replyPreview(messages, m.replyToSeq) : null;
-    const canAct = mayPost && !m.removed;
+    // A reader who does not write can still keep a message for themselves; nothing is done with one that was taken back.
+    const canAct = !m.removed;
+    const canWrite = mayPost && !m.removed;
     const earlier = earlierTexts[m.id];
+    const picking = pickerSeq === m.seq;
     const shown = activeSeq === m.seq;
+    const myReactions = m.reactions.filter((r) => r.mine).map((r) => r.emoji);
     return (
       <div
         key={m.seq}
         role="article"
         data-seq={m.seq}
+        tabIndex={-1}
         aria-label={`پیام ${m.mine ? 'شما' : m.authorName || 'یک همکار'}، ساعت ${time}`}
-        className={`group flex flex-col ${m.mine ? 'items-end' : 'items-start'} ${showAuthor ? 'mt-3' : 'mt-1'}`}
+        className={`group flex flex-col outline-none ${m.mine ? 'items-end' : 'items-start'} ${showAuthor ? 'mt-3' : 'mt-1'}`}
       >
         {showAuthor && !m.mine && <div className="px-3 pb-0.5 text-[12px] font-medium text-[var(--text-secondary)]">{m.authorName || 'یک همکار'}</div>}
         {/* As wide as the conversation: the bubble's limit is a share of this row, not of the bubble itself. */}
         <div className={`flex w-full flex-wrap items-center gap-x-1.5 gap-y-1 ${m.mine ? 'flex-row-reverse' : ''}`}>
           <div
-            onClick={canAct ? () => setActiveSeq(shown ? null : m.seq) : undefined}
+            onClick={
+              canAct
+                ? () => {
+                    setActiveSeq(shown ? null : m.seq);
+                    setPickerSeq(null);
+                  }
+                : undefined
+            }
             className={`min-w-0 max-w-[min(78%,34rem)] rounded-[18px] px-3.5 py-2 text-[14px] leading-6 ${
               m.mine ? 'bg-[var(--brand-primary)] text-white' : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
-            } ${m.removed ? 'opacity-70' : ''}`}
+            } ${m.removed ? 'opacity-70' : ''} ${shownSeq === m.seq ? 'ring-2 ring-[var(--brand-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]' : ''}`}
           >
             {quote && (
               <div className={`mb-1 rounded-e-lg border-s-[3px] px-2 py-1 text-[12px] leading-5 ${m.mine ? 'border-white/70 bg-white/15' : 'border-[var(--brand-primary)] bg-[var(--bg-surface)]'}`}>
@@ -450,6 +522,16 @@ export function GroupConversation({
             )}
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] leading-4 tabular-nums opacity-75">
               <span>{time}</span>
+              {m.pinned && (
+                <span role="img" aria-label="سنجاق‌شده" title="سنجاق‌شده" className="inline-flex">
+                  <Pin className="size-3.5" aria-hidden />
+                </span>
+              )}
+              {m.bookmarked && (
+                <span role="img" aria-label="نشانک شما" title="نشانک شما" className="inline-flex">
+                  <Bookmark className="size-3.5 fill-current" aria-hidden />
+                </span>
+              )}
               {m.edited && !m.removed && (
                 <button
                   type="button"
@@ -481,31 +563,61 @@ export function GroupConversation({
             // Beside the bubble where there is a mouse, under it on a phone once the bubble is touched.
             <div
               onClickCapture={() => setActiveSeq(m.seq)}
-              className={`basis-full items-center gap-0.5 sm:basis-auto sm:flex ${m.mine ? 'justify-end' : ''} ${
+              className={`basis-full flex-wrap items-center gap-0.5 sm:basis-auto sm:flex sm:flex-nowrap ${m.mine ? 'justify-end' : ''} ${
                 shown
                   ? 'flex'
                   : 'hidden sm:pointer-events-none sm:opacity-0 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-hover:pointer-events-auto sm:group-hover:opacity-100'
               }`}
             >
-              <button type="button" title="پاسخ" onClick={() => startReply(m)} className={ACT}>
-                <Reply className="size-4" aria-hidden />
-                <span className="sm:sr-only">پاسخ</span>
+              {canWrite && (
+                <button type="button" title="پاسخ" onClick={() => startReply(m)} className={ACT}>
+                  <Reply className="size-4" aria-hidden />
+                  <span className="sm:sr-only">پاسخ</span>
+                </button>
+              )}
+              {canWrite && (
+                <button type="button" title="واکنش" aria-expanded={picking} onClick={() => setPickerSeq(picking ? null : m.seq)} className={ACT}>
+                  <SmilePlus className="size-4" aria-hidden />
+                  <span className="sm:sr-only">واکنش</span>
+                </button>
+              )}
+              {canWrite && (
+                <button type="button" title={m.pinned ? 'برداشتن سنجاق' : 'سنجاق، برای همهٔ خواننده‌ها'} onClick={() => void mark(m, 'pin', { on: !m.pinned })} className={ACT}>
+                  {m.pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />}
+                  <span className="sm:sr-only">{m.pinned ? 'برداشتن سنجاق' : 'سنجاق'}</span>
+                </button>
+              )}
+              <button type="button" title={m.bookmarked ? 'برداشتن نشانک' : 'نشانک، فقط برای خودتان'} onClick={() => void mark(m, 'bookmark', { on: !m.bookmarked })} className={ACT}>
+                {m.bookmarked ? <BookmarkMinus className="size-4" aria-hidden /> : <Bookmark className="size-4" aria-hidden />}
+                <span className="sm:sr-only">{m.bookmarked ? 'برداشتن نشانک' : 'نشانک'}</span>
               </button>
-              {m.mine && !recordingOpen && (
+              {canWrite && m.mine && !recordingOpen && (
                 <button type="button" title="تغییر" onClick={() => startEdit(m)} className={ACT}>
                   <Pencil className="size-4" aria-hidden />
                   <span className="sm:sr-only">تغییر</span>
                 </button>
               )}
-              {m.mine && (
+              {canWrite && m.mine && (
                 <ConfirmAction question="این پیام برداشته شود؟" confirmLabel="بله، برداشته شود" onConfirm={() => takeBack(m)} className={ACT}>
                   <Trash2 className="size-4" aria-hidden />
-                  <span className="sm:sr-only">برداشتن</span>
+                  <span className="sm:sr-only">برداشتن پیام</span>
                 </ConfirmAction>
               )}
             </div>
           )}
+          {picking && (
+            <ReactionPicker
+              mine={m.mine}
+              own={myReactions}
+              onClose={() => setPickerSeq(null)}
+              onPick={(emoji) => {
+                setPickerSeq(null);
+                void mark(m, 'reaction', { emoji, on: !myReactions.includes(emoji) });
+              }}
+            />
+          )}
         </div>
+        <ReactionChips reactions={m.reactions} mine={m.mine} onToggle={canWrite ? (r) => void mark(m, 'reaction', { emoji: r.emoji, on: !r.mine }) : undefined} />
         {!m.mine && !m.removed && m.mentionUserIds.includes(myUserId) && (
           <span className="mt-0.5 rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] font-medium text-[var(--brand-primary)]">از شما نام برده شد</span>
         )}
@@ -539,6 +651,17 @@ export function GroupConversation({
           </button>
         </div>
       )}
+
+      <PinnedBar
+        pins={pins}
+        open={pinsOpen}
+        onOpen={setPinsOpen}
+        myUserId={myUserId}
+        mayUnpin={mayPost}
+        isOnScreen={(m) => messages.some((have) => have.id === m.id)}
+        onGoTo={goToMessage}
+        onUnpin={(m) => void mark(m, 'pin', { on: false })}
+      />
 
       <div
         ref={logRef}

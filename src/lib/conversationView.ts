@@ -1,6 +1,6 @@
 import { addDaysIso, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
-import { toPersianDigits } from '../engine/persian.ts';
-import type { ConversationEvent, ConversationMessage } from '../types/conversations.ts';
+import { formatNumberFa, toPersianDigits } from '../engine/persian.ts';
+import type { ConversationEvent, ConversationMessage, MessageReaction } from '../types/conversations.ts';
 import { fileWords } from './messageFiles.ts';
 
 /** How a conversation is laid out for reading. Nothing here decides who may see what; the server did. */
@@ -118,14 +118,34 @@ export function firstNewSeq(messages: readonly ConversationMessage[], lastReadSe
   return first ? first.seq : null;
 }
 
+/** A message in one line: its text, or what it carries when it is only a file. */
+export const messageLine = (m: Pick<ConversationMessage, 'body' | 'files'>): string => m.body.replace(/\s+/g, ' ').trim() || fileWords(m.files);
+
+/** What each reaction the app offers is called, for the hint under the pointer and for somebody who hears the screen. */
+export const REACTION_NAMES: Readonly<Record<string, string>> = {
+  '👍': 'پسندیدم',
+  '✅': 'انجام شد',
+  '🙏': 'سپاس',
+  '❤️': 'دوست داشتم',
+  '😂': 'خنده‌دار بود',
+  '👀': 'دیدم',
+};
+
+/** One reaction in words: what it is, how many made it, and who. */
+export function reactionWords(r: MessageReaction): string {
+  const who = r.names.filter(Boolean).join('، ');
+  return `${REACTION_NAMES[r.emoji] ?? r.emoji}، ${formatNumberFa(r.count)} نفر${who ? `: ${who}` : ''}`;
+}
+
+export const pinnedCountWords = (count: number): string => (count === 1 ? 'یک پیام سنجاق‌شده' : `${formatNumberFa(count)} پیام سنجاق‌شده`);
+
 const REPLY_CHARS = 80;
 /** A short line of the message that another one answers. */
 export function replyPreview(messages: readonly ConversationMessage[], seq: number): { authorName: string; body: string } {
   const target = messages.find((m) => m.seq === seq);
   if (!target) return { authorName: '', body: 'پیامی پیش‌تر' };
   if (target.removed) return { authorName: target.authorName, body: 'پیام برداشته‌شده' };
-  // A message that is only a file is named by what it carries.
-  const line = target.body.replace(/\s+/g, ' ').trim() || fileWords(target.files);
+  const line = messageLine(target);
   return { authorName: target.authorName, body: line.length > REPLY_CHARS ? `${line.slice(0, REPLY_CHARS)}…` : line };
 }
 

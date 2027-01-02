@@ -280,7 +280,15 @@ migration `068_message_marks`):
   on what the group itself said.
 - One door per mark, each idempotent (`PUT … {on}`), behind one per-person rate limit.
 
-Next: C-6 (b) the same on screen, (c) search with permission, (d) moving a message with its source kept.
+C-6 (b-1), the same on the conversation screen (done; `src/components/spaces/MessageMarks.tsx`):
+- Reactions sit under the message as small chips; pressing one joins it or takes one's own back. The
+  six offered open from the message's own row of buttons. Somebody who only reads sees the chips as
+  text and has one button on a message: the bookmark, which says it is for them alone.
+- Pins stand above the conversation in one line and open into a list; the list is asked from its own
+  door with every load, so a pin made by somebody else arrives with the next change.
+- One component draws all three kinds of conversation, so groups, colleagues and records got this at once.
+
+Next: C-6 (b-2) the list of one's own bookmarks, (c) search with permission, (d) moving a message with its source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

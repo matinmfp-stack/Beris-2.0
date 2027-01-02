@@ -54,6 +54,7 @@ function serverWith(start: Partial<Talk> = {}) {
       talk.messages.push(made);
       return Promise.resolve(json({ message: made }, 201));
     }
+    if (method === 'GET' && url === `/api/conversations/${CV}/pins`) return Promise.resolve(json({ pins: [] }));
     if (method === 'POST' && url === `/api/conversations/${CV}/read`) {
       talk.lastReadSeq = Math.max(talk.lastReadSeq, Number(body?.seq));
       return Promise.resolve(json({ lastReadSeq: talk.lastReadSeq }));
@@ -243,7 +244,8 @@ describe('reading a group conversation', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('کار انجام نشد');
     fireEvent.click(screen.getByRole('button', { name: 'تلاش دوباره' }));
     expect(await within(log()).findByText('پیام 1')).toBeTruthy();
-    expect(server.calls.filter((c) => c.method === 'GET')).toHaveLength(2);
+    // The messages were asked for twice; the pins, asked beside them, are another door.
+    expect(server.calls.filter((c) => c.method === 'GET' && c.url.endsWith('/messages'))).toHaveLength(2);
   });
 });
 
@@ -383,7 +385,7 @@ describe('changing and taking back', () => {
   it('lets the writer change their own message, and nobody else\'s', async () => {
     const { sent } = await open({ messages: [message(1), own(2, { body: 'بار پنجشنبه می‌رسد' })], lastReadSeq: 2 });
     expect(within(row(1)).queryByRole('button', { name: 'تغییر' })).toBeNull();
-    expect(within(row(1)).queryByRole('button', { name: 'برداشتن' })).toBeNull();
+    expect(within(row(1)).queryByRole('button', { name: 'برداشتن پیام' })).toBeNull();
 
     fireEvent.click(within(row(2)).getByRole('button', { name: 'تغییر' }));
     expect(box().value).toBe('بار پنجشنبه می‌رسد');
@@ -439,7 +441,7 @@ describe('changing and taking back', () => {
 
   it('takes a message back after asking, and leaves its place', async () => {
     const { sent } = await open({ messages: [own(1, { body: 'اشتباه فرستادم' })], lastReadSeq: 1 });
-    fireEvent.click(within(row(1)).getByRole('button', { name: 'برداشتن' }));
+    fireEvent.click(within(row(1)).getByRole('button', { name: 'برداشتن پیام' }));
     expect(sent()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'بله، برداشته شود' }));
     expect(await within(row(1)).findByText('این پیام برداشته شد')).toBeTruthy();
