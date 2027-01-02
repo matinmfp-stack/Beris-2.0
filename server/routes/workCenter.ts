@@ -19,6 +19,7 @@ import {
   decideApprovalTx,
   sendForApprovalAgainTx,
   getWorkCenterInbox,
+  giveWorkTaskTx,
   listAiMissions,
   listEnhancedHandoffs,
   listNotifications,
@@ -28,7 +29,9 @@ import {
   markAllNotificationsReadTx,
   markNotificationReadTx,
   retryAiMissionTx,
+  taskSetup,
   transitionWorkTaskStatusTx,
+  updateWorkTaskTx,
   upsertNotificationTx,
 } from '../services/workCenterService.ts';
 
@@ -112,6 +115,16 @@ export function registerWorkCenterRoutes(app: Express): void {
     }
   });
 
+  // Who the asker may hand a task to, and the groups they may put one in.
+  app.get('/api/work-center/tasks/setup', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      res.json(taskSetup(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }));
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در خواندن همکاران و گروه‌ها.');
+    }
+  });
+
   app.post('/api/work-center/tasks', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
@@ -139,7 +152,7 @@ export function registerWorkCenterRoutes(app: Express): void {
   app.patch('/api/work-center/tasks/:id/status', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { nextStatus, reason, assigneeId, dueDateIso } = req.body ?? {};
+    const { nextStatus, reason, assigneeId, dueDateIso, expectedUpdatedAtIso } = req.body ?? {};
     try {
       const result = executeIdempotentMutation(db, {
         businessId: s.businessId,
@@ -157,6 +170,7 @@ export function registerWorkCenterRoutes(app: Express): void {
               reason: typeof reason === 'string' ? reason : undefined,
               assigneeId: typeof assigneeId === 'string' ? assigneeId : undefined,
               dueDateIso: typeof dueDateIso === 'string' ? dueDateIso : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : undefined,
             }
           ),
         }),
@@ -164,6 +178,70 @@ export function registerWorkCenterRoutes(app: Express): void {
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       sendRouteError(res, err, 'خطا در تغییر وضعیت وظیفه.');
+    }
+  });
+
+  // Handing a task to another person: it lands before them to take or refuse.
+  app.post('/api/work-center/tasks/:id/give', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    const { assigneeId, note, expectedUpdatedAtIso } = req.body ?? {};
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: giveWorkTaskTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            {
+              taskId: String(req.params.id),
+              assigneeId: typeof assigneeId === 'string' ? assigneeId : '',
+              note: typeof note === 'string' ? note : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : undefined,
+            }
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در سپردن وظیفه.');
+    }
+  });
+
+  // Changing what a task says. The caller sends what they last saw; a change made meanwhile refuses this one.
+  app.patch('/api/work-center/tasks/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    const { title, description, priority, dueDateIso, expectedUpdatedAtIso } = req.body ?? {};
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: updateWorkTaskTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            {
+              taskId: String(req.params.id),
+              title: typeof title === 'string' ? title : undefined,
+              description: typeof description === 'string' ? description : undefined,
+              priority: typeof priority === 'string' ? (priority as WorkPriority) : undefined,
+              dueDateIso: typeof dueDateIso === 'string' || dueDateIso === null ? dueDateIso : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : '',
+            }
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در تغییر وظیفه.');
     }
   });
 

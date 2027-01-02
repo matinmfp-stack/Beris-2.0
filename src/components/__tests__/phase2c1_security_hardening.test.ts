@@ -219,10 +219,14 @@ describe('Phase 2C.1 — Security, Auth & Workflow Consistency Hardening', () =>
     it('blocks warehouse/sales creator/assignee from bypassing sensitive & payroll_run restrictions', () => {
       const { mem, owner, accountant, hr, warehouse, sales } = setupIsolatedDb();
 
-      // Owner creates a sensitive task assigned to warehouse & a payroll task
+      // The door no longer hands a task to somebody who cannot open it, so both refuse...
+      expect(() =>
+        createWorkTaskTx(mem, owner, { title: 'بازرسی محرمانه انبار', assigneeId: warehouse.userId, sensitive: true, scopeWarehouseId: 'wh_1' })
+      ).toThrow('این وظیفه را نمی‌بیند');
+      // ...and the reading rule below still guards a name that is on such a task anyway (older data,
+      // a role changed later): the tasks are made with nobody on them and the name is put in the row.
       const { task: sensitiveTask } = createWorkTaskTx(mem, owner, {
         title: 'بازرسی محرمانه انبار',
-        assigneeId: warehouse.userId,
         sensitive: true,
         scopeWarehouseId: 'wh_1',
       });
@@ -230,9 +234,11 @@ describe('Phase 2C.1 — Security, Auth & Workflow Consistency Hardening', () =>
         title: 'اصلاح لیست حقوق آذر',
         relatedEntityType: 'payroll_run',
         relatedEntityId: 'pr_99',
-        assigneeId: sales.userId,
         sensitive: true,
       });
+      const putOn = mem.prepare('UPDATE work_tasks SET assignee_id = ?, assignee_name = ? WHERE id = ?');
+      putOn.run(warehouse.userId, warehouse.name, sensitiveTask.id);
+      putOn.run(sales.userId, sales.name, payrollTask.id);
 
       // Warehouse CANNOT bypass sensitive even as assignee!
       expect(listWorkTasks(mem, warehouse).some((t) => t.id === sensitiveTask.id)).toBe(false);

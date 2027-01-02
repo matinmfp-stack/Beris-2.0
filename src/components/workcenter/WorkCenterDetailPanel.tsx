@@ -63,6 +63,8 @@ const TASK_ACTION_LABEL: Record<WorkTaskStatus, string> = {
   in_progress: 'شروع انجام',
   blocked: 'ثبت مانع',
   waiting: 'انتقال به انتظار',
+  declined: 'نمی‌پذیرم',
+  returned: 'برگرداندن وظیفه',
   completed: 'تکمیل وظیفه',
   cancelled: 'لغو وظیفه',
 };
@@ -224,6 +226,11 @@ export function WorkCenterDetailPanel({
                     {t('سند مرتبط', 'Related record')}: {item.task.relatedDocLabel}
                   </div>
                 )}
+                {item.task.relatedHidden && (
+                  <div className="text-[var(--text-secondary)] pt-1">
+                    {t('این وظیفه درباره سندی است که به آن دسترسی ندارید.', 'This task is about a record you have no access to.')}
+                  </div>
+                )}
                 {item.task.estimatedHours !== undefined && (
                   <div className="text-[var(--text-secondary)] tabular-nums">
                     {t('تخمین زمان', 'Estimated effort')}: {fmt(item.task.estimatedHours)} {t('ساعت', 'hrs')}
@@ -240,7 +247,7 @@ export function WorkCenterDetailPanel({
                 </div>
                 <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {t('یادداشت / دلیل (برای لغو یا ثبت مانع الزامی است)', 'Note / Reason (required for cancel or block)')}
+                    {t('یادداشت یا دلیل (برای لغو، ثبت مانع، نپذیرفتن و برگرداندن لازم است)', 'Note or reason (required to cancel, block, decline or hand back)')}
                   </span>
                   <textarea
                     rows={2}
@@ -253,7 +260,7 @@ export function WorkCenterDetailPanel({
 
                 <div className="flex flex-wrap gap-2">
                   {(item.allowedActions as WorkTaskStatus[]).map((nextStatus) => {
-                    const isDanger = nextStatus === 'cancelled' || nextStatus === 'blocked';
+                    const isDanger = nextStatus === 'cancelled' || nextStatus === 'blocked' || nextStatus === 'declined' || nextStatus === 'returned';
                     const isPrimary = nextStatus === 'completed' || nextStatus === 'accepted' || nextStatus === 'in_progress';
                     return (
                       <button

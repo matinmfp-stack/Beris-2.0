@@ -36,6 +36,7 @@ import { GlassCard } from './os/GlassPrimitives.tsx';
 import { IdentityAvatar } from './os/IdentityAvatar.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
+import { quickStepFor } from '../lib/taskSteps.ts';
 import type { WorkTaskStatus } from '../types/workCenter.ts';
 import type { QuickActionKind } from './TodayPulseView.tsx';
 
@@ -729,27 +730,18 @@ export function MyDeskView({
                             {t('رد / اختلاف', 'Dispute')}
                           </button>
                         )}
-                        {task.workTask && !task.isCompleted && onTransitionTask ? (
+                        {task.workTask && !task.isCompleted && onTransitionTask && quickStepFor(task.workTask, currentUserId) ? (
                           <button
                             type="button"
                             disabled={busyId === task.workTask.id}
-                            onClick={() =>
-                              handleAdvanceWorkTask(
-                                task.workTask!.id,
-                                task.workTask!.status === 'open' || task.workTask!.status === 'accepted'
-                                  ? 'in_progress'
-                                  : 'completed'
-                              )
-                            }
+                            onClick={() => handleAdvanceWorkTask(task.workTask!.id, quickStepFor(task.workTask!, currentUserId)!.next)}
                             className={`min-h-[32px] px-3 rounded-lg text-[12px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                              task.workTask.status === 'open' || task.workTask.status === 'accepted'
-                                ? 'border border-[var(--border-hairline)] text-[var(--brand-ink)] hover:bg-[var(--bg-surface-muted)]'
-                                : 'bg-[var(--brand-primary)] text-white'
+                              quickStepFor(task.workTask, currentUserId)!.primary
+                                ? 'bg-[var(--brand-primary)] text-white'
+                                : 'border border-[var(--border-hairline)] text-[var(--brand-ink)] hover:bg-[var(--bg-surface-muted)]'
                             }`}
                           >
-                            {task.workTask.status === 'open' || task.workTask.status === 'accepted'
-                              ? t('شروع انجام', 'Start')
-                              : t('تکمیل وظیفه', 'Complete')}
+                            {quickStepFor(task.workTask, currentUserId)!.label}
                           </button>
                         ) : task.handoffItem && task.nextStage && task.nextStageLabelFa ? (
                           <button

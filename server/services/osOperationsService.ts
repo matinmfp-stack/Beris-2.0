@@ -47,6 +47,7 @@ import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
 import { activeSpaceMemberIds, createSpaceTx, refuseClosedSpace } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
+import { handBackTasksOf } from './workCenterService.ts';
 import { roleLabelFa } from '../../src/engine/auditText.ts';
 
 export const ASSIGNABLE_ROLES: ReadonlySet<RoleId> = new Set<RoleId>([
@@ -280,6 +281,8 @@ export function upsertUserPolicyTx(
     if (roleChanged || deactivated || payrollRevoked) {
       revokeAllUserSessions(db, userRow.id, actor.businessId);
     }
+    // Work does not stay with somebody who will not come back to it.
+    if (deactivated) handBackTasksOf(db, actor, { id: userRow.id, name: nextPolicy.fullName });
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,

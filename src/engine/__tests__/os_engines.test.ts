@@ -398,6 +398,7 @@ describe('Security guards and idempotent database migrations', () => {
       '068_message_marks',
       '069_message_search_text',
       '070_moved_messages',
+      '071_task_giver',
     ]);
 
     const second = runMigrations(db);

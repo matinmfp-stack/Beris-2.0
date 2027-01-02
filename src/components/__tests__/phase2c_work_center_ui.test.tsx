@@ -42,6 +42,8 @@ function makeFixture(overrides: Partial<WorkCenterInboxResponse> = {}): WorkCent
           description: 'تعداد واقعی با سیستم تطبیق داده شود.',
           creatorId: 'u_owner',
           creatorName: 'علی مدیر',
+          givenById: 'u_owner',
+          givenByName: 'علی مدیر',
           assigneeId: 'u_wh',
           assigneeName: 'رضا انباردار',
           priority: 'high',

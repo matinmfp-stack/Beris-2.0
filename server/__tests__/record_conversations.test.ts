@@ -181,8 +181,10 @@ describe('who is told of what is said about a record', () => {
   });
 
   it('does not tell somebody the record belongs to while they may not see it', () => {
-    // A task marked sensitive is hidden from the keeper it is given to, by the rule of the task list.
-    const hidden = createWorkTaskTx(db, owner, { title: 'بازبینی دسترسی‌ها', assigneeId: 'u_keeper', sensitive: true }).task.id;
+    // A task marked sensitive is hidden from a keeper even with their name on it, by the rule of the task
+    // list. The door no longer hands such a task over, so the name is put there as older data has it.
+    const hidden = createWorkTaskTx(db, owner, { title: 'بازبینی دسترسی‌ها', sensitive: true }).task.id;
+    db.prepare("UPDATE work_tasks SET assignee_id = 'u_keeper', assignee_name = 'کاربر u_keeper' WHERE id = ?").run(hidden);
     expect(isWorkTaskVisibleTo(db, keeper, hidden)).toBe(false);
     const id = cv('task', hidden);
     say(owner, id, 'فقط برای خودم.');

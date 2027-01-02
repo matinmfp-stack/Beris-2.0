@@ -7,6 +7,10 @@ export type WorkTaskStatus =
   | 'in_progress'
   | 'blocked'
   | 'waiting'
+  /** The one it was given to said no; it is back with whoever gave it. */
+  | 'declined'
+  /** The one doing it handed it back; it is back with whoever gave it. */
+  | 'returned'
   | 'completed'
   | 'cancelled';
 
@@ -75,11 +79,16 @@ export interface WorkTask {
   creatorName: string;
   assigneeId?: string;
   assigneeName?: string;
+  /** Who put the task on the one doing it: the one it goes back to when it is refused or handed back. */
+  givenById: string;
+  givenByName: string;
   podId?: string;
   podName?: string;
   relatedEntityType?: string;
   relatedEntityId?: string;
   relatedDocLabel?: string;
+  /** The task is about a record this reader may not see; nothing of the record is given. */
+  relatedHidden?: true;
   scopeWarehouseId?: string;
   priority: WorkPriority;
   sensitive: boolean;
@@ -94,6 +103,13 @@ export interface WorkTask {
   history: HistoryEvent[];
   createdAtIso: string;
   updatedAtIso: string;
+}
+
+/** What the new-task sheet needs: who this person may hand a task to, and the groups they may put one in. */
+export interface TaskSetup {
+  /** The asker first, then the colleagues they have a tie to. */
+  people: Array<{ userId: string; name: string; role: string }>;
+  groups: Array<{ id: string; name: string }>;
 }
 
 export interface WorkNotification {

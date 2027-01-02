@@ -2284,6 +2284,18 @@ export const MIGRATIONS: Migration[] = [
       db.exec('ALTER TABLE conversation_message_revisions ADD COLUMN conversation_id TEXT');
     },
   },
+  {
+    // Who put a task on the one doing it. A task that is refused or handed back goes to this person,
+    // who is not always its maker once a task has been handed on. Empty on older tasks: their maker.
+    id: 71,
+    name: '071_task_giver',
+    run: (db) => {
+      db.exec('ALTER TABLE work_tasks ADD COLUMN given_by_id TEXT');
+      db.exec('ALTER TABLE work_tasks ADD COLUMN given_by_name TEXT');
+      // The people it passed through before the last giver, oldest first: the way back for a task handed on twice.
+      db.exec("ALTER TABLE work_tasks ADD COLUMN earlier_givers_json TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

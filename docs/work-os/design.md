@@ -100,7 +100,7 @@ group's handoffs and pinned notes in the workspace snapshot, as before. Conversa
 On a phone the groups page is reached through the work centre's tab strip; it gets its own place in the
 phone's navigation when there is something to read there (stage C).
 
-## 4c. Stage C (in progress): conversations
+## 4c. Stage C (done): conversations
 
 C-1, the service (done):
 - Migration `065_conversations`: `conversations`, `conversation_messages` (running number per conversation,
@@ -397,8 +397,75 @@ Stage C is complete with this. Left for later, none of it in the way of stage D:
 text (an owner decision), a separate view of one thread of answers, "seen by" for each message,
 and telling the writer that a message was reacted to or moved (stage F).
 
-Next: stage D, tasks, comments, assignment and reminders: inspect what the work centre already
-has, then fill the real gaps.
+## 4d. Stage D (in progress): tasks, assignment and reminders
+
+Already there and reused: `work_tasks` with states, a history, a per-person view filter and notices.
+Gaps found by reading and running it: no rule for who may be handed a task, no way for the receiver to
+say no or hand it back, no way back for a task, and nothing to stop two people overwriting each other.
+
+Six pieces: D-1 the rules of giving a task (done), D-2 people on a task and its steps, D-3 the task
+screen in the desk style, D-4 private reminders and notes on the server, D-5 reminders and the agenda
+on "my desk" and in the island, D-6 repeating tasks and the overdue notice to the giver.
+
+### D-1 (done): the rules of giving a task
+
+Migration `071_task_giver`: `given_by_id`, `given_by_name` (who put the task on its present holder)
+and `earlier_givers_json` (the givers before that, oldest first). An older row reads its maker as
+its giver.
+
+- **Who a task may be handed to** (`server/services/taskGiving.ts`, the only place that says so):
+  oneself; anybody, for whoever runs the business (`system.org.manage`); the people holding a live
+  position in a live department one heads; and people one shares an open group with, both as manager
+  or member (a follower neither gives nor is given through the group). An account that is off is
+  nobody's colleague. Being tied to somebody is about the organisation only: it opens no record.
+- **The receiver must be able to open the task.** The filter that decides what a person sees is run
+  for the receiver before the task is written (`assertReceiverSees`): at creation, at a hand-over and
+  when an edit changes the words. A refusal says so in plain words.
+- **The group a task is put in** must be one the maker writes in or arranges; a closed group takes no
+  new task; a group the maker cannot see answers "not found".
+- **What a task is about.** For a customer or supplier, an invoice or goods, the maker must see the
+  record (`seenRecord`, the same check as record conversations) and its name is never taken from the
+  caller. At every read the name comes from the record as that reader sees it now; a reader who
+  cannot see the record gets the task without the link, the id or the name, and a flag
+  (`relatedHidden`) so the screen can say so. The list, the inbox, search, the desk and what the
+  assistant is told all read through the same function.
+- **Answering.** A task put on somebody else lands `open` and reads "waiting to be taken". Only its
+  holder answers: take it, say no (`declined`, with a reason) or, once taken, hand it back
+  (`returned`, with a reason). Nobody declines their own task. The task goes back along its givers to
+  the nearest one who still works here and can still open it, and that person's own giver is
+  restored, so a task handed on twice can go back twice. With nobody left it becomes `open` with no
+  holder, for whoever may take it.
+- **Who may do what** (`canActOnTask`): the holder works the task; the maker and whoever oversees
+  (owner, accountant, payroll for payroll tasks) cancel it, change its words and hand it on; the holder
+  may hand it on too, within their own ties. A task with no holder can be taken by anybody who sees
+  it, and taking it makes them the holder. The inbox offers each person the moves this function
+  allows them, nothing else.
+- **Two people at once.** Every change moves `updated_at_iso` forward. A caller that says which state
+  it saw (`expectedUpdatedAtIso`) is refused with 409 and the other person's name when the task moved
+  meanwhile; changing the words always requires it.
+- **An account turned off** hands its unfinished tasks back the same way (`handBackTasksOf`, called
+  from `upsertUserPolicyTx`), with the reason in the history and a notice to whoever receives them.
+- **Notices** go only to people who can open the task at that moment, never to the one who acted and
+  never to an account that is off.
+- **Doors:** `GET /api/work-center/tasks/setup` (the people this person may give to and the groups
+  they write in, so a sheet offers nothing the server would refuse), `POST …/tasks/:id/give`,
+  `PATCH …/tasks/:id` (title, description, priority, due date); the status door carries
+  `expectedUpdatedAtIso`, and naming a new holder through it is the same hand-over.
+- **On screen** (the least needed; the task screen itself is D-3): the buttons "نمی‌پذیرم" and
+  "برگرداندن وظیفه" with a required reason, the line saying a task is about a record the reader
+  cannot see, and the desk's quick button, which now follows the holder (`src/lib/taskSteps.ts`).
+- Tests: `task_giving.test.ts` (66), `task_giving_http.test.ts` (5, real server), `taskSteps.test.ts`
+  (5); deliberate faults: 110 of 110 caught. Browser, real server, 1280 light and dark: the seller
+  sees "waiting to be taken", is asked for a reason, says no, and the task is back with the owner
+  with the reason in its history; a task about a customer the seller cannot see shows no name.
+
+Changed behaviour: a hand-over lands `open` for the new person instead of keeping the old state; an
+unknown or foreign group id is refused instead of being dropped; the maker who is not the holder can
+cancel, edit and hand on, but no longer advances the task; whoever says no to a task that is in no
+shared group stops seeing it.
+
+Left for later pieces: tasks that wait on other tasks, the giver checking finished work, and raising
+an overdue task by itself (beyond the notice in D-6).
 
 ## 5. What the next stages add (subject to what each stage finds)
 
@@ -436,3 +503,5 @@ For the owner, when the stage is reached:
 - How long are messages of a closed group kept?
 - May a group manager remove other people's messages?
 - Is the text of a taken-back message kept, and for how long? (Now: kept, read by no route.)
+- May any colleague hand a task to any other? (Now: only within a shared group, from the head of a
+  department to its people, or by whoever runs the business.)

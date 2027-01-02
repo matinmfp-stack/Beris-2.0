@@ -199,7 +199,8 @@ export type AssistantWorkTask = Pick<
   'status' | 'priority' | 'dueDateIso' | 'relatedDocLabel' | 'relatedEntityType' | 'relatedEntityId'
 >;
 
-const ACTIVE_TASK_STATUSES = new Set(['open', 'accepted', 'in_progress', 'blocked', 'waiting']);
+// A task that was refused or handed back is with its giver again, and is theirs to deal with.
+const ACTIVE_TASK_STATUSES = new Set(['open', 'accepted', 'in_progress', 'blocked', 'waiting', 'declined', 'returned']);
 const PRIORITY_SCORE: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 export function getMyWorkSummary(
