@@ -13,7 +13,7 @@ import {
 import { traceBatchRecallImpact } from '../../src/engine/inventory.ts';
 import { addDaysIso, isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
-import { toPersianDigits } from '../../src/engine/persian.ts';
+import { formatNumberFa, toPersianDigits } from '../../src/engine/persian.ts';
 import type {
   AccountCode,
   AiMemoryItem,
@@ -198,7 +198,8 @@ export function resolveAdjustmentWarehouse(
 export function transferStockTx(
   database: DatabaseSync,
   actor: Actor,
-  input: { productId: string; fromWarehouseId: string; toWarehouseId: string; qty: number; notes?: string }
+  /** `referenceId` is given when this is one line of a load of several goods: every line then carries the load's name. */
+  input: { productId: string; fromWarehouseId: string; toWarehouseId: string; qty: number; notes?: string; referenceId?: string }
 ): { ok: true; referenceId: string } {
   const { productId, fromWarehouseId, toWarehouseId, qty } = input;
   const notes = input.notes ?? '';
@@ -223,7 +224,7 @@ export function transferStockTx(
     }
 
     const nowIso = new Date().toISOString();
-    const refId = `trf_${crypto.randomUUID()}`;
+    const refId = input.referenceId ?? `trf_${crypto.randomUUID()}`;
     if (prod.track_batches === 1) {
       const moves = takeFromBatchesTx(database, {
         businessId: actor.businessId,
@@ -246,7 +247,8 @@ export function transferStockTx(
         });
       }
     }
-    moveLayersTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty, sourceId: refId });
+    // The cost that moves is written under a name of its own for each of the goods in a load.
+    moveLayersTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty, sourceId: input.referenceId ? `${refId}_${prod.id}` : refId });
     const insertMov = database.prepare(
       `INSERT INTO inventory_movements (id, business_id, product_id, warehouse_id, batch_id, movement_type, qty_delta, unit_cost_rial, reference_type, reference_id, notes, created_by, created_at)
        VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'transfer', ?, ?, ?, ?)`
@@ -289,6 +291,48 @@ export function transferStockTx(
       summary: `انتقال ${qty} عدد ${prod.name}`,
     });
     return { ok: true as const, referenceId: refId };
+  });
+}
+
+/** The most goods one load may carry; a screen never sends more, and a longer list is somebody's mistake. */
+export const TRANSFER_LINES_MAX = 200;
+
+/**
+ * A load of several goods from one warehouse to another: all of it moves, or none of it does. A line that cannot
+ * go is named with what the source warehouse holds, so the person knows which figure to change.
+ */
+export function transferManyTx(
+  database: DatabaseSync,
+  actor: Actor,
+  input: { fromWarehouseId: string; toWarehouseId: string; lines: Array<{ productId: string; qty: number }>; notes?: string }
+): { ok: true; referenceId: string; moved: number } {
+  const { fromWarehouseId, toWarehouseId, lines } = input;
+  return runInTransaction(database, () => {
+    const warehouses = listBusinessWarehouses(database, actor.businessId);
+    if (!warehouses.some((w) => w.id === fromWarehouseId) || !warehouses.some((w) => w.id === toWarehouseId)) {
+      throw new HttpServiceError(404, 'انبار مبدأ یا مقصد در این کسب‌وکار یافت نشد.');
+    }
+    // Asked before anything is read, so a refusal tells nothing of what the warehouse holds.
+    assertActorPermission(database, actor, 'inventory.transfer.create', { warehouseId: fromWarehouseId });
+    const defaultWhId = warehouses.find((w) => w.isDefault)?.id ?? warehouses[0].id;
+    const readProduct = database.prepare('SELECT id, name, unit, stock_qty FROM products WHERE id = ? AND business_id = ?');
+    const referenceId = `trf_${crypto.randomUUID()}`;
+    const seen = new Set<string>();
+    for (const line of lines) {
+      const prod = readProduct.get(line.productId, actor.businessId) as { id: string; name: string; unit: string; stock_qty: number } | undefined;
+      if (!prod) throw new HttpServiceError(404, 'یکی از کالاهای این انتقال پیدا نشد.');
+      if (seen.has(prod.id)) throw new HttpServiceError(400, `«${prod.name}» دو بار در این انتقال آمده است.`);
+      seen.add(prod.id);
+      const available = warehouseStockQty(database, actor.businessId, prod.id, fromWarehouseId, defaultWhId, prod.stock_qty);
+      if (available < line.qty) {
+        throw new HttpServiceError(
+          400,
+          `از «${prod.name}» ${formatNumberFa(Math.max(0, available))} ${prod.unit} در انبار مبدأ هست؛ ${formatNumberFa(line.qty)} ${prod.unit} نمی‌تواند برود.`
+        );
+      }
+      transferStockTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty: line.qty, notes: input.notes, referenceId });
+    }
+    return { ok: true as const, referenceId, moved: lines.length };
   });
 }
 
@@ -1265,6 +1309,58 @@ export function registerExtensionRoutes(app: Express): void {
           return;
         }
         res.status(400).json({ error: err instanceof Error ? err.message : 'خطا در انتقال بین انبارها.' });
+      }
+    }
+  );
+
+  // A load of several goods: one request, one transaction, and a repeat of it moves nothing again.
+  app.post(
+    '/api/inventory/transfers',
+    requireAuth,
+    requireRole(['owner', 'warehouse', 'accountant']),
+    (req: AuthenticatedRequest, res) => {
+      const s = req.session!;
+      const { fromWarehouseId, toWarehouseId, lines, notes = '' } = req.body ?? {};
+      if (typeof fromWarehouseId !== 'string' || typeof toWarehouseId !== 'string' || !fromWarehouseId || !toWarehouseId || fromWarehouseId === toWarehouseId) {
+        res.status(400).json({ error: 'انبار مبدأ و مقصد را جدا از هم انتخاب کنید.' });
+        return;
+      }
+      if (!Array.isArray(lines) || lines.length === 0) {
+        res.status(400).json({ error: 'دست‌کم یک کالا برای انتقال بفرستید.' });
+        return;
+      }
+      if (lines.length > TRANSFER_LINES_MAX) {
+        res.status(400).json({ error: `یک انتقال بیشتر از ${formatNumberFa(TRANSFER_LINES_MAX)} کالا نمی‌برد؛ آن را دو بار بفرستید.` });
+        return;
+      }
+      const wanted: Array<{ productId: string; qty: number }> = [];
+      for (const line of lines as Array<{ productId?: unknown; qty?: unknown }>) {
+        if (!line || typeof line.productId !== 'string' || !line.productId || typeof line.qty !== 'number' || !Number.isSafeInteger(line.qty) || line.qty <= 0) {
+          res.status(400).json({ error: 'تعداد هر کالا باید عدد درستِ بیشتر از صفر باشد.' });
+          return;
+        }
+        wanted.push({ productId: line.productId, qty: line.qty });
+      }
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          requestBody: { fromWarehouseId, toWarehouseId, lines: wanted, notes },
+          execute: () => ({
+            body: transferManyTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
+              fromWarehouseId, toWarehouseId, lines: wanted, notes: String(notes).slice(0, 200),
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        if (err instanceof HttpServiceError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : 'انتقال ثبت نشد.' });
       }
     }
   );

@@ -6,7 +6,6 @@ import {
   ClipboardCheck,
   ClipboardList,
   Package,
-  Plus,
   ShieldAlert,
   TrendingUp,
   Warehouse as WarehouseIcon,
@@ -28,10 +27,11 @@ import type { Product } from '../engine/types.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
 import { StockCount } from './goods/StockCount.tsx';
+import { WarehouseDesk } from './goods/WarehouseDesk.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { ContractForm } from './ContractForm.tsx';
-import { LotForm, TransferForm } from './StockForms.tsx';
+import { LotForm } from './StockForms.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
@@ -101,8 +101,6 @@ export function WarehouseAndMedicalView({
     setTab(initialTab);
     onClearInitialTab?.();
   }, [initialTab, onClearInitialTab]);
-  const [whName, setWhName] = useState('');
-  const [whLocation, setWhLocation] = useState('');
 
 
   // A count changes the stock, so its tab is there for the people the server lets do that (the owner and the keeper).
@@ -195,23 +193,6 @@ export function WarehouseAndMedicalView({
       busyRef.current = false;
       setBusyForm(null);
     }
-  };
-
-  const handleAddWarehouse = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!whName.trim()) return;
-    await runMutation(
-      'warehouse',
-      '/api/warehouses',
-      { name: whName.trim(), location: whLocation.trim() },
-      async () => {
-        setWhName('');
-        setWhLocation('');
-        setStatusMsg(t('انبار جدید ثبت شد.', 'Warehouse created.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت انبار انجام نشد.'
-    );
   };
 
   const handleSaved = async (message: string) => {
@@ -493,41 +474,7 @@ export function WarehouseAndMedicalView({
 
       {tab === 'warehouses' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Warehouse Transfer */}
-            <TransferForm workspace={workspace} token={token} onSaved={handleSaved} />
-
-            {/* Add Warehouse */}
-            <form onSubmit={handleAddWarehouse} className="soft-card p-5 space-y-3">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>{t('افزودن انبار یا سردخانه جدید', 'Add New Warehouse')}</span>
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  value={whName}
-                  onChange={(e) => setWhName(e.target.value)}
-                  placeholder={t('نام انبار (مثلاً سردخانه شماره ۲)', 'Warehouse name')}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <input
-                  type="text"
-                  value={whLocation}
-                  onChange={(e) => setWhLocation(e.target.value)}
-                  placeholder={t('آدرس یا شرایط نگهداری', 'Location / storage notes')}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busyForm !== null}
-                className="px-4 py-2 rounded-xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {t('ایجاد انبار', 'Create Warehouse')}
-              </button>
-            </form>
-          </div>
+          <WarehouseDesk workspace={workspace} token={token} onSaved={handleSaved} />
 
           {/* Multi-warehouse stock matrix */}
           <div className="soft-card p-5 overflow-x-auto">

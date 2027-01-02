@@ -17,6 +17,9 @@
     { "id": "stock-count", "role": "keeper", "what": "Counting thirty goods and recording the differences",
       "before": {"at": "f9c0279", "clicks": 9, "keys": 114, "fields": 30, "seconds": 84, "note": "A table of twelve rows a page. Every figure is typed, also where the shelf agrees with the program; Tab goes to the next box and Enter posts the whole count. Nothing is shown before posting, and the count is lost on leaving the tab."},
       "after": {"at": "stage 3, the stock count desk", "clicks": 35, "keys": 12, "fields": 7, "seconds": 58, "note": "JOB=stock-count. Twenty-seven rows agree and take one press each; three are typed. The differences are read on a sheet before posting and the count is kept on the device until then. With these goods the keeper's count is above the value one person may correct alone: it is kept for the owner (sentToOwner), who reads it and posts it or sends it back."} },
+    { "id": "transfer-ten", "role": "keeper", "what": "Sending ten goods from one warehouse to another",
+      "before": {"at": "f0812bd", "clicks": 43, "keys": 60, "fields": 20, "seconds": 100, "note": "A form that moved one product a time: goods, destination and quantity were chosen again for each, and the ten were ten separate postings, so a load could go half-way."},
+      "after": {"at": "stage 3, the warehouse desk", "clicks": 24, "keys": 70, "fields": 11, "seconds": 66, "note": "JOB=transfer-ten. The goods are found by a few letters, each gets its quantity and Enter goes back for the next; the whole load is posted once and moves together or not at all."} },
     { "id": "approve-draft", "role": "owner", "what": "Reading and approving a seller's draft", "before": null, "after": null },
     { "id": "month-payroll", "role": "hr", "what": "The payroll list of one month, from making to paying", "before": null, "after": null }
   ]

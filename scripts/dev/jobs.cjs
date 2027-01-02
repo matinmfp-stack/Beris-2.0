@@ -119,6 +119,37 @@ const JOBS = {
     const waits = await page.getByRole('note', { name: 'شمارش منتظر تأیید' }).count();
     return { ...(await effort(page)), told, posted: !refused && !waits, sentToOwner: waits > 0, refused, problems: page.problems };
   },
+  // The keeper sends ten goods from their own warehouse to another as one load.
+  'transfer-ten': async (browser) => {
+    const workspace = await api('/api/workspace', await tokenOf('keeper'));
+    const from = workspace.warehouses[0].id;
+    const held = new Map(workspace.warehouseStock.filter((s) => s.warehouseId === from && s.qty >= 5).map((s) => [s.productId, s.qty]));
+    const goods = workspace.products.filter((p) => held.has(p.id)).slice(0, 10);
+    const page = await open(browser, 'keeper');
+    if (process.env.PHONE) await page.locator('nav').last().getByRole('button', { name: /^انبار$/ }).click();
+    else {
+      await page.getByRole('button', { name: /^فضای کسب‌وکار/ }).first().click().catch(() => {});
+      await page.getByRole('button', { name: /^کالا و انبار/ }).first().click();
+    }
+    await page.getByRole('button', { name: /انبارها/ }).first().click();
+    const to = page.getByLabel('به انبار');
+    await to.selectOption({ index: 1 });
+    const finder = page.getByRole('searchbox', { name: 'کالایی که می‌رود' });
+    for (const [i, product] of goods.entries()) {
+      await finder.click();
+      await page.keyboard.type(someLetters(product.name));
+      await page.getByRole('listbox', { name: 'کالاهای پیداشده' }).getByRole('option').filter({ hasText: product.name }).first().click();
+      await page.keyboard.type(String(1 + (i % 4)));
+      await page.keyboard.press('Enter');
+    }
+    const told = (await page.getByRole('region', { name: 'این انتقال' }).innerText()).split('\n').slice(1, 3).join('، ');
+    await shot(page, 'transfer-ten-loaded');
+    await page.getByRole('button', { name: 'ثبت انتقال' }).click();
+    await page.locator('[data-transfer-line]').first().waitFor({ state: 'detached' }).catch(() => {});
+    const refused = await page.getByRole('region', { name: 'این انتقال' }).getByRole('alert').innerText().catch(() => '');
+    await shot(page, 'transfer-ten-sent');
+    return { ...(await effort(page)), told, lines: goods.length, moved: !refused && (await page.locator('[data-transfer-line]').count()) === 0, refused, problems: page.problems };
+  },
 };
 
 (async () => {
