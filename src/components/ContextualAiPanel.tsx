@@ -93,9 +93,9 @@ export function ContextualAiPanel({
           { id: 'to_approvals', label: t('رفتن به صف تأییدهای یکپارچه', 'Open unified approvals'), action: () => { onClose(); onNavigateHub('work_center', 'approvals'); } },
         ];
       } else if (activeSubTarget === 'pods') {
-        title = t('غرفه‌های همکاری بین‌تیمی', 'Work Pods Collaboration');
+        title = t('گروه‌های کاری', 'Work groups');
         insights = [
-          t(`${fmtNum(openHandoffs)} تحویل باز در غرفه‌های همکاری فعال است.`, `${fmtNum(openHandoffs)} open handoffs across active pods.`),
+          t(`${fmtNum(openHandoffs)} تحویل باز در گروه‌های کاری هست.`, `${fmtNum(openHandoffs)} open handoffs across work groups.`),
         ];
         suggestions = [
           { id: 'task_prompt', label: t('خلاصه تحویل‌های باز امروز', 'Summarize open handoffs today'), prompt: 'خلاصه کارهای باز و ارجاعات امروز را بده' },

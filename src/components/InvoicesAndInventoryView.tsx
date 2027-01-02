@@ -17,11 +17,9 @@ import {
   computeProfitAndLoss,
   invoiceOpenBalanceRial,
 } from '../engine/accounting.ts';
-import { invoiceStatusLabelFa, wasSentBack } from '../engine/approvals.ts';
-import { invoiceStages } from '../engine/documentStages.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman, rialToToman } from '../engine/money.ts';
-import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
+import { toPersianDigits } from '../engine/persian.ts';
 import type { CashFlowScenario, InvoiceRecord, SourceTrace } from '../engine/types.ts';
 import { downloadBusinessExcelWorkbook, downloadCsvFile } from '../lib/excel.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
@@ -29,6 +27,7 @@ import { SourceTraceButton } from './SourceTraceButton.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { ReverseWithReason } from './ReverseWithReason.tsx';
 import { ListPager, LIST_PAGE_SIZE, usePagedList } from './os/ListPager.tsx';
+import { InvoiceDesk } from './invoice/InvoiceDesk.tsx';
 
 
 interface InvoicesViewProps {
@@ -68,28 +67,8 @@ export function InvoicesListView({
   details,
   detailsHint,
 }: InvoicesViewProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'draft' | 'sent_back' | 'reversed'>('all');
   const [subSection, setSubSection] = useState<'invoices' | 'expenses'>('invoices');
 
-  const baseList = useMemo(() => {
-    const matches = searchQuery ? createPersianMatcher(searchQuery) : null;
-    return workspace.invoices.filter((inv) => {
-      const isModeMatch =
-        mode === 'sales'
-          ? inv.type === 'sale' || inv.type === 'sale_return'
-          : inv.type === 'purchase' || inv.type === 'purchase_return';
-      if (!isModeMatch) return false;
-      if (statusFilter === 'sent_back' ? !wasSentBack(inv) : statusFilter !== 'all' && inv.status !== statusFilter) return false;
-      if (statusFilter === 'draft' && wasSentBack(inv)) return false;
-      if (matches && !matches(inv.partyName) && !matches(inv.number)) {
-        return false;
-      }
-      return true;
-    });
-  }, [workspace.invoices, mode, statusFilter, searchQuery]);
-
-  // One screenful at a time; a new filter or search starts again at the first page.
-  const invoicePages = usePagedList(baseList, LIST_PAGE_SIZE, `${mode}|${statusFilter}|${searchQuery ?? ''}`);
   const expensePages = usePagedList(workspace.expenses, LIST_PAGE_SIZE, 'expenses');
 
   const { totalAmount, totalRemaining } = useMemo(() => {
@@ -103,18 +82,6 @@ export function InvoicesListView({
     }
     return { totalAmount: amount, totalRemaining: remaining };
   }, [workspace.invoices, mode]);
-  const { draftCount, sentBackCount } = useMemo(() => {
-    let draftCount = 0;
-    let sentBackCount = 0;
-    for (const inv of workspace.invoices) {
-      const isSale = inv.type === 'sale' || inv.type === 'sale_return';
-      if (isSale !== (mode === 'sales')) continue;
-      if (wasSentBack(inv)) sentBackCount += 1;
-      else if (inv.status === 'draft') draftCount += 1;
-    }
-    return { draftCount, sentBackCount };
-  }, [workspace.invoices, mode]);
-
   return (
     <div className="space-y-5 pb-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -124,7 +91,7 @@ export function InvoicesListView({
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5 tabular-nums">
             جمع {mode === 'sales' ? 'فروش قطعی' : 'خرید قطعی'}{' '}
-            <strong className="text-[var(--text-primary)] font-semibold">{formatToman(totalAmount)}</strong> · مانده نسیه{' '}
+            <strong className="text-[var(--text-primary)] font-semibold">{formatToman(totalAmount)}</strong>، مانده نسیه{' '}
             <strong className="text-[var(--text-primary)] font-semibold">{formatToman(totalRemaining)}</strong>
           </p>
         </div>
@@ -196,37 +163,6 @@ export function InvoicesListView({
       <MoreDetails
         pageId={mode}
         hint={detailsHint}
-        trailing={
-          subSection === 'invoices' ? (
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {[
-                { id: 'all' as const, label: 'همه' },
-                { id: 'confirmed' as const, label: 'ثبت قطعی' },
-                {
-                  id: 'draft' as const,
-                  label: draftCount > 0 ? `پیش‌نویس منتظر تأیید (${toPersianDigits(draftCount)})` : 'پیش‌نویس',
-                },
-                ...(sentBackCount > 0 || statusFilter === 'sent_back'
-                  ? [{ id: 'sent_back' as const, label: `برگشت‌خورده یا ردشده (${toPersianDigits(sentBackCount)})` }]
-                  : []),
-                { id: 'reversed' as const, label: 'برگردان' },
-              ].map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => setStatusFilter(st.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border cursor-pointer ${
-                    statusFilter === st.id
-                      ? 'bg-[var(--brand-primary)] text-white border-[var(--brand-primary)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {st.label}
-                </button>
-              ))}
-            </div>
-          ) : null
-        }
       >
         {details}
         <p className="page-note">هر فاکتور یا هزینه تأییدشده به‌صورت خودکار سند حسابداری دوطرفه تولید می‌کند.</p>
@@ -244,8 +180,7 @@ export function InvoicesListView({
                 <div>
                   <div className="font-semibold text-sm">{exp.title}</div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
-                    {exp.category} · {exp.paymentSource === 'cash' ? 'صندوق نقد' : 'حساب بانکی'} ·{' '}
-                    {jalaliDateLabel(exp.dateIso)}
+                    {exp.category}، {exp.paymentSource === 'cash' ? 'صندوق نقد' : 'حساب بانکی'}، {jalaliDateLabel(exp.dateIso)}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -265,116 +200,18 @@ export function InvoicesListView({
           <ListPager paged={expensePages} className="px-4 pb-3" />
         </div>
       ) : (
-        <div className="soft-card divide-y divide-[var(--border-hairline)]">
-          {baseList.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[var(--text-secondary)]">
-              هنوز فاکتوری با این فیلتر ثبت نشده است.
-            </div>
-          ) : (
-            invoicePages.items.map((inv) => (
-              <div
-                key={inv.id}
-                onClick={() => onSelectInvoice(inv)}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-canvas)]/50 cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    {/* The press itself is answered by the row. */}
-                    <button type="button" aria-label={`${inv.partyName}، فاکتور ${inv.number}`} className="font-semibold text-sm text-start cursor-pointer">
-                      {inv.partyName}
-                    </button>
-                    <span
-                      className={`text-xs px-2 py-0.5 rounded-md font-medium ${
-                        inv.status === 'confirmed'
-                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : inv.status === 'draft'
-                            ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                            : inv.status === 'converted'
-                              ? 'bg-black/5 dark:bg-white/10 text-[var(--text-secondary)]'
-                              : 'bg-red-500/12 text-red-700 dark:text-red-300'
-                      }`}
-                    >
-                      {invoiceStatusLabelFa(inv)}
-                    </span>
-                    {(inv.type === 'sale_return' || inv.type === 'purchase_return') && (
-                      <span className="text-[12px] px-2 py-0.5 rounded-md bg-black/5 dark:bg-white/10">
-                        برگشتی
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs text-[var(--text-secondary)] mt-1 flex flex-wrap items-center gap-2 tabular-nums">
-                    <span>{inv.number}</span>
-                    <span>·</span>
-                    <span>صدور {jalaliDateLabel(inv.issueDateIso)}</span>
-                    <span>·</span>
-                    <span>سررسید {jalaliDateLabel(inv.dueDateIso)}</span>
-                    {workspace.business.settings.enableMoadianPrep && inv.moadianStatus && (
-                      <>
-                        <span>·</span>
-                        <span
-                          className={
-                            inv.moadianStatus.ready ? 'text-[var(--status-success)]' : 'text-[var(--status-warning)]'
-                          }
-                        >
-                          {inv.moadianStatus.ready ? 'آماده مودیان' : 'نیاز به کد اقتصادی'}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  {wasSentBack(inv) && inv.approval && (
-                    <p className="text-xs text-[var(--status-danger)] mt-1">
-                      {inv.approval.decidedByName}: {inv.approval.reason}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-left tabular-nums">
-                    <div className="text-base font-bold">{formatToman(inv.grandTotalRial)}</div>
-                    <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1 justify-end">
-                      <span>مانده: {formatToman(invoiceOpenBalanceRial(inv))}</span>
-                      <SourceTraceButton trace={{ ...inv.trace, stages: invoiceStages(inv, workspace.users) }} onInspect={onInspectTrace} />
-                    </div>
-                  </div>
-                  {wasSentBack(inv) && onSendAgain && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSendAgain(inv.id);
-                      }}
-                      className="min-h-[38px] px-4 rounded-full border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
-                    >
-                      فرستادن دوباره برای تأیید
-                    </button>
-                  )}
-                  {inv.status === 'draft' && workspace.heldDrafts?.[inv.id] && (
-                    <span className="text-xs text-[var(--text-secondary)]" title={workspace.heldDrafts[inv.id].reasonFa}>
-                      {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل با همکار مجاز' : 'منتظر تأیید همکار'}
-                    </span>
-                  )}
-                  {inv.status === 'draft' && !wasSentBack(inv) && !workspace.heldDrafts?.[inv.id] && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (inv.docKind && inv.docKind !== 'invoice' && onConvertToInvoice) {
-                          onConvertToInvoice(inv.id);
-                        } else {
-                          onConfirmDraft(inv.id);
-                        }
-                      }}
-                      className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary)] text-white text-xs font-medium cursor-pointer"
-                    >
-                      {inv.docKind && inv.docKind !== 'invoice' ? 'تبدیل به فاکتور قطعی' : 'تأیید و ثبت'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-          <ListPager paged={invoicePages} className="px-4 pb-3" />
-        </div>
+        <InvoiceDesk
+          mode={mode}
+          workspace={workspace}
+          searchQuery={searchQuery}
+          onCreateInvoice={onCreateInvoice}
+          onCreateReturn={onCreateReturn}
+          onConfirmDraft={onConfirmDraft}
+          onSendAgain={onSendAgain}
+          onConvertToInvoice={onConvertToInvoice}
+          onSelectInvoice={onSelectInvoice}
+          onInspectTrace={onInspectTrace}
+        />
       )}
     </div>
   );

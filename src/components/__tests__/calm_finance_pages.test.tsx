@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { CheckRecord, Party } from '../../engine/types.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { AccountantView } from '../AccountantView.tsx';
@@ -65,7 +65,7 @@ describe('Finance pages open calm and keep their warnings in sight', () => {
     expect(screen.getByText('چکی با این فیلتر پیدا نشد.')).toBeTruthy();
   });
 
-  it('parties: the dossier says a bounced cheque while its details are closed', () => {
+  it('parties: the page of one party says a bounced cheque with nothing to be opened first', () => {
     render(
       <PartiesView
         parties={[party]}
@@ -80,14 +80,14 @@ describe('Finance pages open calm and keep their warnings in sight', () => {
         onSendMessage={save}
       />
     );
-    expect(screen.queryByText('راهنمای دستیار:')).toBeNull();
+    // A row opens the page of the party; its head says the cheque that came back, and the cheque stands in the list below.
+    fireEvent.click(document.querySelector<HTMLElement>('button[data-open]')!);
     expect(screen.getByText('۱ چک برگشتی')).toBeTruthy();
-    // With no duplicate parties the page itself has no disclosure; the dossier's is the last one.
-    fireEvent.click(toggles().at(-1)!);
-    // The dossier's details are named parts, one on screen at a time.
-    expect(screen.queryByText('راهنمای دستیار:')).toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: 'راهنمای دستیار' }));
-    expect(screen.getByText('راهنمای دستیار:')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'چک‌ها' })).getByText(/، برگشتی$/)).toBeTruthy();
+    // Nothing is hidden behind a switch, and no advice is put in the assistant's mouth.
+    expect(screen.queryByRole('button', { name: 'نمایش جزئیات بیشتر' })).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(document.body.textContent).not.toContain('راهنمای دستیار');
   });
 
   it('ledger: open problems and a locked period are said, the lock itself is one click away', () => {

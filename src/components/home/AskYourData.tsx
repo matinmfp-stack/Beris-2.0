@@ -13,6 +13,7 @@ import {
   biStartersFor,
   type BiAccess,
   type BiData,
+  type BiMeasure,
   type BiQueryAnswer,
   type BiSeries,
   type BiSource,
@@ -27,6 +28,8 @@ interface AskYourDataProps {
   data: BiData;
   /** What the signed-in person may see. Anything not stated is closed, and such a question is refused. */
   access?: Partial<BiAccess>;
+  /** What this person's job asks about first. Without it: whatever the business has figures for today. */
+  prefer?: ReadonlyArray<BiMeasure>;
   isEn: boolean;
   formatMoney: (rial: number) => string;
   /** Opens an invoice from the list of source documents. Without it they are listed, not linked. */
@@ -100,7 +103,7 @@ function BarList({ series, format }: { series: BiSeries; format: Format }) {
   );
 }
 
-export function AskYourData({ data, access, isEn, formatMoney, onOpenInvoice }: AskYourDataProps) {
+export function AskYourData({ data, access, prefer, isEn, formatMoney, onOpenInvoice }: AskYourDataProps) {
   const tr = (fa: string, en: string) => (isEn ? en : fa);
   const format: Format = (value, unit) =>
     unit === 'rial' ? (isEn ? formatMoney(value) : formatToman(value)) : isEn ? value.toLocaleString('en-US') : formatNumberFa(value);
@@ -131,10 +134,14 @@ export function AskYourData({ data, access, isEn, formatMoney, onOpenInvoice }: 
     );
     const may = new Set(allowed.map((measure) => measure.id));
     // Of those, the ones this business has figures for today (see `biStartersFor`).
-    const first = biStartersFor(data, { access }).filter((starter) => may.has(starter.measure)).slice(0, STARTERS_SHOWN);
+    const ofTheJob = (prefer ?? []).flatMap((id) => allowed.filter((measure) => measure.id === id));
+    const first =
+      ofTheJob.length > 0
+        ? ofTheJob.slice(0, STARTERS_SHOWN).map((measure) => ({ measure: measure.id, questionFa: measure.questionFa, questionEn: measure.questionEn }))
+        : biStartersFor(data, { access }).filter((starter) => may.has(starter.measure)).slice(0, STARTERS_SHOWN);
     const shown = new Set(first.map((starter) => starter.questionFa));
     return { starters: first, further: allowed.filter((measure) => !shown.has(measure.questionFa)) };
-  }, [access, data]);
+  }, [access, data, prefer]);
 
   // Each new answer starts with its details closed: the sentence and the chart come first.
   const ask = (text: string | null) => {
@@ -172,7 +179,7 @@ export function AskYourData({ data, access, isEn, formatMoney, onOpenInvoice }: 
           className="ask-input"
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder={tr('مثلاً: فروش این ماه در مقایسه با ماه قبل', 'e.g. sales this month compared with last month')}
+          placeholder={tr(`مثلاً: ${starters[0]?.questionFa ?? 'فروش این ماه در مقایسه با ماه قبل'}`, `e.g. ${starters[0]?.questionEn ?? 'sales this month compared with last month'}`)}
           autoComplete="off"
         />
         <button type="submit" className="ask-submit" disabled={!question.trim()}>{tr('بپرس', 'Ask')}</button>

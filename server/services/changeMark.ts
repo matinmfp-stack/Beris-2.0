@@ -23,6 +23,12 @@ export function markBusinessChanged(businessId: string): void {
 }
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/**
+ * What is said in a conversation is not a change of the business's records. It moves the marks of the
+ * people of that conversation only (conversationMark.ts), so a message does not make every open
+ * screen of the business load its workspace again.
+ */
+const NOT_THE_BUSINESS = ['/api/conversations'];
 
 /**
  * Moves the mark of the signed-in person's business after any request that changed something and
@@ -30,7 +36,7 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * told; a refused request (4xx, 5xx) and a request from nobody move nothing.
  */
 export function markChangesOnSuccess(req: Request, res: Response, next: NextFunction): void {
-  if (!READS.has(req.method) && req.path.startsWith('/api/')) {
+  if (!READS.has(req.method) && req.path.startsWith('/api/') && !NOT_THE_BUSINESS.some((p) => req.path === p || req.path.startsWith(`${p}/`))) {
     res.on('finish', () => {
       const businessId = (req as Request & { session?: { businessId?: string } }).session?.businessId;
       if (businessId && res.statusCode < 400) markBusinessChanged(businessId);

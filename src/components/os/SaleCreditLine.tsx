@@ -11,6 +11,8 @@ export type CreditSale = { invoiceId: string } | Pick<InvoiceRecord, 'type' | 'p
 export interface SaleCreditSource {
   /** Null when the sale leaves no debt, or is not known here. */
   creditOf: (sale: CreditSale) => SaleCredit | null;
+  /** What a customer owes now, as this person is shown it. Null when it is not known here. */
+  owedBy?: (partyId: string) => number | null;
   /** True when the person wants the sale posted although it goes above the limit. */
   ask: (messageFa: string) => Promise<boolean>;
 }

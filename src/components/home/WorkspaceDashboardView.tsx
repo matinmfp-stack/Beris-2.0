@@ -344,8 +344,8 @@ export function WorkspaceDashboardView({
             titleEn: `3. Process ${openHandoffs.length} handoffs`,
             descFa: 'رسیدها و ارجاعات تیم فروش و خرید را مرحله‌به‌مرحله تأیید کنید.',
             descEn: 'Process open team handoffs.',
-            actionLabelFa: 'اتاق همکاری',
-            actionLabelEn: 'Work Pods',
+            actionLabelFa: 'گروه‌ها',
+            actionLabelEn: 'Groups',
             onClick: () => onOpenPillar('workflow', 'pods'),
           },
         ],
@@ -540,8 +540,8 @@ export function WorkspaceDashboardView({
             titleEn: '2. Coordinate with teams',
             descFa: 'برای پیگیری سفارش‌ها پیام یا تحویل بین‌تیمی ثبت کنید.',
             descEn: 'Collaborate in work pods.',
-            actionLabelFa: 'اتاق همکاری',
-            actionLabelEn: 'Work Pods',
+            actionLabelFa: 'گروه‌ها',
+            actionLabelEn: 'Groups',
             onClick: () => onOpenPillar('workflow', 'pods'),
           },
         ],
@@ -600,8 +600,8 @@ export function WorkspaceDashboardView({
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               {compactFor === 'screen'
                 ? tr(
-                    'نمای فشرده برای صفحهٔ کوچک: کارهای اصلی روزمره نمایش داده می‌شود. برای داشبورد کامل، پنجره را پهن‌تر کنید.',
-                    'Compact view for a small screen: essential daily work is shown. Widen the window for the full dashboard.'
+                    'نمای فشرده برای صفحهٔ کوچک: کارهای اصلی روزمره نمایش داده می‌شود.',
+                    'Compact view for a small screen: essential daily work is shown.'
                   )
                 : tr(
                     'حالت ساده فعال است: فقط کارهای اصلی روزمره شما نمایش داده می‌شود. کنترل‌های امنیتی و تأیید انسانی همچنان برقرار است.',

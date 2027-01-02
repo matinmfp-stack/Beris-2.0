@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { hashPassword } from '../auth.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { MIGRATIONS, runMigrations } from '../migrations.ts';
+import { tablesOfClass } from './dataClasses.ts';
 import { HttpServiceError } from './invoiceLifecycleService.ts';
 import { runInTransaction } from './transaction.ts';
 import { assertPassword } from './userManagementService.ts';
@@ -12,9 +13,32 @@ const FORMAT = 'beris-full-backup';
 const MAX_UNPACKED_BYTES = 400 * 1024 * 1024;
 
 /** Everything else is in the file. These hold no business data: sign-ins, retry answers and bookkeeping of the app itself. */
-export const NOT_IN_BACKUP = new Set(['user_sessions', 'idempotency_records', 'rate_limit_hits', 'schema_migrations']);
+export const NOT_IN_BACKUP = new Set(tablesOfClass('system'));
+/**
+ * The bytes of files sent in conversations. They are not text and can be many times the size of all the
+ * rest, so a backup holds which files there were (name, size, message) and not the files themselves;
+ * the backup screen says so, and a file whose bytes are not here answers "not in this installation".
+ */
+export const BYTES_NOT_IN_BACKUP = new Set(['collab_file_chunks']);
 /** What a person and the assistant told each other is theirs, so a backup holds only what belongs to whoever made it. */
-const PRIVATE_TO_USER = new Set(['ai_assistant_conversations', 'ai_assistant_messages', 'ai_user_memories']);
+export const PRIVATE_TO_USER = new Set(tablesOfClass('private_personal'));
+/**
+ * What a few colleagues write to each other is read by them alone, so a backup holds such a
+ * conversation (its row, people, messages, earlier texts, read marks, reactions, pins and file rows) only when whoever
+ * makes the backup is one of its people. Each table is named here with the way to its conversation.
+ */
+export const OF_A_CONVERSATION: Readonly<Record<string, string>> = {
+  conversations: 'id',
+  conversation_members: 'conversation_id',
+  conversation_messages: 'conversation_id',
+  conversation_reads: 'conversation_id',
+  conversation_reactions: 'conversation_id',
+  conversation_pins: 'conversation_id',
+  collab_files: 'conversation_id',
+  // An earlier text belongs to the conversation it was said in; one that names none was said where its message is.
+  conversation_message_revisions:
+    'COALESCE(conversation_message_revisions.conversation_id, (SELECT m.conversation_id FROM conversation_messages m WHERE m.id = conversation_message_revisions.message_id))',
+};
 
 interface TableContent {
   columns: string[];
@@ -44,7 +68,7 @@ export interface RestoreResult {
 const tableNames = (db: DatabaseSync): string[] =>
   (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>)
     .map((t) => t.name)
-    .filter((name) => !NOT_IN_BACKUP.has(name));
+    .filter((name) => !NOT_IN_BACKUP.has(name) && !BYTES_NOT_IN_BACKUP.has(name));
 const columnNames = (db: DatabaseSync, table: string): string[] =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
 const ownerColumn = (table: string): string => (table === 'businesses' ? 'id' : 'business_id');
@@ -53,9 +77,16 @@ const checksumOf = (tables: unknown): string => createHash('sha256').update(JSON
 function readTable(db: DatabaseSync, table: string, businessId: string, userId?: string): TableContent {
   const columns = columnNames(db, table);
   const mine = userId !== undefined && PRIVATE_TO_USER.has(table);
+  const conversation = userId !== undefined ? OF_A_CONVERSATION[table] : undefined;
+  const theirs = conversation
+    ? ` AND (${conversation} NOT IN (SELECT id FROM conversations WHERE business_id = ? AND kind = 'direct')
+          OR ${conversation} IN (SELECT conversation_id FROM conversation_members WHERE business_id = ? AND user_id = ?))`
+    : '';
   const found = db
-    .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${ownerColumn(table)} = ?${mine ? ' AND user_id = ?' : ''}`)
-    .all(...(mine ? [businessId, userId] : [businessId])) as Array<Record<string, SQLInputValue>>;
+    .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${ownerColumn(table)} = ?${mine ? ' AND user_id = ?' : ''}${theirs}`)
+    .all(...(mine ? [businessId, userId] : [businessId]), ...(conversation ? [businessId, businessId, userId as string] : [])) as Array<
+    Record<string, SQLInputValue>
+  >;
   return { columns, rows: found.map((row) => columns.map((c) => (table === 'users' && c === 'password_hash' ? '' : row[c]))) };
 }
 

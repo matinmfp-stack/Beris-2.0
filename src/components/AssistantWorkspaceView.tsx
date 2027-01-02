@@ -719,8 +719,8 @@ export function AssistantWorkspaceView({
             <div className="soft-card p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-[var(--text-secondary)]">
                 {t(
-                  'غرفه‌های همکاری و تحویل بین‌نقشی در بخش واحد «غرفه‌های همکاری» همین ستون مدیریت می‌شوند.',
-                  'Cross-role Work Pods and handoffs live in the single Work Pods board inside Workflow.'
+                  'گروه‌های کاری و تحویل کار میان همکاران در بخش «گروه‌ها»ی مرکز کار است.',
+                  'Work groups and handoffs between colleagues live under Groups in the work centre.'
                 )}
               </div>
               <button
@@ -728,7 +728,7 @@ export function AssistantWorkspaceView({
                 onClick={() => onNavigate('business', 'pods')}
                 className="min-h-[38px] px-4 rounded-full bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                {t('باز کردن غرفه‌های همکاری ←', 'Open Work Pods →')}
+                {t('باز کردن گروه‌ها ←', 'Open groups →')}
               </button>
             </div>
           </>

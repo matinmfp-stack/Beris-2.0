@@ -1,54 +1,35 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle,
   BarChart2,
   Building2,
   ClipboardCheck,
-  ClipboardList,
   Package,
-  Plus,
   ShieldAlert,
-  TrendingUp,
   Warehouse as WarehouseIcon,
 } from 'lucide-react';
-import { analyzeSupplierPriceHistory, performThreeWayMatch } from '../engine/accounting.ts';
 import {
-  computeAbcInventoryAnalysis,
   computeInventoryAnalytics,
-  computeWarehouseStockMap,
   findExpiringBatches,
   type RecallTraceReport,
 } from '../engine/inventory.ts';
 import { addDaysIso, todayIsoDate } from '../engine/jalali.ts';
-import { createPersianMatcher, formatBpsFa, parsePersianInteger } from '../engine/persian.ts';
+import { formatBpsFa } from '../engine/persian.ts';
 import { useI18n } from '../i18n/index.tsx';
 import { ApiTimeoutError, createIdempotencyKey, mutateApiJson } from '../lib/apiClient.ts';
 import type { RoleId } from '../engine/osContracts.ts';
 import type { Product } from '../engine/types.ts';
 import type { WorkspaceSnapshot } from '../types/workspace.ts';
 import { ProductCatalogView } from './ProductCatalogView.tsx';
+import { GoodsInsightView } from './goods/GoodsInsight.tsx';
+import { StockCount } from './goods/StockCount.tsx';
+import { WarehouseDesk } from './goods/WarehouseDesk.tsx';
 import { ListPager, PagedItems, usePagedList } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { ContractForm } from './ContractForm.tsx';
-import { LotForm, TransferForm } from './StockForms.tsx';
+import { LotForm } from './StockForms.tsx';
 
 /** Dense table rows: one screenful (docs/design-tokens.md, section 14). */
 const TABLE_PAGE_SIZE = 12;
-
-/** One counted item: what was typed, when, and the stock on the screen at that moment. */
-interface CountedRow {
-  text: string;
-  /** Null while the text is not a whole number. */
-  qty: number | null;
-  countedAt: string;
-  systemQty: number;
-}
-
-/** A whole, non-negative quantity in Persian or Latin digits; null for anything else, never a guess. */
-function readCount(text: string): number | null {
-  const qty = parsePersianInteger(text);
-  return qty !== null && qty >= 0 ? qty : null;
-}
 
 interface WarehouseAndMedicalViewProps {
   workspace: WorkspaceSnapshot;
@@ -57,14 +38,20 @@ interface WarehouseAndMedicalViewProps {
   activeRoleId?: RoleId;
   initialSelectedProductId?: string | null;
   onClearInitialProduct?: () => void;
+  /** The tab to open on, for a person who came for what lives there (a count that waits for them). */
+  initialTab?: 'stocktake' | null;
+  onClearInitialTab?: () => void;
   onOrderRestock: () => void;
   onAdjustStock: (productId: string, direction: 'in' | 'out', qty: number, reason: string) => Promise<void>;
   onAddProduct: () => void;
+  onImportProducts?: () => void;
   onEditProduct: (product: Product) => void;
   onGenerateLowStockDraft: () => Promise<void>;
   onSaveSupplierLink: (productId: string, payload: Record<string, unknown>) => Promise<void>;
   onDeleteSupplierLink: (productId: string, linkId: string) => Promise<void>;
   onOpenSupplierDossier?: (supplierId: string) => void;
+  /** Opens the sale prices left to look at after a dearer purchase. */
+  onReviewPrices?: () => void;
   /** Stock breakdowns that belong to this page but are not its list. */
   details?: ReactNode;
   onRefreshWorkspace: () => Promise<void>;
@@ -77,14 +64,18 @@ export function WarehouseAndMedicalView({
   activeRoleId,
   initialSelectedProductId,
   onClearInitialProduct,
+  initialTab,
+  onClearInitialTab,
   onOrderRestock,
   onAdjustStock,
   onAddProduct,
+  onImportProducts,
   onEditProduct,
   onGenerateLowStockDraft,
   onSaveSupplierLink,
   onDeleteSupplierLink,
   onOpenSupplierDossier,
+  onReviewPrices,
   details,
   onRefreshWorkspace,
 }: WarehouseAndMedicalViewProps) {
@@ -100,25 +91,37 @@ export function WarehouseAndMedicalView({
       setTab('catalog');
     }
   }, [initialSelectedProductId]);
-  const [whName, setWhName] = useState('');
-  const [whLocation, setWhLocation] = useState('');
+  useEffect(() => {
+    if (!initialTab) return;
+    setTab(initialTab);
+    onClearInitialTab?.();
+  }, [initialTab, onClearInitialTab]);
 
 
-  // Stocktake state: user-entered counts only (productId -> counted qty); untouched rows default to system stock.
-  /** What was counted so far, per warehouse: a count belongs to the place it was made in. */
-  const [stocktakeCounts, setStocktakeCounts] = useState<Record<string, Record<string, CountedRow>>>({});
-  const [stocktakeWhId, setStocktakeWhId] = useState('');
-  const [stocktakeNotes, setStocktakeNotes] = useState('انبارگردانی دوره‌ای');
-  const [stocktakeBusy, setStocktakeBusy] = useState(false);
+  // A count changes the stock, so its tab is there for the people the server lets do that (the owner and the keeper).
+  const who = workspace.authContext;
+  const mayCount = !who || (who.active !== false && who.permissions.includes('inventory.adjustment.create'));
+
+  // What sells and what sits is told from all the sales, so it is there for those the server sends all of them to.
+  const seesAllSales = !!who && who.active !== false && (who.isOwnerOrAdmin || (who.activeRoles ?? []).some((role) => role === 'admin' || role === 'accountant'));
 
   const [recallTrace, setRecallTrace] = useState<RecallTraceReport | null>(null);
+  const [productOpen, setProductOpen] = useState(Boolean(initialSelectedProductId));
+  // On a narrow screen the row of parts scrolls: the part that is open is brought into sight.
+  const partsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = partsRef.current;
+    const part = strip?.querySelector<HTMLElement>(`[data-part="${tab}"]`);
+    if (!strip || !part) return;
+    // Only the row moves, sideways: the page itself is never scrolled for this.
+    const row = strip.getBoundingClientRect();
+    const box = part.getBoundingClientRect();
+    if (box.left < row.left) strip.scrollLeft -= row.left - box.left + 4;
+    else if (box.right > row.right) strip.scrollLeft += box.right - row.right + 4;
+  }, [tab, productOpen]);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const stockMap = useMemo(
-    () => computeWarehouseStockMap(workspace.products, workspace.warehouses, workspace.warehouseStock),
-    [workspace.products, workspace.warehouses, workspace.warehouseStock]
-  );
   const expiring = useMemo(
     () => findExpiringBatches(workspace.batches, workspace.products, workspace.warehouses, today, 60),
     [workspace.batches, workspace.products, workspace.warehouses, today]
@@ -127,71 +130,7 @@ export function WarehouseAndMedicalView({
     () => computeInventoryAnalytics(workspace.products, workspace.invoices),
     [workspace.products, workspace.invoices]
   );
-  const isAbcTab = tab === 'abc';
-  const abcItems = useMemo(
-    () => (isAbcTab ? computeAbcInventoryAnalysis(workspace.products, workspace.invoices) : []),
-    [isAbcTab, workspace.products, workspace.invoices]
-  );
-  const priceDeltas = useMemo(
-    () => (isAbcTab ? analyzeSupplierPriceHistory(workspace.invoices, workspace.products) : []),
-    [isAbcTab, workspace.invoices, workspace.products]
-  );
-  const threeWayIssues = useMemo(
-    () => (isAbcTab ? performThreeWayMatch(workspace.invoices, workspace.products) : []),
-    [isAbcTab, workspace.invoices, workspace.products]
-  );
-
-  // Stocktake warehouse: explicit selection, else the default warehouse.
-  const defaultWarehouseId = useMemo(
-    () => workspace.warehouses.find((w) => w.isDefault)?.id ?? workspace.warehouses[0]?.id ?? '',
-    [workspace.warehouses]
-  );
-  const effectiveStocktakeWhId = workspace.warehouses.some((w) => w.id === stocktakeWhId)
-    ? stocktakeWhId
-    : defaultWarehouseId;
-  const multiWarehouse = workspace.warehouses.length > 1;
-  /** System quantity for the stocktake: the chosen warehouse's stock. */
-  const systemQtyFor = (p: Product): number => stockMap[p.id]?.[effectiveStocktakeWhId] ?? 0;
-  const counted = stocktakeCounts[effectiveStocktakeWhId] ?? {};
-  const setCount = (p: Product, text: string) =>
-    setStocktakeCounts((prev) => {
-      const own = { ...prev[effectiveStocktakeWhId] };
-      // An emptied box means "not counted", which is not the same as zero.
-      if (text.trim() === '') delete own[p.id];
-      else own[p.id] = { text, qty: readCount(text), countedAt: new Date().toISOString(), systemQty: systemQtyFor(p) };
-      return { ...prev, [effectiveStocktakeWhId]: own };
-    });
-
-  // The count and the stock-by-warehouse table list every item, so an item is found by name, not by paging to it.
-  const [stockFilter, setStockFilter] = useState('');
-  const stockProducts = useMemo(() => {
-    const query = stockFilter.trim();
-    if (!query) return workspace.products;
-    const matches = createPersianMatcher(query);
-    return workspace.products.filter((p) => matches([p.name, p.sku, p.barcode ?? ''].join(' ')));
-  }, [workspace.products, stockFilter]);
-  const abcPages = usePagedList(abcItems, TABLE_PAGE_SIZE, 'abc');
-  const stocktakePages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stocktake|${effectiveStocktakeWhId}|${stockFilter}`);
-  const stockPages = usePagedList(stockProducts, TABLE_PAGE_SIZE, `stock|${stockFilter}`);
   const batchPages = usePagedList(workspace.batches, TABLE_PAGE_SIZE, 'batches');
-  /** Over the whole list: what was counted on another page still posts with the form. */
-  const countedRows = Object.entries(counted);
-  const stocktakeDiffCount = countedRows.filter(([, row]) => row.qty !== null && row.qty !== row.systemQty).length;
-  const canPostCount = countedRows.length > 0 && countedRows.every(([, row]) => row.qty !== null);
-  const stockFilterInput = workspace.products.length > TABLE_PAGE_SIZE && (
-    <input
-      type="search"
-      value={stockFilter}
-      onChange={(e) => setStockFilter(e.target.value)}
-      onKeyDown={(e) => {
-        // Enter here looks for an item; it must never post the count.
-        if (e.key === 'Enter') e.preventDefault();
-      }}
-      aria-label={t('پیدا کردن کالا', 'Find an item')}
-      placeholder={t('پیدا کردن کالا', 'Find an item')}
-      className="min-h-[32px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
-    />
-  );
 
   // One idempotency key per form attempt; cleared after the server has answered.
   const idemKeysRef = useRef<Record<string, string>>({});
@@ -229,53 +168,6 @@ export function WarehouseAndMedicalView({
     }
   };
 
-  const handleAddWarehouse = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!whName.trim()) return;
-    await runMutation(
-      'warehouse',
-      '/api/warehouses',
-      { name: whName.trim(), location: whLocation.trim() },
-      async () => {
-        setWhName('');
-        setWhLocation('');
-        setStatusMsg(t('انبار جدید ثبت شد.', 'Warehouse created.'));
-        await onRefreshWorkspace();
-      },
-      'ثبت انبار انجام نشد.'
-    );
-  };
-
-  const handleSubmitStocktake = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canPostCount) return;
-    // Only what was counted. The server compares each row with the stock of the moment it was counted.
-    const counts = countedRows.map(([productId, row]) => ({ productId, countedQty: row.qty, countedAt: row.countedAt }));
-    setStocktakeBusy(true);
-    try {
-      await runMutation(
-        `stocktake:${effectiveStocktakeWhId}`,
-        '/api/inventory/stocktake',
-        { warehouseId: effectiveStocktakeWhId || undefined, counts, sentAt: new Date().toISOString(), notes: stocktakeNotes },
-        async () => {
-          setStatusMsg(
-            stocktakeDiffCount > 0
-              ? t(
-                  `شمارش ${formatNum(countedRows.length)} کالا ثبت شد و ${formatNum(stocktakeDiffCount)} مغایرت اصلاح شد ✓`,
-                  `${countedRows.length} items counted, ${stocktakeDiffCount} differences corrected ✓`
-                )
-              : t(`شمارش ${formatNum(countedRows.length)} کالا ثبت شد؛ مغایرتی نبود ✓`, `${countedRows.length} items counted, no difference ✓`)
-          );
-          setStocktakeCounts((prev) => ({ ...prev, [effectiveStocktakeWhId]: {} }));
-          await onRefreshWorkspace();
-        },
-        'خطا در ثبت انبارگردانی'
-      );
-    } finally {
-      setStocktakeBusy(false);
-    }
-  };
-
   const handleSaved = async (message: string) => {
     setStatusMsg(message);
     await onRefreshWorkspace();
@@ -293,129 +185,84 @@ export function WarehouseAndMedicalView({
         setRecallTrace((data.trace as RecallTraceReport | undefined) ?? null);
         await onRefreshWorkspace();
       },
-      'تغییر وضعیت بچ انجام نشد.'
+      'تغییر وضعیت این سری ساخت انجام نشد.'
     );
   };
 
+  type TabId = typeof tab;
+  const parts: Array<{ id: TabId; label: string; icon: ReactNode }> = [
+    { id: 'catalog', label: t('کالاها', 'Products'), icon: <Package className="w-3.5 h-3.5" /> },
+    { id: 'warehouses', label: t('انبارها و انتقال', 'Warehouses'), icon: <WarehouseIcon className="w-3.5 h-3.5" /> },
+    ...(seesAllSales ? [{ id: 'abc' as TabId, label: t('پرفروش و کم‌فروش', 'Sellers & sleepers'), icon: <BarChart2 className="w-3.5 h-3.5" /> }] : []),
+    ...(mayCount ? [{ id: 'stocktake' as TabId, label: t('انبارگردانی', 'Stocktake'), icon: <ClipboardCheck className="w-3.5 h-3.5" /> }] : []),
+    ...(isMedicalEnabled
+      ? [
+          { id: 'batches' as TabId, label: t('سری ساخت و انقضا', 'Lots & expiry'), icon: <ShieldAlert className="w-3.5 h-3.5" /> },
+          { id: 'contracts' as TabId, label: t('قراردادها', 'Contracts'), icon: <Building2 className="w-3.5 h-3.5" /> },
+        ]
+      : []),
+  ];
+  // What the stock is worth is a cost: it is told to one who may see costs, and to nobody else as a zero.
+  const seesCost = !who || who.scopes?.costPriceAllowed === true;
+  // The page of one product stands alone: the parts of the page and its details belong to the list.
+  const onList = !(tab === 'catalog' && productOpen);
+
   return (
     <div className="space-y-5 pb-8">
-      {/* Sub-tabs; the stock summary waits behind the disclosure */}
-      <MoreDetails
-        pageId="inventory"
-        hint={
-          expiring.length > 0
-            ? `${formatNum(expiring.length)} ${t('بچ نزدیک انقضا (FEFO)', 'expiring batches (FEFO)')}`
-            : t('ارزش انبار و تفکیک موجودی', 'Stock value and breakdown')
-        }
-        trailing={
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)]">
+      {onList && (
+        <nav aria-label={t('بخش‌های کالا و انبار', 'Parts of goods and warehouse')} className="flex">
+          <div ref={partsRef} className="flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-[var(--bg-surface-muted)] p-1">
+            {parts.map((part) => (
               <button
+                key={part.id}
                 type="button"
-                onClick={() => setTab('catalog')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'catalog' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
+                data-part={part.id}
+                aria-current={tab === part.id ? 'page' : undefined}
+                onClick={() => setTab(part.id)}
+                className={`min-h-11 sm:min-h-8 shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  tab === part.id ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
                 }`}
               >
-                <Package className="w-3.5 h-3.5" />
-                <span>{t('کالاها', 'Products')}</span>
+                <span aria-hidden="true" className="hidden sm:block">{part.icon}</span>
+                <span>{part.label}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setTab('warehouses')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'warehouses' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <WarehouseIcon className="w-3.5 h-3.5" />
-                <span>{t('انبارها و انتقال', 'Warehouses')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('abc')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'abc' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <BarChart2 className="w-3.5 h-3.5" />
-                <span>{t('تحلیل ABC و خرید', 'ABC & Supply')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStocktakeCounts({});
-                  setTab('stocktake');
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'stocktake' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <ClipboardCheck className="w-3.5 h-3.5" />
-                <span>{t('انبارگردانی', 'Stocktake')}</span>
-              </button>
-              {isMedicalEnabled && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setTab('batches')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                      tab === 'batches' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>{t('بچ و FEFO', 'Batches & FEFO')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab('contracts')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                      tab === 'contracts' ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5" />
-                    <span>{t('قراردادها', 'Contracts')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-        }
-        sections={[
-          {
-            id: 'summary',
-            label: t('خلاصه', 'Summary'),
-            content: () => (
-              <>
-        {tab === 'catalog' && (
-          <p className="page-note">
-            {t(
-              'مشخصات فنی، ضرایب بسته‌بندی، قیمت‌گذاری چندسطحی، تأمین‌کنندگان و موجودی لحظه‌ای هر کالا',
-              'Specifications, pack sizes, tiered pricing, suppliers and live stock of every item'
-            )}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs">
-            <span className="text-[var(--text-secondary)]">{t('ارزش انبار:', 'Inventory Valuation:')} </span>
-            <span className="font-bold tabular-nums">{formatMoney(invAnalytics.totalCostValuationRial)}</span>
+            ))}
           </div>
-          <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs">
-            <span className="text-[var(--text-secondary)]">{t('انبارها:', 'Warehouses:')} </span>
-            <span className="font-bold tabular-nums">{formatNum(workspace.warehouses.length)}</span>
-          </div>
-        </div>
-              </>
-            ),
-          },
-          Boolean(details) && {
-            id: 'stock',
-            label: t('موجودی و تطبیق', 'Stock and matching'),
-            content: () => (
-              <>
-        {details}
-              </>
-            ),
-          },
-        ]}
-      />
+        </nav>
+      )}
+
+      {/* What else there is to know of the stock waits behind the disclosure, on the list of goods only. */}
+      {onList && tab === 'catalog' && (
+        <MoreDetails
+          pageId="inventory"
+          hint={
+            expiring.length > 0
+              ? `${formatNum(expiring.length)} ${t('سری ساخت نزدیک تاریخ انقضا', 'lots near expiry')}`
+              : seesCost
+                ? t('ارزش انبار و وضعیت موجودی', 'Stock value and state')
+                : t('وضعیت موجودی', 'State of the stock')
+          }
+          sections={[
+            seesCost && {
+              id: 'summary',
+              label: t('خلاصه', 'Summary'),
+              content: () => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[13px]">
+                    <span className="text-[var(--text-secondary)]">{t('ارزش انبار به بهای خرید:', 'Stock at cost:')} </span>
+                    <span className="font-bold tabular-nums">{formatMoney(invAnalytics.totalCostValuationRial)}</span>
+                  </div>
+                </div>
+              ),
+            },
+            Boolean(details) && {
+              id: 'stock',
+              label: t('موجودی و تطبیق', 'Stock and matching'),
+              content: () => <>{details}</>,
+            },
+          ]}
+        />
+      )}
 
       {statusMsg && (
         <div className="p-3 rounded-2xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-medium flex items-center justify-between">
@@ -435,346 +282,24 @@ export function WarehouseAndMedicalView({
           onOrderRestock={onOrderRestock}
           onAdjustStock={onAdjustStock}
           onAddProduct={onAddProduct}
+          onImportProducts={onImportProducts}
           onEditProduct={onEditProduct}
           onGenerateLowStockDraft={onGenerateLowStockDraft}
           onSaveSupplierLink={onSaveSupplierLink}
           onDeleteSupplierLink={onDeleteSupplierLink}
           onOpenSupplierDossier={onOpenSupplierDossier}
+          onReviewPrices={onReviewPrices}
+          onProductPageChange={setProductOpen}
         />
       )}
 
-      {tab === 'abc' && (
-        <div className="space-y-5">
-          {/* ABC Pareto Table */}
-          <div className="soft-card p-5 overflow-x-auto space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <BarChart2 className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>طبقه‌بندی پارتو (ABC) کالاها بر اساس سهم درآمد/ارزش</span>
-              </h2>
-              <span className="text-xs text-[var(--text-secondary)]">A: تا ۸۰٪ · B: ۱۵٪ میانی · C: ۵٪ پایانی</span>
-            </div>
-            <table className="w-full text-xs sm:text-sm tabular-nums">
-              <thead>
-                <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                  <th className="py-2 font-medium">کالا</th>
-                  <th className="py-2 font-medium">کلاس ABC</th>
-                  <th className="py-2 font-medium">سهم فروش</th>
-                  <th className="py-2 font-medium">تجمعی</th>
-                  <th className="py-2 font-medium">ارزش موجودی</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {abcPages.items.map((item) => (
-                  <tr key={item.productId}>
-                    <td className="py-2.5 font-medium">{item.productName}</td>
-                    <td className="py-2.5 font-bold">
-                      <span
-                        className={
-                          item.abcClass === 'A'
-                            ? 'text-[var(--status-success)]'
-                            : item.abcClass === 'B'
-                              ? 'text-[var(--brand-primary)]'
-                              : 'text-[var(--text-secondary)]'
-                        }
-                      >
-                        رده {item.abcClass}
-                      </span>
-                    </td>
-                    <td className="py-2.5">{formatNum(item.revenueSharePct)}%</td>
-                    <td className="py-2.5 text-[var(--text-secondary)]">{formatNum(item.cumulativeSharePct)}%</td>
-                    <td className="py-2.5 font-semibold">{formatMoney(item.stockValueRial)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <ListPager paged={abcPages} />
-          </div>
+      {tab === 'abc' && seesAllSales && <GoodsInsightView workspace={workspace} />}
 
-          {/* Supplier Price Comparison & Three-Way Matching Alerts */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="soft-card p-5 space-y-3">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-[var(--brand-gold)]" />
-                <span>تغییر قیمت خرید تأمین‌کنندگان</span>
-              </h3>
-              {priceDeltas.length === 0 ? (
-                <p className="text-xs text-[var(--text-secondary)]">سابقه خرید کافی برای مقایسه قیمت ثبت نشده است.</p>
-              ) : (
-                <div className="divide-y divide-[var(--border-hairline)] text-xs tabular-nums">
-                  <PagedItems items={priceDeltas} pageSize={6}>{(d) => (
-                    <div key={d.productId} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold">{d.productName}</div>
-                        <div className="text-[var(--text-secondary)]">{d.latestSupplierName}</div>
-                      </div>
-                      <div className="text-left">
-                        <div className="font-bold">{formatMoney(d.latestUnitCostRial)}</div>
-                        <div
-                          className={
-                            d.deltaPct > 0
-                              ? 'text-[var(--status-danger)]'
-                              : d.deltaPct < 0
-                                ? 'text-[var(--status-success)]'
-                                : 'text-[var(--text-secondary)]'
-                          }
-                        >
-                          {d.deltaPct > 0 ? `+${formatNum(d.deltaPct)}% افزایش` : d.deltaPct < 0 ? `${formatNum(d.deltaPct)}% کاهش` : 'بدون تغییر'}
-                        </div>
-                      </div>
-                    </div>
-                  )}</PagedItems>
-                </div>
-              )}
-            </div>
-
-            <div className="soft-card p-5 space-y-3">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-[var(--status-warning)]" />
-                <span>تطبیق سه‌جانبه خرید و هشدار سند تکراری</span>
-              </h3>
-              {threeWayIssues.length === 0 ? (
-                <p className="text-xs text-[var(--status-success)]">هیچ مغایرت قیمت یا سند تکراری در خریدها یافت نشد ✓</p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  <PagedItems items={threeWayIssues} pageSize={6}>{(iss, idx) => (
-                    <div key={`${iss.invoiceId}_${idx}`} className="p-3 rounded-xl bg-[var(--bg-canvas)] space-y-1">
-                      <div className="font-semibold text-[var(--status-warning)]">{iss.invoiceNumber} — {iss.partyName}</div>
-                      <div>{iss.description}</div>
-                    </div>
-                  )}</PagedItems>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'stocktake' && (
-        <form onSubmit={handleSubmitStocktake} className="soft-card p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <ClipboardCheck className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>{t('انبارگردانی و شمارش دوره‌ای', 'Stock count')}</span>
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                {t(
-                  'هر کالا را که شمردید، تعدادش را بنویسید. کالایی که خالی بماند تغییری نمی‌کند و فروش هنگام شمارش هم سر جای خود می‌ماند.',
-                  'Write the quantity of each item you counted. Items left empty do not change, and sales made while counting stay as they are.'
-                )}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {stockFilterInput}
-              {multiWarehouse && (
-                <select
-                  value={effectiveStocktakeWhId}
-                  onChange={(e) => setStocktakeWhId(e.target.value)}
-                  aria-label="انبار شمارش‌شده"
-                  className="px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
-                >
-                  {workspace.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <input
-                type="text"
-                value={stocktakeNotes}
-                onChange={(e) => setStocktakeNotes(e.target.value)}
-                placeholder="شرح انبارگردانی"
-                className="px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm tabular-nums">
-              <thead>
-                <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                  <th className="py-2 font-medium">کالا</th>
-                  <th className="py-2 font-medium">موجودی سیستم</th>
-                  <th className="py-2 font-medium">شمارش واقعی</th>
-                  <th className="py-2 font-medium">مغایرت</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {stocktakePages.items.map((p) => {
-                  const systemQty = systemQtyFor(p);
-                  const row = counted[p.id];
-                  const diff = row && row.qty !== null ? row.qty - row.systemQty : null;
-                  return (
-                    <tr key={p.id}>
-                      <td className="py-2.5 font-medium">{p.name} ({p.unit})</td>
-                      <td className="py-2.5 text-[var(--text-secondary)]">{formatNum(systemQty)}</td>
-                      <td className="py-2.5">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="off"
-                          value={row?.text ?? ''}
-                          onChange={(e) => setCount(p, e.target.value)}
-                          aria-label={t(`تعداد شمرده‌شدهٔ ${p.name}`, `Counted quantity of ${p.name}`)}
-                          aria-invalid={row ? row.qty === null : undefined}
-                          className="w-24 min-h-[36px] pointer-coarse:min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] aria-[invalid=true]:border-[var(--status-danger)] tabular-nums"
-                        />
-                      </td>
-                      <td
-                        className={`py-2.5 font-semibold ${
-                          diff !== null && diff > 0
-                            ? 'text-[var(--status-success)]'
-                            : (diff !== null && diff < 0) || (row && diff === null)
-                              ? 'text-[var(--status-danger)]'
-                              : 'text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {!row
-                          ? '—'
-                          : diff === null
-                            ? t('عدد درست نیست', 'Not a valid number')
-                            : diff > 0
-                              ? `+${formatNum(diff)}`
-                              : diff < 0
-                                ? formatNum(diff)
-                                : t('تطبیق ✓', 'Matches ✓')}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <ListPager paged={stocktakePages} />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <span role="status" className="text-xs text-[var(--text-secondary)] tabular-nums">
-              {countedRows.length === 0
-                ? t('هنوز کالایی شمرده نشده است.', 'Nothing counted yet.')
-                : t(
-                    `${formatNum(countedRows.length)} کالا شمرده شده، ${stocktakeDiffCount > 0 ? `${formatNum(stocktakeDiffCount)} مغایرت` : 'بی‌مغایرت'}`,
-                    `${countedRows.length} counted, ${stocktakeDiffCount > 0 ? `${stocktakeDiffCount} differ` : 'no difference'}`
-                  )}
-            </span>
-            <button
-              type="submit"
-              disabled={stocktakeBusy || !canPostCount}
-              className="min-h-[42px] pointer-coarse:min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed px-6 rounded-full bg-[var(--brand-primary)] text-white text-xs font-semibold cursor-pointer"
-            >
-              {stocktakeBusy ? 'در حال ثبت...' : 'ثبت نهایی انبارگردانی'}
-            </button>
-          </div>
-        </form>
-      )}
+      {tab === 'stocktake' && mayCount && <StockCount workspace={workspace} token={token} onPosted={handleSaved} />}
 
       {tab === 'warehouses' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Warehouse Transfer */}
-            <TransferForm workspace={workspace} token={token} onSaved={handleSaved} />
-
-            {/* Add Warehouse */}
-            <form onSubmit={handleAddWarehouse} className="soft-card p-5 space-y-3">
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
-                <span>{t('افزودن انبار یا سردخانه جدید', 'Add New Warehouse')}</span>
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  value={whName}
-                  onChange={(e) => setWhName(e.target.value)}
-                  placeholder={t('نام انبار (مثلاً سردخانه شماره ۲)', 'Warehouse name')}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-                <input
-                  type="text"
-                  value={whLocation}
-                  onChange={(e) => setWhLocation(e.target.value)}
-                  placeholder={t('آدرس یا شرایط نگهداری', 'Location / storage notes')}
-                  className="px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busyForm !== null}
-                className="px-4 py-2 rounded-xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] text-xs font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {t('ایجاد انبار', 'Create Warehouse')}
-              </button>
-            </form>
-          </div>
-
-          {/* Multi-warehouse stock matrix */}
-          <div className="soft-card p-5 overflow-x-auto">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h3 className="text-sm font-bold">{t('موجودی تفکیکی در هر انبار', 'Stock by Warehouse')}</h3>
-              {stockFilterInput}
-            </div>
-            <table className="w-full text-xs sm:text-sm tabular-nums">
-              <thead>
-                <tr className="text-[var(--text-secondary)] border-b border-[var(--border-hairline)] text-start">
-                  <th className="py-2 font-medium">{t('کالا', 'Product')}</th>
-                  {workspace.warehouses.map((w) => (
-                    <th key={w.id} className="py-2 font-medium">
-                      {w.name}
-                    </th>
-                  ))}
-                  <th className="py-2 font-medium">{t('جمع کل', 'Total')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {stockPages.items.map((p) => (
-                  <tr key={p.id}>
-                    <td className="py-2.5 font-medium">{p.name}</td>
-                    {workspace.warehouses.map((w) => (
-                      <td key={w.id} className="py-2.5">
-                        {formatNum(stockMap[p.id]?.[w.id] ?? 0)}
-                      </td>
-                    ))}
-                    <td className="py-2.5 font-bold">{formatNum(p.stockQty)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <ListPager paged={stockPages} />
-          </div>
-
-          {/* Movement Ledger */}
-          <div className="soft-card p-5 space-y-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <ClipboardList className="w-4 h-4 text-[var(--brand-primary)]" />
-              <span>{t('دفترچه گردش انبار (Inventory Ledger)', 'Traceable Inventory Movements')}</span>
-            </h3>
-            <div className="divide-y divide-[var(--border-hairline)] text-xs">
-              {workspace.inventoryMovements.length === 0 ? (
-                <div className="py-4 text-[var(--text-secondary)]">{t('هنوز گردشی ثبت نشده است.', 'No movements recorded yet.')}</div>
-              ) : (
-                <PagedItems items={workspace.inventoryMovements}>{(m) => {
-                  const prod = workspace.products.find((p) => p.id === m.productId);
-                  const wh = workspace.warehouses.find((w) => w.id === m.warehouseId);
-                  return (
-                    <div key={m.id} className="py-2 flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-semibold">{prod?.name ?? m.productId}</span> ·{' '}
-                        <span className="text-[var(--text-secondary)]">{wh?.name ?? m.warehouseId}</span>
-                        {m.notes && <span className="text-[var(--text-secondary)]"> — {m.notes}</span>}
-                      </div>
-                      <span
-                        className={`font-bold tabular-nums ${
-                          m.qtyDelta >= 0 ? 'text-[var(--status-success)]' : 'text-[var(--status-danger)]'
-                        }`}
-                      >
-                        {m.qtyDelta >= 0 ? `+${formatNum(m.qtyDelta)}` : formatNum(m.qtyDelta)}
-                      </span>
-                    </div>
-                  );
-                }}</PagedItems>
-              )}
-            </div>
-          </div>
+          <WarehouseDesk workspace={workspace} token={token} onSaved={handleSaved} />
         </div>
       )}
 

@@ -29,6 +29,8 @@ interface DebtReminderProps {
   balance: PartyBalanceSummary;
   /** Keeps the text on the party's file. Sending it is up to the person: no message service is connected. */
   onSave: (channel: ReminderChannel, tone: ReminderTone, body: string) => Promise<void>;
+  /** Where the form can be put away, a button for it stands beside saving. */
+  onCancel?: () => void;
 }
 
 /** A debt reminder for one party. Another party starts afresh, so words written for one never reach another. */
@@ -43,7 +45,7 @@ export function DebtReminder(props: DebtReminderProps) {
   return <ReminderForm key={props.party.id} {...props} />;
 }
 
-function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
+function ReminderForm({ party, balance, onSave, onCancel }: DebtReminderProps) {
   const [chosenTone, setTone] = useState<ReminderTone>('رسمی');
   const [channel, setChannel] = useState<ReminderChannel>('sms');
   const [written, setWritten] = useState<string | null>(null);
@@ -56,7 +58,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
     <div className="space-y-3 pt-1">
       <div className="text-sm font-semibold">متن یادآوری بدهی</div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-[var(--text-secondary)]">لحن پیام:</span>
           {(['ملایم', 'رسمی', 'قاطع'] as const).map((t) => (
             <button
@@ -69,7 +71,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
                 setTone(t);
                 setWritten(null);
               }}
-              className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`min-h-11 lg:min-h-8 px-3.5 rounded-full text-[13px] font-medium border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 tone === t
                   ? 'bg-[var(--brand-primary)] text-white border-[var(--brand-primary)]'
                   : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
@@ -80,7 +82,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-[var(--text-secondary)]">با چه می‌فرستید:</span>
           {CHANNELS.map((ch) => (
             <button
@@ -88,7 +90,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
               type="button"
               aria-pressed={channel === ch.id}
               onClick={() => setChannel(ch.id)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+              className={`min-h-11 lg:min-h-8 px-3.5 rounded-full text-[13px] font-medium border cursor-pointer ${
                 channel === ch.id
                   ? 'bg-[var(--brand-gold-soft)] text-[var(--brand-gold)] border-[var(--brand-gold)]'
                   : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
@@ -109,7 +111,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
       />
 
       <p className="text-xs text-[var(--text-secondary)]">
-        بریس خودش پیام نمی‌فرستد. متن در پرونده ثبت و کپی می‌شود تا خودتان آن را بفرستید.
+        بریس خودش پیام نمی‌فرستد. متن همین‌جا ثبت و کپی می‌شود تا خودتان آن را بفرستید.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -125,7 +127,7 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
               setSaving(false);
             }
           }}
-          className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-medium cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center gap-2 min-h-11 px-5 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-medium cursor-pointer disabled:opacity-50"
         >
           <Copy className="w-4 h-4" />
           <span>ثبت و کپی متن</span>
@@ -133,10 +135,15 @@ function ReminderForm({ party, balance, onSave }: DebtReminderProps) {
         {channel === 'sms' && party.phone && (
           <a
             href={`sms:${party.phone}?body=${encodeURIComponent(body)}`}
-            className="inline-flex items-center min-h-[42px] px-4 rounded-full border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
+            className="inline-flex items-center min-h-11 px-4 rounded-full border border-[var(--border-hairline)] text-sm text-[var(--text-primary)]"
           >
             باز کردن در پیامک
           </a>
+        )}
+        {onCancel && (
+          <button type="button" onClick={onCancel} className="min-h-11 cursor-pointer rounded-full px-4 text-sm font-medium text-[var(--text-secondary)]">
+            انصراف
+          </button>
         )}
       </div>
     </div>

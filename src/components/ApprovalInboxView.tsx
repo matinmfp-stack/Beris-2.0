@@ -637,7 +637,7 @@ export function ApprovalInboxView({
                           onClick={onOpenPods}
                           className="min-h-[34px] pointer-coarse:min-h-[44px] px-3.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
-                          {t('مشاهده غرفه', 'Open Pod')}
+                          {t('دیدن گروه', 'Open group')}
                         </button>
                         {item.nextHandoffStage && item.nextHandoffLabel && (
                           <button

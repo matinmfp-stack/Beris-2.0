@@ -14,9 +14,10 @@ beforeEach(() => {
   sales = addMember(db, { id: 'u_sales', role: 'sales' });
 });
 
+// The seller has said why the price is under the list; whether the goods are free is the approver's to confirm.
 const draft = (prices: number[], over: Record<string, unknown> = {}) =>
   createInvoiceTx(db, {
-    actor: sales, type: 'sale', partyId: 'pty_mine', issueDateIso: DAY, confirmNow: false,
+    actor: sales, type: 'sale', partyId: 'pty_mine', issueDateIso: DAY, confirmNow: false, priceChangeReason: 'به خواست مشتری',
     lines: prices.map((unitPriceRial, i) => ({ productId: 'prd_x', description: `کالای ${i + 1}`, qty: 2, unit: 'عدد', unitPriceRial })),
     ...over,
   }).invoice;

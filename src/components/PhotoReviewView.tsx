@@ -781,13 +781,13 @@ export function PhotoReviewView({
             {activeItem.status === 'pending' && onHandoffToPod && workPods.length > 0 && (
               <details className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5 group">
                 <summary className="details-toggle w-fit list-none cursor-pointer text-xs font-medium text-[var(--text-secondary)]">
-                  ارجاع به غرفه همکاری، پیش از ثبت نهایی
+                  ارجاع به گروه، پیش از ثبت نهایی
                 </summary>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <select
                     value={defaultHandoffPodId}
                     onChange={(e) => setHandoffPodId(e.target.value)}
-                    aria-label="انتخاب غرفه همکاری"
+                    aria-label="انتخاب گروه"
                     className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   >
                     {workPods.map((pod) => (
@@ -831,7 +831,7 @@ export function PhotoReviewView({
                       );
                     } catch (err) {
                       setHandoffError(
-                        err instanceof Error ? err.message : 'ارجاع فاکتور به غرفه همکاری ناموفق بود.'
+                        err instanceof Error ? err.message : 'ارجاع فاکتور به گروه انجام نشد.'
                       );
                     } finally {
                       setHandoffBusy(false);
@@ -840,7 +840,7 @@ export function PhotoReviewView({
                   className="w-full min-h-[40px] rounded-full bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary)] hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <span>
-                    {handoffBusy ? 'در حال ارجاع به غرفه…' : 'ارجاع فاکتور به انبار / غرفه همکاری'}
+                    {handoffBusy ? 'در حال ارجاع به گروه…' : 'ارجاع فاکتور به انبار یا گروه'}
                   </span>
                   <ArrowLeft className="w-3.5 h-3.5" />
                 </button>

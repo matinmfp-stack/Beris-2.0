@@ -13,11 +13,12 @@ import {
 import { traceBatchRecallImpact } from '../../src/engine/inventory.ts';
 import { addDaysIso, isIsoDate, todayIsoDate } from '../../src/engine/jalali.ts';
 import { formatToman, roundHalfUp } from '../../src/engine/money.ts';
-import { toPersianDigits } from '../../src/engine/persian.ts';
+import { formatNumberFa, toPersianDigits } from '../../src/engine/persian.ts';
 import type {
   AccountCode,
   AiMemoryItem,
   AppLanguage,
+  HeldStockCount,
   InstitutionalContract,
   InvoiceRecord,
   JournalEntry,
@@ -71,6 +72,7 @@ import {
 } from '../services/assetLoanService.ts';
 import { createEmployeeTx, setEmployeeStatusTx, updateEmployeeTx } from '../services/employeeService.ts';
 import { stepBackCheckTx } from '../services/checkService.ts';
+import { holdStockCountTx, markHeldCountPosted, returnHeldStockCountTx, waitingCountFor, withdrawHeldStockCountTx } from '../services/stockCountRequestService.ts';
 import { assertKeepsStock, parseProductKind } from '../services/catalogKindService.ts';
 import { convertDocumentToInvoiceTx, HttpServiceError } from '../services/invoiceLifecycleService.ts';
 import { reverseEntryTx } from '../services/journalReversalService.ts';
@@ -196,7 +198,8 @@ export function resolveAdjustmentWarehouse(
 export function transferStockTx(
   database: DatabaseSync,
   actor: Actor,
-  input: { productId: string; fromWarehouseId: string; toWarehouseId: string; qty: number; notes?: string }
+  /** `referenceId` is given when this is one line of a load of several goods: every line then carries the load's name. */
+  input: { productId: string; fromWarehouseId: string; toWarehouseId: string; qty: number; notes?: string; referenceId?: string }
 ): { ok: true; referenceId: string } {
   const { productId, fromWarehouseId, toWarehouseId, qty } = input;
   const notes = input.notes ?? '';
@@ -221,7 +224,7 @@ export function transferStockTx(
     }
 
     const nowIso = new Date().toISOString();
-    const refId = `trf_${crypto.randomUUID()}`;
+    const refId = input.referenceId ?? `trf_${crypto.randomUUID()}`;
     if (prod.track_batches === 1) {
       const moves = takeFromBatchesTx(database, {
         businessId: actor.businessId,
@@ -244,7 +247,8 @@ export function transferStockTx(
         });
       }
     }
-    moveLayersTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty, sourceId: refId });
+    // The cost that moves is written under a name of its own for each of the goods in a load.
+    moveLayersTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty, sourceId: input.referenceId ? `${refId}_${prod.id}` : refId });
     const insertMov = database.prepare(
       `INSERT INTO inventory_movements (id, business_id, product_id, warehouse_id, batch_id, movement_type, qty_delta, unit_cost_rial, reference_type, reference_id, notes, created_by, created_at)
        VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'transfer', ?, ?, ?, ?)`
@@ -287,6 +291,48 @@ export function transferStockTx(
       summary: `انتقال ${qty} عدد ${prod.name}`,
     });
     return { ok: true as const, referenceId: refId };
+  });
+}
+
+/** The most goods one load may carry; a screen never sends more, and a longer list is somebody's mistake. */
+export const TRANSFER_LINES_MAX = 200;
+
+/**
+ * A load of several goods from one warehouse to another: all of it moves, or none of it does. A line that cannot
+ * go is named with what the source warehouse holds, so the person knows which figure to change.
+ */
+export function transferManyTx(
+  database: DatabaseSync,
+  actor: Actor,
+  input: { fromWarehouseId: string; toWarehouseId: string; lines: Array<{ productId: string; qty: number }>; notes?: string }
+): { ok: true; referenceId: string; moved: number } {
+  const { fromWarehouseId, toWarehouseId, lines } = input;
+  return runInTransaction(database, () => {
+    const warehouses = listBusinessWarehouses(database, actor.businessId);
+    if (!warehouses.some((w) => w.id === fromWarehouseId) || !warehouses.some((w) => w.id === toWarehouseId)) {
+      throw new HttpServiceError(404, 'انبار مبدأ یا مقصد در این کسب‌وکار یافت نشد.');
+    }
+    // Asked before anything is read, so a refusal tells nothing of what the warehouse holds.
+    assertActorPermission(database, actor, 'inventory.transfer.create', { warehouseId: fromWarehouseId });
+    const defaultWhId = warehouses.find((w) => w.isDefault)?.id ?? warehouses[0].id;
+    const readProduct = database.prepare('SELECT id, name, unit, stock_qty FROM products WHERE id = ? AND business_id = ?');
+    const referenceId = `trf_${crypto.randomUUID()}`;
+    const seen = new Set<string>();
+    for (const line of lines) {
+      const prod = readProduct.get(line.productId, actor.businessId) as { id: string; name: string; unit: string; stock_qty: number } | undefined;
+      if (!prod) throw new HttpServiceError(404, 'یکی از کالاهای این انتقال پیدا نشد.');
+      if (seen.has(prod.id)) throw new HttpServiceError(400, `«${prod.name}» دو بار در این انتقال آمده است.`);
+      seen.add(prod.id);
+      const available = warehouseStockQty(database, actor.businessId, prod.id, fromWarehouseId, defaultWhId, prod.stock_qty);
+      if (available < line.qty) {
+        throw new HttpServiceError(
+          400,
+          `از «${prod.name}» ${formatNumberFa(Math.max(0, available))} ${prod.unit} در انبار مبدأ هست؛ ${formatNumberFa(line.qty)} ${prod.unit} نمی‌تواند برود.`
+        );
+      }
+      transferStockTx(database, actor, { productId: prod.id, fromWarehouseId, toWarehouseId, qty: line.qty, notes: input.notes, referenceId });
+    }
+    return { ok: true as const, referenceId, moved: lines.length };
   });
 }
 
@@ -384,12 +430,23 @@ const readInstant = (value: unknown): number => {
  * counted (`countedAt`), and the difference is added to the stock of now: goods sold or received while
  * the count was going on stay sold or received. `sentAt` is the same device's clock when it sent the
  * rows, so a wrong clock on a phone does not move the moment of counting.
+ *
+ * A correction made by another count after this one was counted is not goods that moved: the shelf held
+ * what was counted, so the stock becomes the counted figure plus what really came and went since. Two
+ * counts of the same goods therefore correct the stock once.
+ *
+ * `countedBy` is set when somebody else posts a count that waited for an approval. `holdAboveValue` keeps
+ * a count that is worth more than its counter may post alone, instead of refusing it.
  */
 export function stocktakeTx(
   database: DatabaseSync,
   actor: Actor,
-  input: { warehouseId?: unknown; counts: unknown[]; sentAt?: unknown; notes: string }
-): { updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number; newQty: number }> } {
+  input: { warehouseId?: unknown; counts: unknown[]; sentAt?: unknown; notes: string },
+  opts: { countedBy?: { userId: string; name: string }; holdAboveValue?: boolean } = {}
+): {
+  updatedItems: Array<{ productId: string; name: string; oldQty: number; countedQty: number; delta: number; newQty: number }>;
+  held?: HeldStockCount;
+} {
   const nowMs = Date.now();
   const clockOffsetMs = input.sentAt === undefined ? 0 : nowMs - readInstant(input.sentAt);
   const seen = new Set<string>();
@@ -420,20 +477,30 @@ export function stocktakeTx(
     } else {
       targetWhId = requestedId && warehouses.some((w) => w.id === requestedId) ? requestedId : defaultWhId;
     }
-    const auth = assertActorPermission(database, actor, 'inventory.adjustment.create', { warehouseId: targetWhId });
-    let correctedValueRial = 0;
+    const auth = assertActorPermission(
+      database,
+      actor,
+      opts.countedBy ? 'inventory.adjustment.approve' : 'inventory.adjustment.create',
+      { warehouseId: targetWhId },
+      opts.countedBy ? 'تأیید این شمارش با مالک کسب‌وکار است.' : undefined
+    );
 
-    const stocktakeId = `stk_${crypto.randomUUID()}`;
-    const updatedItems: ReturnType<typeof stocktakeTx>['updatedItems'] = [];
     const movedSince = database.prepare(
-      `SELECT COALESCE(SUM(qty_delta), 0) AS qty FROM inventory_movements
+      `SELECT COALESCE(SUM(qty_delta), 0) AS qty,
+              COALESCE(SUM(CASE WHEN movement_type = 'stocktake' THEN qty_delta ELSE 0 END), 0) AS corrected
+       FROM inventory_movements
        WHERE business_id = ? AND product_id = ? AND created_at > ? AND (? = 0 OR warehouse_id = ?)`
     );
+    // Every row is read and checked before anything is written.
+    const found: Array<{
+      id: string; name: string; unit: string; costRial: number; countedAtIso: string;
+      oldQty: number; countedQty: number; delta: number; newQty: number;
+    }> = [];
     for (const { productId, countedQty, countedAtIso } of rows) {
       const prod = database
-        .prepare('SELECT id, name, stock_qty, cost_price_rial, kind FROM products WHERE id = ? AND business_id = ?')
+        .prepare('SELECT id, name, unit, stock_qty, cost_price_rial, kind FROM products WHERE id = ? AND business_id = ?')
         .get(productId, actor.businessId) as
-        | { id: string; name: string; stock_qty: number; cost_price_rial: number; kind: string }
+        | { id: string; name: string; unit: string; stock_qty: number; cost_price_rial: number; kind: string }
         | undefined;
       if (!prod) continue;
       // Count sheets list the whole catalogue. A service has nothing to count; a figure for one is a mistake.
@@ -444,33 +511,55 @@ export function stocktakeTx(
       const currentQty = multiWarehouse
         ? warehouseStockQty(database, actor.businessId, prod.id, targetWhId, defaultWhId, prod.stock_qty)
         : prod.stock_qty;
-      const since = movedSince.get(actor.businessId, prod.id, countedAtIso, multiWarehouse ? 1 : 0, targetWhId) as { qty: number };
+      const since = movedSince.get(actor.businessId, prod.id, countedAtIso, multiWarehouse ? 1 : 0, targetWhId) as { qty: number; corrected: number };
       const oldQty = currentQty - since.qty;
-      const delta = countedQty - oldQty;
-      const newQty = currentQty + delta;
+      const newQty = countedQty + (since.qty - since.corrected);
       if (newQty < 0) {
         throw new HttpServiceError(
           409,
           `پس از شمارش «${prod.name}» بیشتر از تعداد شمرده‌شده از انبار بیرون رفته است؛ این کالا را دوباره بشمارید.`
         );
       }
-      correctedValueRial += Math.abs(delta) * prod.cost_price_rial;
-      if (delta !== 0) {
-        adjustStockTx(database, actor, {
-          productId: prod.id,
-          warehouseId: targetWhId,
-          delta,
-          movementType: 'stocktake',
-          referenceType: 'stocktake',
-          referenceId: stocktakeId,
-          notes: `${input.notes.trim()} (از ${oldQty} به ${countedQty})`,
-          allowOtherWarehouses: !multiWarehouse,
-        });
-      }
-      updatedItems.push({ productId: prod.id, name: prod.name, oldQty, countedQty, delta, newQty });
+      found.push({
+        id: prod.id, name: prod.name, unit: prod.unit, costRial: prod.cost_price_rial, countedAtIso,
+        oldQty, countedQty, delta: newQty - currentQty, newQty,
+      });
     }
 
-    const sodException = assertAdjustmentValue(database, actor, auth, correctedValueRial);
+    const correctedValueRial = found.reduce((sum, row) => sum + Math.abs(row.delta) * row.costRial, 0);
+    let sodException: ReturnType<typeof assertAdjustmentValue>;
+    try {
+      sodException = assertAdjustmentValue(database, actor, auth, correctedValueRial, undefined, opts.countedBy?.userId);
+    } catch (err) {
+      if (!opts.holdAboveValue || opts.countedBy || !(err instanceof HttpServiceError) || err.statusCode !== 403) throw err;
+      const held = holdStockCountTx(database, actor, auth, {
+        warehouseId: targetWhId,
+        notes: input.notes,
+        rows: found.map((row) => ({
+          productId: row.id, name: row.name, unit: row.unit, bookQty: row.oldQty, countedQty: row.countedQty, countedAt: row.countedAtIso,
+        })),
+      });
+      return { updatedItems: [], held };
+    }
+
+    const stocktakeId = `stk_${crypto.randomUUID()}`;
+    const countedByFa = opts.countedBy ? `، شمارش ${opts.countedBy.name}` : '';
+    for (const row of found) {
+      if (row.delta === 0) continue;
+      adjustStockTx(database, actor, {
+        productId: row.id,
+        warehouseId: targetWhId,
+        delta: row.delta,
+        movementType: 'stocktake',
+        referenceType: 'stocktake',
+        referenceId: stocktakeId,
+        notes: `${input.notes.trim()} (از ${row.oldQty} به ${row.countedQty})${countedByFa}`,
+        allowOtherWarehouses: !multiWarehouse,
+      });
+    }
+    const updatedItems = found.map((row) => ({
+      productId: row.id, name: row.name, oldQty: row.oldQty, countedQty: row.countedQty, delta: row.delta, newQty: row.newQty,
+    }));
     const changedCount = updatedItems.filter((i) => i.delta !== 0).length;
     insertAuditLogRow(database, {
       businessId: actor.businessId,
@@ -480,7 +569,7 @@ export function stocktakeTx(
       action: 'ثبت انبارگردانی (شمارش دوره‌ای)',
       targetType: 'inventory',
       targetId: targetWhId,
-      summary: `شمارش ${updatedItems.length} کالا (${changedCount} مورد مغایرت اصلاح شد)`,
+      summary: `شمارش ${updatedItems.length} کالا (${changedCount} مورد مغایرت اصلاح شد)${countedByFa}`,
       afterJson: sodAuditJson(sodException),
     });
     return { updatedItems };
@@ -1224,6 +1313,58 @@ export function registerExtensionRoutes(app: Express): void {
     }
   );
 
+  // A load of several goods: one request, one transaction, and a repeat of it moves nothing again.
+  app.post(
+    '/api/inventory/transfers',
+    requireAuth,
+    requireRole(['owner', 'warehouse', 'accountant']),
+    (req: AuthenticatedRequest, res) => {
+      const s = req.session!;
+      const { fromWarehouseId, toWarehouseId, lines, notes = '' } = req.body ?? {};
+      if (typeof fromWarehouseId !== 'string' || typeof toWarehouseId !== 'string' || !fromWarehouseId || !toWarehouseId || fromWarehouseId === toWarehouseId) {
+        res.status(400).json({ error: 'انبار مبدأ و مقصد را جدا از هم انتخاب کنید.' });
+        return;
+      }
+      if (!Array.isArray(lines) || lines.length === 0) {
+        res.status(400).json({ error: 'دست‌کم یک کالا برای انتقال بفرستید.' });
+        return;
+      }
+      if (lines.length > TRANSFER_LINES_MAX) {
+        res.status(400).json({ error: `یک انتقال بیشتر از ${formatNumberFa(TRANSFER_LINES_MAX)} کالا نمی‌برد؛ آن را دو بار بفرستید.` });
+        return;
+      }
+      const wanted: Array<{ productId: string; qty: number }> = [];
+      for (const line of lines as Array<{ productId?: unknown; qty?: unknown }>) {
+        if (!line || typeof line.productId !== 'string' || !line.productId || typeof line.qty !== 'number' || !Number.isSafeInteger(line.qty) || line.qty <= 0) {
+          res.status(400).json({ error: 'تعداد هر کالا باید عدد درستِ بیشتر از صفر باشد.' });
+          return;
+        }
+        wanted.push({ productId: line.productId, qty: line.qty });
+      }
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          requestBody: { fromWarehouseId, toWarehouseId, lines: wanted, notes },
+          execute: () => ({
+            body: transferManyTx(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, {
+              fromWarehouseId, toWarehouseId, lines: wanted, notes: String(notes).slice(0, 200),
+            }),
+          }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        if (err instanceof HttpServiceError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : 'انتقال ثبت نشد.' });
+      }
+    }
+  );
+
   app.post(
     '/api/inventory/batches/:id/recall',
     requireAuth,
@@ -1612,16 +1753,16 @@ export function registerExtensionRoutes(app: Express): void {
           path: req.path,
           // A retry is sent later than the first attempt; the rest of it must be the same.
           requestBody: { warehouseId, counts, notes },
-          execute: () => ({
-            body: {
-              ok: true,
-              ...stocktakeTx(
-                db,
-                { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
-                { warehouseId, counts, sentAt, notes: String(notes) }
-              ),
-            },
-          }),
+          execute: (): { statusCode?: number; body: Record<string, unknown> } => {
+            // A count worth more than its counter may post alone is kept for the owner, not refused.
+            const { updatedItems, held } = stocktakeTx(
+              db,
+              { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+              { warehouseId, counts, sentAt, notes: String(notes) },
+              { holdAboveValue: true }
+            );
+            return held ? { statusCode: 202, body: { ok: true, held: true, request: held, updatedItems } } : { body: { ok: true, updatedItems } };
+          },
         });
         res.status(result.statusCode).json(result.body);
       } catch (err) {
@@ -1633,6 +1774,45 @@ export function registerExtensionRoutes(app: Express): void {
       }
     }
   );
+
+  // A count that waits for an approval: posted or sent back by one who may approve a correction, taken back by its counter.
+  const heldCountRoute = (run: (actor: Actor, id: string, body: Record<string, unknown>) => Record<string, unknown>) =>
+    (req: AuthenticatedRequest, res: Response) => {
+      const s = req.session!;
+      try {
+        const done = runInTransaction(db, () =>
+          run({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id), (req.body ?? {}) as Record<string, unknown>)
+        );
+        res.json({ ok: true, ...done });
+      } catch (err) {
+        if (err instanceof HttpServiceError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : 'خطا در ثبت شمارش.' });
+      }
+    };
+  app.post(
+    '/api/inventory/stock-counts/:id/post',
+    requireAuth,
+    heldCountRoute((actor, id) => {
+      const held = waitingCountFor(db, actor, id);
+      const { updatedItems } = stocktakeTx(
+        db,
+        actor,
+        {
+          warehouseId: held.warehouseId,
+          counts: held.rows.map((row) => ({ productId: row.productId, countedQty: row.countedQty, countedAt: row.countedAt })),
+          notes: held.notes || 'انبارگردانی دوره‌ای',
+        },
+        { countedBy: { userId: held.countedBy, name: held.countedByName } }
+      );
+      markHeldCountPosted(db, actor, id);
+      return { updatedItems };
+    })
+  );
+  app.post('/api/inventory/stock-counts/:id/return', requireAuth, heldCountRoute((actor, id, body) => (returnHeldStockCountTx(db, actor, id, body.note), {})));
+  app.post('/api/inventory/stock-counts/:id/withdraw', requireAuth, heldCountRoute((actor, id) => (withdrawHeldStockCountTx(db, actor, id), {})));
 
   app.get('/api/parties/merge-preview', requireAuth, requireRole(['owner', 'accountant']), (req: AuthenticatedRequest, res) => {
     const [first, second] = [String(req.query.a ?? ''), String(req.query.b ?? '')];

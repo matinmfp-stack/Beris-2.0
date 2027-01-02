@@ -42,6 +42,8 @@ function makeFixture(overrides: Partial<WorkCenterInboxResponse> = {}): WorkCent
           description: 'تعداد واقعی با سیستم تطبیق داده شود.',
           creatorId: 'u_owner',
           creatorName: 'علی مدیر',
+          givenById: 'u_owner',
+          givenByName: 'علی مدیر',
           assigneeId: 'u_wh',
           assigneeName: 'رضا انباردار',
           priority: 'high',
@@ -51,6 +53,8 @@ function makeFixture(overrides: Partial<WorkCenterInboxResponse> = {}): WorkCent
           dependencyIds: [],
           attachmentRefs: [],
           comments: [],
+          people: [],
+          steps: [],
           history: [],
           createdAtIso: '2026-12-08T08:00:00Z',
           updatedAtIso: '2026-12-08T08:00:00Z',
@@ -182,7 +186,7 @@ describe('Phase 2C: WorkCenterView UI', () => {
     render(<WorkCenterView fetchInbox={vi.fn().mockResolvedValue(makeFixture({ withinShift: false }))} />);
 
     await waitFor(() => {
-      expect(screen.getByText('۱ عقب‌افتاده · خارج از ساعت شیفت')).toBeTruthy();
+      expect(screen.getByText('۱ عقب‌افتاده، خارج از ساعت شیفت')).toBeTruthy();
     });
     expect(screen.queryByText('بار کاری فعال تیم')).toBeNull();
 

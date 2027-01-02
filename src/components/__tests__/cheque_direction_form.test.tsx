@@ -12,7 +12,7 @@ const parties = [party('p1', 'مشتری یک', 'customer'), party('p2', 'تأم
 const open = (initialPartyId?: string) => {
   const submit = vi.fn(async (_payload: Record<string, unknown>) => {});
   render(
-    <QuickActionModal modalType="check" parties={parties} products={[]} initialPartyId={initialPartyId} onClose={() => {}} onSubmitInvoice={vi.fn()} onSubmitCheck={submit} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()} />
+    <QuickActionModal modalType="check" parties={parties} products={[]} initialPartyId={initialPartyId} onClose={() => {}} onSubmitCheck={submit} onSubmitExpense={vi.fn()} onSubmitParty={vi.fn()} />
   );
   return submit;
 };

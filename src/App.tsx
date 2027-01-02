@@ -47,14 +47,19 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { buildLedgerAggregate, computeLiquiditySummary, knownPartyBalances } from './engine/accounting.ts';
+import { buildLedgerAggregate, knownPartyBalances } from './engine/accounting.ts';
 import { waitsForMe } from './engine/approvals.ts';
 import { resolveTeamShape } from './engine/experience.ts';
 import { todayIsoDate } from './engine/jalali.ts';
 import { formatToman } from './engine/money.ts';
+import { toPersianDigits } from './engine/persian.ts';
+import { priceOffers } from './lib/priceAfterPurchase.ts';
+import { decidesPartyTerms, mayAddParty, type PartySide } from './lib/partyDraft.ts';
+import { partyListName, sidesToShow } from './lib/partyList.ts';
 import {
   checkApprovalFatigue,
   isWithinShiftWindow,
+  shiftWordsFa,
   parseNaturalPolicyCommand,
   ROLE_WORKSPACES,
   roleIdToUserRole,
@@ -98,6 +103,8 @@ import { SourceTraceTimelineSheet } from './components/os/GlassPrimitives.tsx';
 import { messageTone } from './components/island/islandModel.ts';
 import type { AssistantPanelHandle } from './components/os/AiInlineConversationPanel.tsx';
 import { lazyScreen, loadScreensAhead, ScreenBoundary } from './components/os/lazyScreen.tsx';
+import { InvoiceEditor } from './components/invoice/InvoiceEditor.tsx';
+import { keyOfRequest } from './lib/invoiceCopies.ts';
 import type { IslandMessage } from './components/island/islandSignals.ts';
 import { SELF, type CapsuleEvent } from './components/os/capsuleTypes.ts';
 import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
@@ -181,6 +188,9 @@ const PartyFormModal = lazyScreen(() =>
 const ProductFormModal = lazyScreen(() =>
   import('./components/ProductFormModal.tsx').then((m) => ({ default: m.ProductFormModal })), { dialog: true }
 );
+const PriceReviewSheet = lazyScreen(() =>
+  import('./components/goods/PriceReviewSheet.tsx').then((m) => ({ default: m.PriceReviewSheet })), { dialog: true }
+);
 const SettingsView = lazyScreen(() =>
   import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
 );
@@ -193,6 +203,7 @@ const WarehouseAndMedicalView = lazyScreen(() =>
 const WorkPodBoardView = lazyScreen(() =>
   import('./components/WorkPodBoardView.tsx').then((m) => ({ default: m.WorkPodBoardView }))
 );
+const GroupsDesk = lazyScreen(() => import('./components/spaces/GroupsDesk.tsx').then((m) => ({ default: m.GroupsDesk })));
 const WorkCenterView = lazyScreen(() =>
   import('./components/workcenter/WorkCenterView.tsx').then((m) => ({ default: m.WorkCenterView }))
 );
@@ -271,6 +282,9 @@ function scheduleIdle(callback: () => void): void {
 }
 
 import { HttpJsonError, safeReadJson } from './lib/http.ts';
+import { talkTotals, type TalkTotals } from './lib/conversationView.ts';
+import { TalkContext, type TalkSession } from './contexts/TalkContext.tsx';
+import type { ConversationSummary } from './types/conversations.ts';
 import { watchWorkspace } from './lib/liveWorkspace.ts';
 import {
   createIdempotencyKey,
@@ -311,6 +325,8 @@ export default function App() {
   // In-memory session token (never persisted to localStorage per security guidelines)
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  /** The work group that is open on the groups page; its handoffs are shown under it. */
+  const [chosenGroupId, setChosenGroupId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   // The sign-in or registration screen: before the first session, and when switching to another business.
@@ -348,6 +364,12 @@ export default function App() {
     }>
   >([]);
   const [detailItem, setDetailItem] = useState<DetailPanelItem>(null);
+  /** The sale prices to look at after a dearer purchase: those of one purchase just posted, or all that are left. */
+  const [priceSheet, setPriceSheet] = useState<{ invoiceId?: string } | null>(null);
+  /** After a purchase is posted. The sheet is drawn only if that purchase left a question, and only for whoever is sent them. */
+  const askPricesAfter = (invoice: { id?: unknown; type?: unknown; status?: unknown } | null | undefined) => {
+    if (invoice?.type === 'purchase' && invoice.status !== 'draft' && typeof invoice.id === 'string') setPriceSheet({ invoiceId: invoice.id });
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [commandInput, setCommandInput] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
@@ -430,21 +452,27 @@ export default function App() {
   const [clarifyingQ, setClarifyingQ] = useState<string | null>(null);
   const [queryMsg, setQueryMsg] = useState<string | null>(null);
   const [quickModal, setQuickModal] = useState<QuickModalKind>(null);
+  /** The quick form that is an invoice or a return: these are written on the invoice screen. */
+  const invoiceKind = quickModal === 'sale' || quickModal === 'purchase' || quickModal === 'sale_return' || quickModal === 'purchase_return' ? quickModal : null;
+  const otherQuickModal = quickModal === 'sale' || quickModal === 'purchase' || quickModal === 'sale_return' || quickModal === 'purchase_return' ? null : quickModal;
   const [initialModalPartyId, setInitialModalPartyId] = useState<string | undefined>(undefined);
   const [checkPrefill, setCheckPrefill] = useState<CheckPrefill | null>(null);
   const [expensePrefill, setExpensePrefill] = useState<ExpensePrefill | null>(null);
   const [importWizardOpen, setImportWizardOpen] = useState(false);
+  const [importWizardKind, setImportWizardKind] = useState<'parties' | 'products'>('parties');
   const [historicalDocumentOpen, setHistoricalDocumentOpen] = useState(false);
   const [workbookIntelligenceOpen, setWorkbookIntelligenceOpen] = useState(false);
   const [productModalState, setProductModalState] = useState<{ open: boolean; product: Product | null }>({
     open: false,
     product: null,
   });
-  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null }>({
+  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null; kind?: PartySide; name?: string }>({
     open: false,
     party: null,
   });
   const [selectedProductIdForCatalog, setSelectedProductIdForCatalog] = useState<string | null>(null);
+  /** The tab the goods page opens on when a person comes for something that lives there. */
+  const [goodsTabToOpen, setGoodsTabToOpen] = useState<'stocktake' | null>(null);
   const [selectedPartyIdForParties, setSelectedPartyIdForParties] = useState<string | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [shareToken, setShareToken] = useState<string | null>(() => {
@@ -745,13 +773,45 @@ export default function App() {
   // person, in another window) arrives within a few seconds, with no refresh button and no reload.
   const shownChangeMarkRef = useRef<string | null>(null);
   shownChangeMarkRef.current = workspace?.changeMark ?? null;
+  // The same request carries this person's own mark for conversations: it moves when something is
+  // said in a group they read, and only the conversation screens load again for it.
+  const [talkMark, setTalkMark] = useState<string | undefined>(undefined);
+  // What is new in all the groups this person reads: the menu and the phone bar count it on every page.
+  const [talkNews, setTalkNews] = useState<TalkTotals>({ groups: 0, unread: 0, mentions: 0 });
+  // The same list, kept whole: the «گفت‌وگو» button on a customer, an invoice, goods or a task shows what is new about it.
+  const [talkList, setTalkList] = useState<ConversationSummary[]>([]);
+  // Moved by a screen that has just read something, so the counts are asked again without waiting for the pulse.
+  const [talkAsked, setTalkAsked] = useState(0);
+  useEffect(() => {
+    if (!token) {
+      setTalkNews({ groups: 0, unread: 0, mentions: 0 });
+      setTalkList([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetchApiJson<{ conversations?: ConversationSummary[] }>({ url: '/api/conversations', token, signal: controller.signal })
+      .then((got) => {
+        if (controller.signal.aborted) return;
+        const list = got.conversations ?? [];
+        setTalkList(list);
+        setTalkNews(talkTotals(list));
+      })
+      .catch(() => undefined); // The count is asked again with the next thing said.
+    return () => controller.abort();
+  }, [token, talkMark, talkAsked]);
+  const myUserId = currentUser?.id;
+  const talkSession = useMemo<TalkSession | null>(
+    () => (token && myUserId ? { token, myUserId, talk: talkMark, list: talkList, refresh: () => setTalkAsked((n) => n + 1) } : null),
+    [token, myUserId, talkMark, talkList]
+  );
   useEffect(() => {
     if (!token) return;
     return watchWorkspace({
       readMark: async () => {
         const res = await fetch('/api/workspace/pulse', { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) return null;
-        const body = (await res.json()) as { mark?: unknown };
+        const body = (await res.json()) as { mark?: unknown; talk?: unknown };
+        if (typeof body.talk === 'string') setTalkMark(body.talk);
         return typeof body.mark === 'string' ? body.mark : null;
       },
       shownMark: () => shownChangeMarkRef.current,
@@ -1066,16 +1126,6 @@ export default function App() {
     }
   };
 
-  const handleCreatePod = async (payload: {
-    nameFa: string;
-    memberUserIds: string[];
-    allowedKinds: Array<'purchase_invoice' | 'warehouse_receipt' | 'check_notice' | 'price_alert' | 'task'>;
-    autoDraftForTargetRole: boolean;
-  }) => {
-    await apiMutate('/api/os/pods', 'POST', payload, 'ساخت غرفه همکاری');
-    showToast(`غرفه «${payload.nameFa}» ایجاد شد ✓`);
-  };
-
   /** `false` when it was not posted, so the screen that asked stays open. */
   const handleConfirmDraft = async (invoiceId: string): Promise<void | false> => {
     const targetInv = workspace?.invoices.find((i) => i.id === invoiceId);
@@ -1090,6 +1140,7 @@ export default function App() {
           if (res === false) return resolve(false);
           setDetailItem(null);
           showPosted(i18n.t('سند با موفقیت ثبت قطعی شد ✓', 'Document confirmed & posted ✓'), { ...res?.invoice, id: invoiceId });
+          askPricesAfter(res?.invoice ? { ...res.invoice, id: invoiceId } : null);
           resolve();
         } catch (err) {
           showFailure(err, 'خطا در تأیید');
@@ -1544,6 +1595,14 @@ export default function App() {
     [wsJournalEntries]
   );
 
+  const owedByParty = useCallback(
+    (party: Party): number | null => {
+      if (!workspace) return null;
+      const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find((b) => b.partyId === party.id);
+      return balance ? balance.netReceivableRial : null;
+    },
+    [workspace, ledgerAggregate]
+  );
   const saleCreditSource = useMemo<SaleCreditSource | null>(
     () =>
       workspace && {
@@ -1552,22 +1611,14 @@ export default function App() {
           const invoice = 'invoiceId' in sale ? workspace.invoices.find((i) => i.id === sale.invoiceId) : sale;
           const party = invoice && workspace.parties.find((p) => p.id === invoice.partyId);
           if (!invoice || !party) return null;
-          const balance = knownPartyBalances({ ...workspace, parties: [party] }, todayIsoDate(), ledgerAggregate ?? undefined).find(
-            (b) => b.partyId === party.id
-          );
-          return saleCredit(invoice, party, balance ? balance.netReceivableRial : null);
+          return saleCredit(invoice, party, owedByParty(party));
+        },
+        owedBy: (partyId) => {
+          const party = workspace.parties.find((p) => p.id === partyId);
+          return party ? owedByParty(party) : null;
         },
       },
-    [workspace, ledgerAggregate, askOverCredit]
-  );
-
-  const currentLiquidRial = useMemo(
-    () =>
-      wsJournalEntries && wsInvoices && wsChecks && ledgerAggregate
-        ? computeLiquiditySummary(wsJournalEntries, wsInvoices, wsChecks, todayIsoDate(), ledgerAggregate)
-            .totalLiquidRial
-        : 0,
-    [wsJournalEntries, wsInvoices, wsChecks, ledgerAggregate]
+    [workspace, owedByParty, askOverCredit]
   );
 
   const workQueueCounts = useMemo(() => {
@@ -1633,6 +1684,16 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [orgId]);
   const enabledModules = workspace?.business.settings.enabledModules ?? EMPTY_ENABLED_MODULES;
+  /** The kinds of party this person may add, a customer first. */
+  const partySides = useMemo(
+    () => (['customer', 'supplier'] as const).filter((side) => mayAddParty(workspace?.authContext, side)),
+    [workspace?.authContext]
+  );
+  const mayJoinParties = decidesPartyTerms(workspace?.authContext);
+  const mayAddParties = useMemo(() => ({ customer: partySides.includes('customer'), supplier: partySides.includes('supplier') }), [partySides]);
+  /** «مشتریان», «تأمین‌کنندگان» or both: the page is called by what this person has in it. */
+  const partiesPageName = useMemo(() => partyListName(sidesToShow(workspace?.parties ?? [], mayAddParties)), [workspace?.parties, mayAddParties]);
+  const shellNavLabels = useMemo(() => ({ biz_parties: partiesPageName }), [partiesPageName]);
   const tradeWithoutGoods = workspace?.business.settings.trade?.withoutGoods === true;
   // What the menus are filtered by: the modules, plus a mark when the business keeps no goods.
   const shellFeatures = useMemo(
@@ -1669,6 +1730,13 @@ export default function App() {
   // GlassSheet exit animation, so they stay mounted once opened.
   const inlineAiMounted = useMountAfterFirstOpen(inlineAiOpen);
   const importWizardMounted = useMountAfterFirstOpen(importWizardOpen);
+  // The server takes a list only from the owner, the system manager and the accountant; nobody else is shown the way in.
+  const canImportLists = currentUser?.role === 'owner' || currentUser?.role === 'accountant';
+  const openGoodsImport = () => {
+    setProductModalState({ open: false, product: null });
+    setImportWizardKind('products');
+    setImportWizardOpen(true);
+  };
   const historicalDocumentMounted = useMountAfterFirstOpen(historicalDocumentOpen);
   const workbookIntelligenceMounted = useMountAfterFirstOpen(workbookIntelligenceOpen);
   const dailyClosingMounted = useMountAfterFirstOpen(dailyClosingOpen);
@@ -1812,8 +1880,8 @@ export default function App() {
     workspace.activeUserPolicy ?? workspace.userPolicies?.find((p) => p.role === effectiveRoleId);
   const isInShift = activePolicyForShift ? isWithinShiftWindow(activePolicyForShift.shift) : true;
   const shiftLabelFa = activePolicyForShift
-    ? `${activePolicyForShift.shift.startTime} تا ${activePolicyForShift.shift.endTime} · ${isInShift ? 'در شیفت' : 'خارج از شیفت'}`
-    : 'شیفت آزاد';
+    ? shiftWordsFa(activePolicyForShift.shift, isInShift)
+    : '';
 
   const approvalBadgeCount =
     workQueueCounts.draftInvoices +
@@ -1899,7 +1967,9 @@ export default function App() {
 
   const handleCreateAction = (kind: 'sale' | 'purchase' | 'check' | 'settlement' | 'expense' | 'party' | 'product') => {
     if (kind === 'party') {
-      setPartyModalState({ open: true, party: null });
+      // A seller is asking for a customer and a buyer for a supplier; whoever may add neither is told so at once.
+      if (partySides.length === 0) showToast(i18n.t('افزودن مشتری یا تأمین‌کننده در دسترس شما نیست.', 'Adding customers or suppliers is not available to you.'));
+      else setPartyModalState({ open: true, party: null, kind: partySides[0] });
     } else if (kind === 'product') {
       // Where the list on screen is services (or the business keeps no goods), a new item is a service.
       const onServices = section === 'business' && workflowTab === 'inventory' && catalogueTab === 'services';
@@ -2041,7 +2111,7 @@ export default function App() {
     showToast(
       copied
         ? i18n.t('متن یادآوری ثبت و کپی شد؛ حالا خودتان آن را بفرستید', 'Reminder saved and copied; now send it yourself')
-        : i18n.t('متن یادآوری در پرونده ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
+        : i18n.t('متن یادآوری ثبت شد؛ هنوز برای کسی فرستاده نشده است', 'Reminder saved on the file; it has not been sent')
     );
   };
 
@@ -2058,12 +2128,15 @@ export default function App() {
       products={workspace.products}
       productSuppliers={workspace.productSuppliers}
       partyActivities={workspace.partyActivities}
+      authContext={workspace.authContext}
       initialSelectedPartyId={selectedPartyIdForParties}
       onClearInitialParty={() => setSelectedPartyIdForParties(null)}
       searchQuery={deferredSearchQuery}
       onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
-      onOpenNewParty={() => setPartyModalState({ open: true, party: null })}
+      mayAdd={mayAddParties}
+      onOpenNewParty={(kind, name) => setPartyModalState({ open: true, party: null, kind, name })}
       onEditParty={(party) => setPartyModalState({ open: true, party })}
+      onOpenInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
       onOpenProductDetail={(productId) => {
         setSelectedProductIdForCatalog(productId);
         navigateTo('business', 'inventory');
@@ -2073,11 +2146,12 @@ export default function App() {
         setQuickModal('settlement');
       }}
       onSendMessage={saveReminder}
-      onPreviewMerge={(a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token })}
-      onMergeDuplicate={async (primaryId, duplicateId) => {
+      // Joining two into one is the owner's and the accountant's on the server; nobody else is offered it.
+      onPreviewMerge={mayJoinParties ? (a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token }) : undefined}
+      onMergeDuplicate={mayJoinParties ? async (primaryId, duplicateId) => {
         await apiMutate('/api/parties/merge', 'POST', { primaryPartyId: primaryId, duplicatePartyId: duplicateId }, 'ادغام طرف‌حساب تکراری');
         showToast(i18n.t('پرونده‌های تکراری ادغام شدند ✓', 'Duplicate party merged ✓'));
-      }}
+      } : undefined}
       onCreatePromise={async (payload) => {
         await apiMutate('/api/checks/promises', 'POST', payload, 'ثبت قول پرداخت');
         showToast(i18n.t('قول پرداخت ثبت شد ✓', 'Payment promise recorded ✓'));
@@ -2087,16 +2161,54 @@ export default function App() {
         showToast(i18n.t('وضعیت قول پرداخت به‌روز شد ✓', 'Promise updated ✓'));
       }}
       onLogActivity={async (partyId, payload) => {
-        await apiMutate(`/api/parties/${partyId}/activities`, 'POST', payload, 'ثبت تعامل پرونده');
-        showToast(i18n.t('تعامل در پرونده طرف‌حساب ثبت شد ✓', 'Activity logged ✓'));
+        await apiMutate(`/api/parties/${partyId}/activities`, 'POST', payload, 'ثبت یادداشت تماس');
+        showToast(i18n.t('یادداشت ثبت شد ✓', 'Note saved ✓'));
       }}
     />
   );
+
+
+  const submitQuickInvoice = (payload: Record<string, unknown>, info?: { grandTotalRial: number; requestSeed?: string }) =>
+  // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
+  // answer: `false` means the person went back to look again and nothing was saved.
+  new Promise<void | false>((resolve, reject) => {
+    const save = async () => {
+      try {
+        const res = await postWithCreditQuestion(
+          (extra) => {
+            const body = { ...payload, ...extra };
+            // An invoice kept on this device is the same request whenever it is sent again with the same contents.
+            return apiMutate('/api/invoices', 'POST', body, 'ثبت فاکتور', undefined, info?.requestSeed ? keyOfRequest(info.requestSeed, body) : undefined);
+          },
+          askOverCredit
+        );
+        if (res === false) {
+          resolve(false);
+          return;
+        }
+        // Queued offline: the queue has already said so. Otherwise say what really happened.
+        if (res) {
+          showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
+          askPricesAfter(res.invoice);
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    };
+    const posts = payload.confirmNow === true && isHighValueDocument(info?.grandTotalRial ?? 0);
+    void runWithFatigueGuard(posts, save, () => resolve(false));
+  });
+
+  const priceOffersShown = priceSheet
+    ? priceOffers((workspace.priceReviews ?? []).filter((review) => !priceSheet.invoiceId || review.invoiceId === priceSheet.invoiceId), workspace.products)
+    : [];
 
   return (
     <I18nContext.Provider value={i18n}>
       <SaleCreditContext.Provider value={saleCreditSource}>
       <MotionConfig reducedMotion="user">
+        <TalkContext.Provider value={talkSession}>
         <WorkspaceProvider
           activeUser={activeUserValue!}
           activeRoleId={effectiveRoleId}
@@ -2113,6 +2225,7 @@ export default function App() {
           activePillar={activePillar}
           activeSubTarget={activeSubTarget}
           catalogueShows={showServices ? 'services' : 'goods'}
+          navLabelsFa={shellNavLabels}
           onSelectPillar={handleSelectPillar}
           businessName={workspace.business.name}
           businesses={workspace.businesses}
@@ -2129,6 +2242,8 @@ export default function App() {
           workflowBadgeCount={pendingReviewsCount}
           approvalBadgeCount={approvalBadgeCount}
           financeBadgeCount={dueSoonChecksCount}
+          talkBadgeCount={talkNews.unread}
+          talkGroupCount={talkNews.groups}
           notificationCount={unreadNotificationCount + syncConflicts.length}
           onOpenNotifications={() => setNotifOpen(true)}
           onCloseNotifications={() => setNotifOpen(false)}
@@ -2360,6 +2475,11 @@ export default function App() {
                         }
                       }
                     }}
+                    onOpenPriceReviews={() => setPriceSheet({})}
+                    onOpenStockCounts={() => {
+                      setGoodsTabToOpen('stocktake');
+                      navigateTo('business', 'inventory');
+                    }}
                     onOpenQuickScan={() => fileInputRef.current?.click()}
                     onOpenNewSale={() => setQuickModal('sale')}
                     onOpenAdvisor={() => navigateTo('assistant')}
@@ -2368,12 +2488,12 @@ export default function App() {
                     onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
                     onSelectInvoice={(invoice) => setDetailItem({ kind: 'invoice', invoice })}
                     onCreatePodHandoff={async (podId, payload) => {
-                      await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'واگذاری تسک در غرفه همکاری');
+                      await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'واگذاری کار در گروه');
                       showToast(i18n.t('تسک به همکار واگذار شد ✓', 'Task assigned ✓'));
                     }}
                     onOpenOnboardingImport={(mode) => {
                       if (mode === 'photos') fileInputRef.current?.click();
-                      else if (mode === 'excel') setImportWizardOpen(true);
+                      else if (mode === 'excel') openGoodsImport();
                       else setQuickModal('sale');
                     }}
                     onQuickAction={(kind) => {
@@ -2400,7 +2520,7 @@ export default function App() {
                           label: `${isSolo ? i18n.t('منتظر تأیید شما', 'Waiting for you') : i18n.t('صف تأییدها', 'Approvals')}${approvalBadgeCount > 0 ? ` (${i18n.formatNum(approvalBadgeCount)})` : ''}`,
                           icon: ShieldCheck,
                         },
-                        { id: 'pods' as const, label: i18n.t('غرفه‌های همکاری', 'Work Pods'), icon: Users },
+                        { id: 'pods' as const, label: i18n.t('گروه‌ها', 'Groups'), icon: Users },
                         {
                           id: 'ocr' as const,
                           label: `${i18n.t('مرکز اسناد و OCR', 'Documents & OCR')}${pendingReviewsCount > 0 ? ` (${i18n.formatNum(pendingReviewsCount)})` : ''}`,
@@ -2518,8 +2638,14 @@ export default function App() {
                       />
                     )}
 
+                    {workflowTab === 'pods' && token && currentUser && (
+                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} talk={talkMark} onNews={setTalkNews} />
+                    )}
+
                     {workflowTab === 'pods' && (
                       <WorkPodBoardView
+                        chosenPodId={chosenGroupId}
+                        myUserId={currentUser?.id}
                         workspace={workspace}
                         activeRoleId={effectiveRoleId}
                         onUploadPhoto={handlePhotoUploadDirect}
@@ -2532,14 +2658,13 @@ export default function App() {
                             `/api/os/review-queue/${reviewId}/handoff-to-pod`,
                             'POST',
                             { podId, targetWarehouseUserId },
-                            'ارجاع فاکتور OCR به غرفه همکاری'
+                            'ارجاع فاکتور اسکن‌شده به گروه'
                           );
                           showToast('فاکتور اسکن‌شده به‌عنوان پیش‌نویس تحویل انبار شد ✓');
                         }}
-                        onCreatePod={handleCreatePod}
                         onCreateHandoff={async (podId, payload) => {
-                          await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'ثبت ارجاع غرفه همکاری');
-                          showToast('ارجاع جدید در غرفه ثبت شد ✓');
+                          await apiMutate(`/api/os/pods/${podId}/handoffs`, 'POST', payload, 'ثبت ارجاع در گروه');
+                          showToast('ارجاع تازه در گروه ثبت شد ✓');
                         }}
                         onTransitionHandoff={(itemId, nextStage) =>
                           transitionHandoff(
@@ -2550,8 +2675,8 @@ export default function App() {
                           )
                         }
                         onAddPodNote={async (podId, noteFa) => {
-                          await apiMutate(`/api/os/pods/${podId}/notes`, 'POST', { noteFa }, 'سنجاق یادداشت غرفه');
-                          showToast('یادداشت در غرفه سنجاق شد ✓');
+                          await apiMutate(`/api/os/pods/${podId}/notes`, 'POST', { noteFa }, 'یادداشت گروه');
+                          showToast('یادداشت در گروه ثبت شد ✓');
                         }}
                         onOpenDetailedOcr={() => {
                           setWorkflowTab('ocr');
@@ -2578,9 +2703,9 @@ export default function App() {
                             `/api/os/review-queue/${reviewId}/handoff-to-pod`,
                             'POST',
                             { podId, targetWarehouseUserId },
-                            'ارجاع فاکتور OCR به غرفه همکاری'
+                            'ارجاع فاکتور اسکن‌شده به گروه'
                           );
-                          showToast(i18n.t('فاکتور اسکن‌شده به غرفه همکاری ارجاع شد ✓', 'Scanned invoice handed off to pod ✓'));
+                          showToast(i18n.t('فاکتور اسکن‌شده به گروه ارجاع شد ✓', 'Scanned invoice handed off to the group ✓'));
                         }}
                         onResolveItem={async (id, decision, edited) => {
                           const runResolve = async () => {
@@ -2618,8 +2743,8 @@ export default function App() {
                         {[
                           { id: 'sales', label: i18n.t('فروش', 'Sales'), icon: FileText, targetSection: 'business' as const },
                           { id: 'purchases', label: i18n.t('خرید', 'Purchases'), icon: ShoppingBag, targetSection: 'business' as const },
-                          { id: 'inventory', label: i18n.t('انبار و بچ', 'Inventory'), icon: Package, targetSection: 'business' as const },
-                          { id: 'parties', label: i18n.t('طرف‌حساب‌ها', 'Parties'), icon: Briefcase, targetSection: 'business' as const },
+                          { id: 'inventory', label: i18n.t('کالا و انبار', 'Goods & stock'), icon: Package, targetSection: 'business' as const },
+                          { id: 'parties', label: i18n.t(partiesPageName, 'Customers & suppliers'), icon: Briefcase, targetSection: 'business' as const },
                           { id: 'checks', label: i18n.t('چک‌ها', 'Checks'), icon: CreditCard, targetSection: 'finance' as const },
                           { id: 'receivables', label: i18n.t('دریافتنی و تسویه', 'Receivables'), icon: Users, targetSection: 'finance' as const },
                           { id: 'accountant', label: i18n.t('دفتر کل', 'Ledger'), icon: BookOpen, targetSection: 'finance' as const },
@@ -2641,7 +2766,7 @@ export default function App() {
                                   navigateTo('finance', tab.id);
                                 }
                               }}
-                              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                              className={`min-h-11 sm:min-h-[38px] px-3.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
                                 active
                                   ? 'bg-[var(--brand-primary)] text-white shadow-sm'
                                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -2749,12 +2874,15 @@ export default function App() {
                         searchQuery={deferredSearchQuery}
                         initialSelectedProductId={selectedProductIdForCatalog}
                         onClearInitialProduct={() => setSelectedProductIdForCatalog(null)}
+                        initialTab={goodsTabToOpen}
+                        onClearInitialTab={() => setGoodsTabToOpen(null)}
                         onOrderRestock={() => setQuickModal('purchase')}
                         onAddProduct={() => setProductModalState({ open: true, product: null })}
+                        onImportProducts={canImportLists ? openGoodsImport : undefined}
                         onEditProduct={(product) => setProductModalState({ open: true, product })}
                         onSaveSupplierLink={async (productId, payload) => {
                           await apiMutate(`/api/products/${productId}/suppliers`, 'POST', payload, 'ثبت تأمین‌کننده کالا');
-                          showToast(i18n.t('تأمین‌کننده به کالا متصل شد ✓', 'Supplier linked to product ✓'));
+                          showToast(i18n.t('تأمین‌کننده برای این کالا ثبت شد ✓', 'Supplier saved for this product ✓'));
                         }}
                         onDeleteSupplierLink={async (productId, linkId) => {
                           await apiMutate(`/api/products/${productId}/suppliers/${linkId}`, 'DELETE', undefined, 'حذف اتصال تأمین‌کننده');
@@ -2764,6 +2892,7 @@ export default function App() {
                           setSelectedPartyIdForParties(supplierId);
                           navigateTo('business', 'parties');
                         }}
+                        onReviewPrices={() => setPriceSheet({})}
                         onAdjustStock={async (productId, mode, qty, reason) => {
                           await apiMutate(
                             `/api/products/${productId}/adjust`,
@@ -3142,7 +3271,7 @@ export default function App() {
                             `${count.toLocaleString('fa-IR')} ردیف ثبت شد؛ ${Number(committed.duplicatesSkipped ?? 0).toLocaleString('fa-IR')} تکراری رد شد${review > 0 ? `؛ ${review.toLocaleString('fa-IR')} کالا نیازمند بررسی موجودی/بهای اولیه است` : ''} ✓`
                           );
                         }}
-                        onOpenImportWizard={() => setImportWizardOpen(true)}
+                        onOpenImportWizard={openGoodsImport}
                         onSaveUserPolicy={async (userId, patch) => {
                           await apiMutate(`/api/os/policies/${userId}`, 'PUT', patch, 'ذخیره سیاست دسترسی');
                           showToast(i18n.t('سیاست دسترسی و شیفت کاربر ذخیره شد ✓', 'User policy saved ✓'));
@@ -3358,15 +3487,45 @@ export default function App() {
           </Suspense>
 
           {/* Quick Action Modals */}
+          {/* A sale, a purchase and their returns are written on one screen; the other quick forms are still the old window. */}
+          {invoiceKind && (
+            <InvoiceEditor
+              key={invoiceKind}
+              type={invoiceKind}
+              parties={workspace.parties}
+              products={workspace.products}
+              warehouseStock={workspace.warehouseStock}
+              stockClaims={workspace.stockClaims}
+              invoices={workspace.invoices}
+              partyBalances={workspace.partyBalances}
+              businessName={workspace.business.name}
+              initialPartyId={initialModalPartyId}
+              onClose={(kept) => {
+                setQuickModal(null);
+                setInitialModalPartyId(undefined);
+                // Short enough for the bar of the island: it is said and goes, and asks for no answer.
+                if (kept) showToast(i18n.t('فاکتور نیمه‌کاره نگه داشته شد ✓', 'Unfinished invoice kept ✓'));
+              }}
+              onSubmitInvoice={submitQuickInvoice}
+              onCreateParty={async (party) => {
+                // Offline it waits in the queue and has no id yet; the invoice says so.
+                const made = await apiMutate('/api/parties', 'POST', party, party.type === 'supplier' ? 'ثبت تأمین‌کننده' : 'ثبت مشتری');
+                return typeof made?.id === 'string' ? made.id : null;
+              }}
+              onCreateProduct={async (goods) => {
+                // The same road as a product made on its own page: a code is given, and no stock or cost is invented.
+                const made = await apiMutate('/api/products', 'POST', goods, 'تعریف کالای جدید');
+                return typeof made?.id === 'string' ? made.id : null;
+              }}
+            />
+          )}
           <QuickActionModal
-            modalType={quickModal}
+            modalType={otherQuickModal}
             parties={workspace.parties}
             products={workspace.products}
-            warehouseStock={workspace.warehouseStock}
             initialPartyId={initialModalPartyId}
             prefillCheck={checkPrefill}
             prefillExpense={expensePrefill}
-            currentLiquidRial={currentLiquidRial}
             onClose={() => {
               setQuickModal(null);
               setCheckPrefill(null);
@@ -3375,35 +3534,8 @@ export default function App() {
             }}
             onRestartOnboarding={() => {
               navigateTo('home');
-              setImportWizardOpen(true);
+              openGoodsImport();
             }}
-            onSubmitInvoice={(payload, info) =>
-              // Posting from this form counts toward the same pause as confirming drafts. The form waits for the
-              // answer: `false` means the person went back to look again and nothing was saved.
-              new Promise<void | false>((resolve, reject) => {
-                const save = async () => {
-                  try {
-                    const res = await postWithCreditQuestion(
-                      (extra) => apiMutate('/api/invoices', 'POST', { ...payload, ...extra }, 'ثبت فاکتور'),
-                      askOverCredit
-                    );
-                    if (res === false) {
-                      resolve(false);
-                      return;
-                    }
-                    // Queued offline: the queue has already said so. Otherwise say what really happened.
-                    if (res) {
-                      showSavedInvoice(i18n.t('فاکتور ثبت قطعی شد ✓', 'Invoice posted ✓'), res.invoice ?? {});
-                    }
-                    resolve();
-                  } catch (err) {
-                    reject(err);
-                  }
-                };
-                const posts = payload.confirmNow === true && isHighValueDocument(info?.grandTotalRial ?? 0);
-                void runWithFatigueGuard(posts, save, () => resolve(false));
-              })
-            }
             onSubmitCheck={async (payload) => {
               await apiMutate('/api/checks', 'POST', payload, 'ثبت چک');
               showToast('چک صیادی ثبت شد ✓');
@@ -3459,6 +3591,29 @@ export default function App() {
             </QuestionDialog>
           )}
 
+          {/* Sale prices after a dearer purchase: an offer by a fixed rule, changed only by the person's own confirmation. */}
+          <Suspense fallback={null}>
+            {priceSheet && priceOffersShown.length > 0 && (
+              <PriceReviewSheet
+                key={priceSheet.invoiceId ?? 'all'}
+                offers={priceOffersShown}
+                afterPurchase={priceSheet.invoiceId !== undefined}
+                onClose={() => setPriceSheet(null)}
+                onSave={async (changes, kept) => {
+                  const res = await apiMutate('/api/products/prices', 'POST', { changes, kept }, 'تغییر قیمت فروش');
+                  if (res) {
+                    showToast(
+                      changes.length > 0
+                        ? i18n.t(`قیمت فروش ${toPersianDigits(changes.length)} کالا ثبت شد ✓`, `${changes.length} sale price(s) saved ✓`)
+                        : i18n.t('قیمت‌ها همان ماند ✓', 'Prices kept ✓'),
+                      { tone: 'success' }
+                    );
+                  }
+                }}
+              />
+            )}
+          </Suspense>
+
           {/* Full Product Catalog Modal (Create / Edit) */}
           <Suspense fallback={null}>
             {productModalState.open && (
@@ -3467,6 +3622,7 @@ export default function App() {
               product={productModalState.product}
               allProducts={workspace.products}
               settings={workspace.business.settings}
+              onOpenBulkImport={canImportLists ? openGoodsImport : undefined}
               onClose={() => setProductModalState({ open: false, product: null })}
               onSave={async (payload, existing) => {
                 if (existing) {
@@ -3477,10 +3633,10 @@ export default function App() {
                     'ویرایش اطلاعات کالا',
                     existing.version
                   );
-                  showToast(i18n.t('اطلاعات کالا در کاتالوگ به‌روز شد ✓', 'Product catalog updated ✓'));
+                  showToast(i18n.t('تغییرات کالا ذخیره شد ✓', 'Product saved ✓'));
                 } else {
                   await apiMutate('/api/products', 'POST', payload, 'تعریف کالای جدید');
-                  showToast(i18n.t('کالای جدید به کاتالوگ و انبار اضافه شد ✓', 'New product added ✓'));
+                  showToast(i18n.t('کالا ثبت شد ✓', 'Product added ✓'));
                 }
               }}
             />
@@ -3493,8 +3649,19 @@ export default function App() {
             <PartyFormModal
               open={partyModalState.open}
               party={partyModalState.party}
+              kind={partyModalState.kind}
+              startName={partyModalState.name}
+              sides={partySides}
               users={workspace.users}
+              parties={workspace.parties}
+              medical={enabledModules.includes('medical_supplies')}
+              decides={decidesPartyTerms(workspace.authContext)}
               onClose={() => setPartyModalState({ open: false, party: null })}
+              onOpenExisting={(partyId) => {
+                setPartyModalState({ open: false, party: null });
+                setSelectedPartyIdForParties(partyId);
+                navigateTo('business', 'parties');
+              }}
               onSave={async (payload, existing) => {
                 if (existing) {
                   await apiMutate(
@@ -3504,10 +3671,10 @@ export default function App() {
                     'ویرایش پرونده طرف‌حساب',
                     existing.version
                   );
-                  showToast(i18n.t('پرونده طرف‌حساب به‌روز شد ✓', 'Party dossier updated ✓'));
+                  showToast(i18n.t(`«${String(payload.name)}» ذخیره شد ✓`, 'Saved ✓'));
                 } else {
                   await apiMutate('/api/parties', 'POST', payload, 'ثبت پرونده طرف‌حساب');
-                  showToast(i18n.t('پرونده طرف‌حساب جدید اضافه شد ✓', 'New party added ✓'));
+                  showToast(i18n.t(`«${String(payload.name)}» ثبت شد ✓`, 'Added ✓'));
                 }
               }}
             />
@@ -3519,6 +3686,7 @@ export default function App() {
             {importWizardMounted && (
             <ImportWizardModal
               open={importWizardOpen}
+              defaultKind={importWizardKind}
               existingParties={workspace.parties}
               existingProducts={workspace.products}
               onClose={() => setImportWizardOpen(false)}
@@ -3538,9 +3706,9 @@ export default function App() {
                     }
                   : undefined
               }
-              onImportRows={async (kind, rows, sourceName) => {
+              onImportRows={async (kind, rows, sourceName, options) => {
                 if (isOffline) {
-                  throw new Error('برای اعتبارسنجی نهایی و ثبت قطعی ورود فایل باید آنلاین باشید.');
+                  throw new Error('برای بررسی و ثبت فهرست باید آنلاین باشید.');
                 }
                 const staged = await apiMutate(
                   '/api/onboarding/import/prepare',
@@ -3550,6 +3718,8 @@ export default function App() {
                     rows,
                     sourceName,
                     sourceFormat: sourceName.split('.').pop()?.toLowerCase() || 'csv',
+                    // Said by the person on the list itself; the stock is posted only then, and only after they confirm its total.
+                    ...(options?.postOpeningStock ? { openingStock: 'post' } : {}),
                   },
                   'آماده‌سازی بسته ورود فایل'
                 ) as ImportStageResult | null;
@@ -3570,9 +3740,14 @@ export default function App() {
                 ) as ImportCommitResult | null;
                 if (!committed) throw new Error('پاسخی برای ثبت قطعی بسته دریافت نشد.');
                 const review = committed.reviewRequiredCount ?? 0;
-                showToast(
-                  `${i18n.formatNum(committed.importedCount)} ردیف ثبت شد؛ ${i18n.formatNum(committed.duplicatesSkipped)} تکراری و ${i18n.formatNum(committed.invalidSkipped)} نامعتبر رد شد${review ? `؛ ${i18n.formatNum(review)} کالا نیازمند بررسی موجودی/بهای اولیه است` : ''} ✓`
-                );
+                const left = committed.duplicatesSkipped + committed.invalidSkipped;
+                const stocked = committed.openingStock?.products ?? 0;
+                showToast([
+                  `${i18n.formatNum(committed.importedCount)} ردیف ثبت شد`,
+                  stocked ? `موجودی اولیهٔ ${i18n.formatNum(stocked)} کالا وارد انبار شد` : '',
+                  left ? `${i18n.formatNum(left)} ردیف تکراری یا نامعتبر کنار ماند` : '',
+                  review ? `${i18n.formatNum(review)} کالا را بعداً کامل کنید` : '',
+                ].filter(Boolean).join('؛ ') + ' ✓');
                 return committed;
               }}
               onListBatches={async () => {
@@ -3629,6 +3804,7 @@ export default function App() {
 
           {/* Live workspace notifications & undo actions flow through the bottom Dynamic Island. */}
         </WorkspaceProvider>
+        </TalkContext.Provider>
       </MotionConfig>
       </SaleCreditContext.Provider>
     </I18nContext.Provider>

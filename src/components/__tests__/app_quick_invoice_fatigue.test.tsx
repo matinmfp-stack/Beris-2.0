@@ -24,7 +24,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const POST = 'تأیید و ثبت قطعی';
+const POST = 'ثبت فاکتور';
 const LOOKED_AGAIN = 'بررسی کردم، تأیید و ثبت';
 
 /** One unit of this is 6 million toman: over the amount from which a document counts as high value. */
@@ -47,10 +47,12 @@ const start = (unitPriceRial = 60_000_000) => {
 
 const fillForm = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'new sale' }));
-  const product = (await screen.findByRole('option', { name: 'چای' })).closest('select')!;
-  fireEvent.change(product, { target: { value: 'prd_1' } });
-  fireEvent.change(screen.getByLabelText('طرف‌حساب'), { target: { value: 'p_1' } });
-  await waitFor(() => expect((screen.getByRole('button', { name: POST }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.change(await screen.findByRole('combobox', { name: 'مشتری' }), { target: { value: 'امید' } });
+  fireEvent.mouseDown(screen.getByRole('option', { name: /امید/ }));
+  const find = screen.getByRole('combobox', { name: 'جست‌وجوی کالا' });
+  fireEvent.change(find, { target: { value: 'چای' } });
+  fireEvent.keyDown(find, { key: 'Enter' });
+  await screen.findByRole('group', { name: 'ردیف ۱: چای' });
 };
 
 const postThree = async (posts: unknown[]) => {
@@ -76,7 +78,8 @@ describe('posting large invoices one after another from the quick form', () => {
     const post = await screen.findByRole('button', { name: POST });
     await waitFor(() => expect((post as HTMLButtonElement).disabled).toBe(false));
     expect(posts).toHaveLength(3);
-    expect(((screen.getByRole('option', { name: 'چای' }) as HTMLOptionElement).closest('select') as HTMLSelectElement).value).toBe('prd_1');
+    expect(screen.getByRole('group', { name: 'ردیف ۱: چای' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'تغییر' })).toBeTruthy(); // the customer is still chosen
 
     fireEvent.click(post);
     fireEvent.click(await screen.findByRole('button', { name: LOOKED_AGAIN }));

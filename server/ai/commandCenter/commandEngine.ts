@@ -671,7 +671,7 @@ export async function planAiCommand(
       },
       riskLevel: 3,
       dependencies: [],
-      errorHandling: 'تنها برای اعضای مجاز غرفه همکاری و پس از تأیید صریح اجرا می‌شود.',
+      errorHandling: 'تنها برای اعضای گروه کاری و پس از تأیید صریح اجرا می‌شود.',
     };
 
     if (!perm.allowed) {
@@ -712,13 +712,13 @@ export async function planAiCommand(
     const preview: CommandDraftPreview = {
       kind: 'handoff_draft',
       titleFa: 'پیش‌نمایش تحویل کار (Handoff)',
-      confirmButtonLabelFa: 'تأیید و ارسال تحویل کار به غرفه',
+      confirmButtonLabelFa: 'تأیید و ارسال تحویل کار به گروه',
       cancelButtonLabelFa: 'انصراف',
       editableFields: [
         { key: 'titleFa', labelFa: 'عنوان تحویل کار', type: 'text', value: String(draftPayload.titleFa), required: true },
         {
           key: 'podId',
-          labelFa: 'غرفه همکاری مقصد',
+          labelFa: 'گروه کاری مقصد',
           type: 'select',
           value: String(draftPayload.podId),
           options: ctx.podsSummary.map((p) => ({ value: p.id, labelFa: p.nameFa })),
@@ -773,7 +773,7 @@ export async function planAiCommand(
       intentJson: intent as unknown as Record<string, unknown>,
       planSteps: [stepExec],
       preview,
-      executedSteps: [{ label: 'بررسی عضویت غرفه و آماده‌سازی پیش‌نمایش', status: 'done', atIso: new Date().toISOString() }],
+      executedSteps: [{ label: 'بررسی عضویت گروه و آماده‌سازی پیش‌نمایش', status: 'done', atIso: new Date().toISOString() }],
       aiUsage: { provider: providerMode, model: modelId, fallbackUsed },
       latencyMs,
     });

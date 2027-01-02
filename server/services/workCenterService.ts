@@ -54,10 +54,15 @@ import type {
   WorkCenterInboxResponse,
   WorkloadEntry,
   WorkNotification,
+  TaskPerson,
+  TaskPersonRole,
+  TaskSetup,
+  TaskStep,
   WorkPriority,
   WorkTask,
   WorkTaskStatus,
 } from '../../src/types/workCenter.ts';
+import { conversationIdOfRecord, type RecordRef } from '../../src/types/conversations.ts';
 import { executeAiCommandMission } from '../ai/commandCenter/commandEngine.ts';
 import { insertAuditLogRow, loadUserPolicyRow } from '../db.ts';
 import { NOTHING_FOUND_FA, runAutomationCheck } from './automationCheck.ts';
@@ -78,16 +83,22 @@ import {
   resolveActorAuth,
   sodAudit,
 } from './actorAuthorization.ts';
+import { seenRecord, seenRecords } from './recordConversations.ts';
 import { canSeeAuditEntry, canSeeInvoice, canSeeReviewItem } from './recordVisibility.ts';
+import { readableSpaces, spaceAccessFor, spaceNameOf } from './spaceService.ts';
+import { givingTie, taskReceivers, workingColleague, type Colleague } from './taskGiving.ts';
 import { runInTransaction } from './transaction.ts';
 import { getUserScopedWorkspaceSnapshot } from './workspaceScopeService.ts';
 
 export const TASK_TRANSITIONS: Record<WorkTaskStatus, WorkTaskStatus[]> = {
-  open: ['accepted', 'in_progress', 'blocked', 'waiting', 'cancelled'],
-  accepted: ['in_progress', 'blocked', 'waiting', 'completed', 'cancelled'],
-  in_progress: ['blocked', 'waiting', 'completed', 'cancelled'],
-  blocked: ['open', 'accepted', 'in_progress', 'waiting', 'cancelled'],
-  waiting: ['accepted', 'in_progress', 'blocked', 'completed', 'cancelled'],
+  open: ['accepted', 'in_progress', 'blocked', 'waiting', 'declined', 'cancelled'],
+  accepted: ['in_progress', 'blocked', 'waiting', 'completed', 'returned', 'cancelled'],
+  in_progress: ['blocked', 'waiting', 'completed', 'returned', 'cancelled'],
+  blocked: ['open', 'accepted', 'in_progress', 'waiting', 'returned', 'cancelled'],
+  waiting: ['accepted', 'in_progress', 'blocked', 'completed', 'returned', 'cancelled'],
+  // Back with whoever gave it: they take it themself or call it off. Handing it to somebody else is `giveWorkTaskTx`.
+  declined: ['accepted', 'cancelled'],
+  returned: ['accepted', 'cancelled'],
   completed: [],
   cancelled: ['open'],
 };
@@ -99,9 +110,14 @@ const VALID_TASK_STATUSES = new Set<WorkTaskStatus>([
   'in_progress',
   'blocked',
   'waiting',
+  'declined',
+  'returned',
   'completed',
   'cancelled',
 ]);
+/** A task that is over: nothing more is done to it. */
+export const isOver = (status: WorkTaskStatus): boolean => status === 'completed' || status === 'cancelled';
+export const MAX_TASK_STEPS = 50;
 
 const PRIORITY_SCORE_BASE: Record<WorkPriority, number> = {
   critical: 90,
@@ -116,6 +132,8 @@ const TASK_STATUS_LABEL_FA: Record<WorkTaskStatus, string> = {
   in_progress: 'در حال انجام',
   blocked: 'مسدود / دارای مانع',
   waiting: 'در انتظار',
+  declined: 'نپذیرفته',
+  returned: 'برگشته',
   completed: 'تکمیل‌شده',
   cancelled: 'لغوشده',
 };
@@ -158,7 +176,7 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function getEffectiveRoleId(db: DatabaseSync, actor: LifecycleActor): {
+export function getEffectiveRoleId(db: DatabaseSync, actor: LifecycleActor): {
   roleId: RoleId;
   policy: UserPolicy | null;
   auth: EffectivePermissionContext;
@@ -407,6 +425,14 @@ export function upsertNotificationTx(
   return { id, created: true };
 }
 
+/** A stored list, read as the program wrote it; anything else reads as an empty one. */
+function storedList<T>(raw: unknown, fits: (entry: T) => boolean): T[] {
+  const list = safeJsonParse<unknown>(typeof raw === 'string' ? raw : '[]', []);
+  return Array.isArray(list) ? (list as T[]).filter((entry) => entry !== null && typeof entry === 'object' && fits(entry)) : [];
+}
+
+const isTaskPersonRole = (role: unknown): role is TaskPersonRole => role === 'collaborator' || role === 'watcher';
+
 function mapTaskRow(
   r: Record<string, unknown>,
   podsMap: Map<string, { id: string; nameFa: string; memberUserIds: string[] }>
@@ -421,6 +447,8 @@ function mapTaskRow(
     creatorName: String(r.creator_name),
     assigneeId: r.assignee_id ? String(r.assignee_id) : undefined,
     assigneeName: r.assignee_name ? String(r.assignee_name) : undefined,
+    givenById: String(r.given_by_id || r.creator_id),
+    givenByName: String(r.given_by_id ? (r.given_by_name ?? '') : r.creator_name),
     podId,
     podName: podId ? podsMap.get(podId)?.nameFa : undefined,
     relatedEntityType: r.related_entity_type ? String(r.related_entity_type) : undefined,
@@ -441,6 +469,8 @@ function mapTaskRow(
     dependencyIds: safeJsonParse<string[]>(r.dependency_ids_json as string, []),
     attachmentRefs: safeJsonParse<string[]>(r.attachment_refs_json as string, []),
     comments: safeJsonParse(r.comments_json as string, []),
+    people: storedList<TaskPerson>(r.people_json, (p) => typeof p.userId === 'string' && isTaskPersonRole(p.role)),
+    steps: storedList<TaskStep>(r.steps_json, (step) => typeof step.id === 'string' && typeof step.title === 'string'),
     history: safeJsonParse<HistoryEvent[]>(r.history_json as string, []),
     createdAtIso: String(r.created_at_iso),
     updatedAtIso: String(r.updated_at_iso),
@@ -507,6 +537,9 @@ export function canViewTask(
   // 4. Direct involvement (creator or assignee)
   if (task.creatorId === actor.userId || task.assigneeId === actor.userId) return true;
 
+  // 4b. On the task as a collaborator or a watcher: the task itself, never more than the task
+  if (task.people.some((p) => p.userId === actor.userId)) return true;
+
   // 5. Explicit Work Pod membership (never leak unassigned tasks globally!)
   if (task.podId && memberPodIds?.has(task.podId)) return true;
 
@@ -518,6 +551,26 @@ export function canViewTask(
   return false;
 }
 
+/**
+ * How somebody stands to a task they may see. Overseeing comes from running the business or from
+ * the task belonging to one's department; being put on a task, or seeing it in a group, is not it.
+ */
+export function taskStanding(task: WorkTask, actor: LifecycleActor, roleId: RoleId) {
+  const on = task.people.find((p) => p.userId === actor.userId);
+  return {
+    mine: task.assigneeId === actor.userId,
+    made: task.creatorId === actor.userId,
+    oversees:
+      roleId === 'admin' || (roleId === 'accountant' && isFinanceOrAuditTask(task)) || (roleId === 'hr' && isPayrollRelatedTask(task)),
+    collaborates: on?.role === 'collaborator',
+    watches: on?.role === 'watcher',
+  };
+}
+
+/**
+ * Whether this person may make this move on the task. The answers to a task (taking it, refusing it,
+ * handing it back) are the receiver's own: nobody gives them for somebody else, whatever their role.
+ */
 export function canActOnTask(
   task: WorkTask,
   actor: LifecycleActor,
@@ -527,27 +580,194 @@ export function canActOnTask(
   memberPodIds?: ReadonlySet<string>
 ): boolean {
   if (!canViewTask(task, actor, roleId, policy, memberPodIds)) return false;
-  if (roleId === 'admin') return true;
-  if (isPayrollRelatedTask(task) && !hasPayrollAccess(roleId, policy)) return false;
-  if (params.reassigning) {
-    return (
-      roleId === 'accountant' ||
-      (roleId === 'hr' && isPayrollRelatedTask(task)) ||
-      task.creatorId === actor.userId ||
-      task.assigneeId === actor.userId
-    );
+  const { mine, made, oversees } = taskStanding(task, actor, roleId);
+  if (params.reassigning) return oversees || made || mine;
+  switch (params.nextStatus) {
+    case 'accepted':
+      return mine || !task.assigneeId;
+    case 'declined':
+    case 'returned':
+      return mine && task.givenById !== actor.userId;
+    case 'cancelled':
+      return oversees || made;
+    case 'open':
+      return mine || made || oversees || !task.assigneeId;
+    default:
+      return mine || oversees || !task.assigneeId;
   }
-  if (params.nextStatus === 'cancelled') {
-    return (
-      roleId === 'accountant' ||
-      (roleId === 'hr' && isPayrollRelatedTask(task)) ||
-      task.creatorId === actor.userId
-    );
+}
+
+/** The moves this person is offered on the task as it stands. */
+export function taskActionsFor(
+  task: WorkTask,
+  actor: LifecycleActor,
+  roleId: RoleId,
+  policy: UserPolicy | null,
+  memberPodIds: ReadonlySet<string>
+): WorkTaskStatus[] {
+  return (TASK_TRANSITIONS[task.status] ?? []).filter((nextStatus) => canActOnTask(task, actor, roleId, policy, { nextStatus }, memberPodIds));
+}
+
+/** A task put on somebody else waits for their answer; the same state on one's own task is just "open". */
+const taskStatusLabel = (task: WorkTask): string =>
+  task.status === 'open' && task.assigneeId && task.assigneeId !== task.givenById ? 'منتظر پذیرش' : TASK_STATUS_LABEL_FA[task.status];
+
+/** The records a task can be about and the program can answer for. */
+const ABOUT_TYPES: ReadonlySet<string> = new Set(['party', 'invoice', 'product']);
+const aboutRef = (type: string | undefined, id: string | undefined): RecordRef | null =>
+  type && id && ABOUT_TYPES.has(type) ? { type: type as RecordRef['type'], id } : null;
+
+/**
+ * The tasks as this reader is given them. What a task is about is named only to somebody who may
+ * see that record now, by the record's name now; anybody else is told that there is one, and
+ * nothing of it. A name kept on the task is never shown for a record the program can ask about.
+ */
+export function forReader(db: DatabaseSync, auth: EffectivePermissionContext, tasks: WorkTask[]): WorkTask[] {
+  const about = (t: WorkTask): boolean => t.relatedEntityType !== undefined && ABOUT_TYPES.has(t.relatedEntityType);
+  if (!tasks.some(about)) return tasks;
+  const refs = tasks.map((t) => aboutRef(t.relatedEntityType, t.relatedEntityId)).filter((ref): ref is RecordRef => ref !== null);
+  const seen = seenRecords(db, auth, refs);
+  return tasks.map((t) => {
+    if (!about(t)) return t;
+    const ref = aboutRef(t.relatedEntityType, t.relatedEntityId);
+    const record = ref ? seen.get(conversationIdOfRecord(ref.type, ref.id)) : undefined;
+    return record
+      ? { ...t, relatedDocLabel: record.label }
+      : { ...t, relatedEntityType: undefined, relatedEntityId: undefined, relatedDocLabel: undefined, relatedHidden: true as const };
+  });
+}
+
+/** One person as the task rules see them. */
+interface TaskViewer {
+  actor: LifecycleActor;
+  roleId: RoleId;
+  policy: UserPolicy | null;
+  memberPodIds: Set<string>;
+}
+type PodsMap = Map<string, { id: string; nameFa: string; memberUserIds: string[] }>;
+
+function taskViewer(db: DatabaseSync, businessId: string, person: Colleague, podsMap: PodsMap): TaskViewer {
+  const actor: LifecycleActor = { userId: person.userId, businessId, name: person.name, role: person.role as UserRole };
+  const { roleId, policy } = getEffectiveRoleId(db, actor);
+  return { actor, roleId, policy, memberPodIds: getActorMemberPodIds(podsMap, person.userId) };
+}
+
+const viewerSees = (task: WorkTask, viewer: TaskViewer): boolean =>
+  canViewTask(task, viewer.actor, viewer.roleId, viewer.policy, viewer.memberPodIds);
+
+/** The colleague a task is being handed to: somebody working here whom the giver has a tie to. */
+function receiverOf(db: DatabaseSync, auth: EffectivePermissionContext, receiverId: string): Colleague {
+  const known = db.prepare('SELECT id FROM users WHERE id = ? AND business_id = ?').get(receiverId, auth.businessId);
+  if (!known) throw new HttpServiceError(400, 'مسئول انتخاب‌شده در این کسب‌وکار یافت نشد.');
+  const person = workingColleague(db, auth.businessId, receiverId);
+  if (!person) throw new HttpServiceError(400, 'این همکار دیگر این‌جا کار نمی‌کند.');
+  if (!givingTie(db, auth, receiverId)) {
+    throw new HttpServiceError(403, 'با این همکار در هیچ گروهی هم‌کار نیستید. وظیفه را به کسی از گروه خودتان بدهید یا از مدیر بخواهید.');
   }
-  if (task.assigneeId && task.assigneeId !== actor.userId && task.creatorId !== actor.userId) {
-    return roleId === 'accountant' || (roleId === 'hr' && isPayrollRelatedTask(task));
+  return person;
+}
+
+/** Nobody is handed a task they will not be able to open. */
+function assertReceiverSees(db: DatabaseSync, task: WorkTask, person: Colleague, podsMap: PodsMap): void {
+  if (!viewerSees(task, taskViewer(db, task.businessId, person, podsMap))) {
+    throw new HttpServiceError(409, `${person.name} این وظیفه را نمی‌بیند. آن را به کسی بدهید که به این بخش دسترسی دارد.`);
   }
-  return true;
+}
+
+/**
+ * The colleague being put on a task as a collaborator or a watcher: somebody working here whom the
+ * adder may give work to, who is not its holder, and who will be able to open it once on it.
+ */
+export function taskPersonFor(
+  db: DatabaseSync,
+  auth: EffectivePermissionContext,
+  by: LifecycleActor,
+  task: WorkTask,
+  userId: string,
+  role: TaskPersonRole,
+  podsMap: PodsMap
+): TaskPerson {
+  const known = db.prepare('SELECT id FROM users WHERE id = ? AND business_id = ?').get(userId, auth.businessId);
+  if (!known) throw new HttpServiceError(400, 'این همکار در این کسب‌وکار یافت نشد.');
+  const person = workingColleague(db, auth.businessId, userId);
+  if (!person) throw new HttpServiceError(400, 'این همکار دیگر این‌جا کار نمی‌کند.');
+  if (task.assigneeId === userId) throw new HttpServiceError(400, `${person.name} مسئول همین وظیفه است.`);
+  if (!givingTie(db, auth, userId)) {
+    throw new HttpServiceError(403, 'با این همکار در هیچ گروهی هم‌کار نیستید. کسی از گروه خودتان را بیفزایید یا از مدیر بخواهید.');
+  }
+  const entry: TaskPerson = { userId, name: person.name, role, addedById: by.userId, addedByName: by.name, addedAtIso: '' };
+  const withThem = { ...task, people: [...task.people.filter((p) => p.userId !== userId), entry] };
+  if (!viewerSees(withThem, taskViewer(db, task.businessId, person, podsMap))) {
+    throw new HttpServiceError(409, `${person.name} این وظیفه را نمی‌بیند. کسی را بیفزایید که به این بخش دسترسی دارد.`);
+  }
+  return entry;
+}
+
+export const TASK_ROLE_FA: Record<TaskPersonRole, string> = { collaborator: 'همکار', watcher: 'پیگیر' };
+
+/** Tells somebody they were put on a task. */
+export const tellPutOnTask = (db: DatabaseSync, task: WorkTask, person: TaskPerson, by: LifecycleActor, podsMap: PodsMap): void =>
+  tellAboutTask(db, task, person.userId, by, podsMap, {
+    title: 'به وظیفه‌ای افزوده شدید',
+    body: `${by.name} شما را ${TASK_ROLE_FA[person.role]} این وظیفه کرد: «${task.title.slice(0, 100)}»`,
+  });
+
+/** What a step is called: trimmed, at least two letters, at most two hundred. */
+export function stepTitleOf(raw: unknown): string {
+  const title = typeof raw === 'string' ? raw.trim().slice(0, 200) : '';
+  if (title.length < 2) throw new HttpServiceError(400, 'نام گام حداقل باید ۲ حرف باشد.');
+  return title;
+}
+
+export function newTaskStep(title: string, by: LifecycleActor, existing: readonly TaskStep[]): TaskStep {
+  if (existing.length >= MAX_TASK_STEPS) throw new HttpServiceError(409, `هر وظیفه تا ${toPersianDigits(MAX_TASK_STEPS)} گام می‌گیرد.`);
+  let id = '';
+  do id = `stp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  while (existing.some((step) => step.id === id));
+  return { id, title, done: false, addedById: by.userId, addedByName: by.name };
+}
+
+/**
+ * Tells somebody about a task they may see. Nothing of a task goes to a person it is closed to, or
+ * to the one who did the thing. `seenAs` is the task as that person last had it, for the one
+ * message that says it was taken from them.
+ */
+export function tellAboutTask(
+  db: DatabaseSync,
+  task: WorkTask,
+  userId: string | undefined,
+  by: LifecycleActor,
+  podsMap: PodsMap,
+  message: { title: string; body: string; severity?: WorkNotification['severity']; seenAs?: WorkTask }
+): void {
+  if (!userId || userId === by.userId) return;
+  const person = workingColleague(db, task.businessId, userId);
+  if (!person || !viewerSees(message.seenAs ?? task, taskViewer(db, task.businessId, person, podsMap))) return;
+  upsertNotificationTx(db, {
+    businessId: task.businessId,
+    userId,
+    category: 'task',
+    severity: message.severity ?? 'info',
+    title: message.title,
+    body: message.body,
+    entityType: 'work_task',
+    entityId: task.id,
+    dedupeKey: `task:${task.id}:${task.history.length}:${userId}`,
+  });
+}
+
+const tellGiven = (db: DatabaseSync, task: WorkTask, by: LifecycleActor, podsMap: PodsMap): void =>
+  tellAboutTask(db, task, task.assigneeId, by, podsMap, {
+    title: 'وظیفه جدید به شما ارجاع شد',
+    body: `${by.name}: «${task.title.slice(0, 100)}»`,
+    severity: task.priority === 'critical' ? 'critical' : task.priority === 'high' ? 'warning' : 'info',
+  });
+
+/** Refused when the caller acted on a task as it no longer is. Says who changed it. */
+function assertTaskAsSeen(task: WorkTask, expectedUpdatedAtIso: string | undefined): void {
+  if (expectedUpdatedAtIso === undefined || expectedUpdatedAtIso === task.updatedAtIso) return;
+  const by = task.history[task.history.length - 1]?.actorName || 'همکار دیگری';
+  throw new HttpServiceError(409, `${by} همین حالا این وظیفه را تغییر داد. آن را دوباره ببینید و بعد تغییر خود را ثبت کنید.`);
 }
 
 function getActorMemberPodIds(
@@ -587,18 +807,166 @@ export function listWorkTasks(
     }
     if (rows.length < PAGE) break;
   }
-  return visible;
+  return forReader(db, ctx?.auth ?? getEffectiveRoleId(db, actor).auth, visible);
 }
 
-/** Whether the person may see this task at all: the rule of their task list, for one task. */
-export function isWorkTaskVisibleTo(db: DatabaseSync, actor: LifecycleActor, taskId: string): boolean {
-  const row = db
-    .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
-    .get(taskId, actor.businessId) as Record<string, unknown> | undefined;
-  if (!row) return false;
-  const { roleId, policy } = getEffectiveRoleId(db, actor);
+/** Those of these tasks the person may see: the rule of their task list, asked for the tasks named. */
+export function visibleWorkTasks(db: DatabaseSync, actor: LifecycleActor, taskIds: readonly string[]): Map<string, WorkTask> {
+  const seen = new Map<string, WorkTask>();
+  if (taskIds.length === 0) return seen;
+  const { roleId, policy, auth } = getEffectiveRoleId(db, actor);
   const podsMap = getPodsMap(db, actor.businessId);
-  return canViewTask(mapTaskRow(row, podsMap), actor, roleId, policy, getActorMemberPodIds(podsMap, actor.userId));
+  const memberPodIds = getActorMemberPodIds(podsMap, actor.userId);
+  const one = db.prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?');
+  for (const id of new Set(taskIds)) {
+    const row = one.get(id, actor.businessId) as Record<string, unknown> | undefined;
+    if (!row) continue;
+    const task = mapTaskRow(row, podsMap);
+    if (canViewTask(task, actor, roleId, policy, memberPodIds)) seen.set(id, task);
+  }
+  return new Map(forReader(db, auth, [...seen.values()]).map((task) => [task.id, task]));
+}
+
+/** Whether the person may see this task at all. */
+export function isWorkTaskVisibleTo(db: DatabaseSync, actor: LifecycleActor, taskId: string): boolean {
+  return visibleWorkTasks(db, actor, [taskId]).has(taskId);
+}
+
+/** One who handed the task on before the last giver: where it goes when it comes back twice. */
+interface Giver {
+  id: string;
+  name: string;
+}
+
+const earlierGiversOf = (row: Record<string, unknown>): Giver[] =>
+  safeJsonParse<Giver[]>(typeof row.earlier_givers_json === 'string' ? row.earlier_givers_json : '[]', []).filter(
+    (g) => g && typeof g.id === 'string' && typeof g.name === 'string'
+  );
+
+/** The task, for somebody who may see it; the chain of people it passed through; and who is asking. */
+export interface LoadedTask {
+  task: WorkTask;
+  earlier: Giver[];
+  podsMap: PodsMap;
+  memberPodIds: Set<string>;
+}
+
+export function loadTaskFor(db: DatabaseSync, actor: LifecycleActor, roleId: RoleId, policy: UserPolicy | null, taskId: string): LoadedTask {
+  const row = db.prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?').get(taskId, actor.businessId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) throw new HttpServiceError(404, 'وظیفه یافت نشد.');
+  const podsMap = getPodsMap(db, actor.businessId);
+  const task = mapTaskRow(row, podsMap);
+  const memberPodIds = getActorMemberPodIds(podsMap, actor.userId);
+  if (!canViewTask(task, actor, roleId, policy, memberPodIds)) {
+    throw new HttpServiceError(403, 'دسترسی به این وظیفه خارج از محدوده مجاز شماست.');
+  }
+  return { task, earlier: earlierGiversOf(row), podsMap, memberPodIds };
+}
+
+/** What a change leaves on the task. A field left out stays as it is; `null` empties it. */
+interface TaskPatch {
+  status?: WorkTaskStatus;
+  assignee?: Giver | null;
+  givenBy?: Giver;
+  earlier?: Giver[];
+  title?: string;
+  description?: string;
+  priority?: WorkPriority;
+  dueDateIso?: string | null;
+  /** A person with no time of adding, or a ticked step with no time of ticking, gets the time of this change. */
+  people?: TaskPerson[];
+  steps?: TaskStep[];
+}
+
+/**
+ * Writes one change with its line of history. The time always moves on, so a stale caller is always
+ * told. Whoever ends up holding the task is no longer among its collaborators and watchers.
+ */
+export function writeTaskChange(
+  db: DatabaseSync,
+  loaded: Pick<LoadedTask, 'task' | 'earlier' | 'podsMap'>,
+  patch: TaskPatch,
+  event: Omit<HistoryEvent, 'atIso'>
+): WorkTask {
+  const { task } = loaded;
+  const nowIso = new Date(Math.max(Date.now(), Date.parse(task.updatedAtIso) + 1 || 0)).toISOString();
+  const status = patch.status ?? task.status;
+  const assignee = patch.assignee === undefined ? (task.assigneeId ? { id: task.assigneeId, name: task.assigneeName ?? '' } : null) : patch.assignee;
+  const givenBy = patch.givenBy ?? { id: task.givenById, name: task.givenByName };
+  const due = patch.dueDateIso === undefined ? (task.dueDateIso ?? null) : patch.dueDateIso;
+  const people = (patch.people ?? task.people)
+    .filter((p) => p.userId !== assignee?.id)
+    .map((p) => (p.addedAtIso ? p : { ...p, addedAtIso: nowIso }));
+  const steps = (patch.steps ?? task.steps).map((step) => (step.done && !step.doneAtIso ? { ...step, doneAtIso: nowIso } : step));
+  db.prepare(
+    `UPDATE work_tasks
+     SET status = ?, assignee_id = ?, assignee_name = ?, given_by_id = ?, given_by_name = ?, earlier_givers_json = ?,
+         title = ?, description = ?, priority = ?, due_date_iso = ?, sla_due_iso = ?, people_json = ?, steps_json = ?,
+         completed_at_iso = ?, history_json = ?, updated_at_iso = ?
+     WHERE id = ? AND business_id = ?`
+  ).run(
+    status,
+    assignee?.id ?? null,
+    assignee?.name ?? null,
+    givenBy.id,
+    givenBy.name,
+    JSON.stringify(patch.earlier ?? loaded.earlier),
+    patch.title ?? task.title,
+    patch.description ?? task.description,
+    patch.priority ?? task.priority,
+    due,
+    due,
+    JSON.stringify(people),
+    JSON.stringify(steps),
+    status === 'completed' ? nowIso : (task.completedAtIso ?? null),
+    JSON.stringify([...task.history, { atIso: nowIso, ...event }]),
+    nowIso,
+    task.id,
+    task.businessId
+  );
+  const row = db.prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?').get(task.id, task.businessId) as Record<string, unknown>;
+  return mapTaskRow(row, loaded.podsMap);
+}
+
+/**
+ * Where a task goes when the one holding it lets go of it: to whoever gave it to them, if that
+ * person still works here and still sees the task; failing that, further back along the people it
+ * passed through. With nobody left it stays with no one on it, open for whoever may take it.
+ */
+function whereItGoesBack(
+  db: DatabaseSync,
+  loaded: Pick<LoadedTask, 'task' | 'earlier' | 'podsMap'>,
+  leavingUserId: string
+): { person: Colleague; givenBy: Giver; earlier: Giver[] } | null {
+  const { task, earlier, podsMap } = loaded;
+  const chain: Giver[] = [...earlier, { id: task.givenById, name: task.givenByName }];
+  for (let at = chain.length - 1; at >= 0; at -= 1) {
+    if (chain[at].id === leavingUserId) continue;
+    const person = workingColleague(db, task.businessId, chain[at].id);
+    if (!person) continue;
+    if (!viewerSees({ ...task, assigneeId: person.userId }, taskViewer(db, task.businessId, person, podsMap))) continue;
+    // Whoever gave it to this person is their giver again; at the root they answer to nobody.
+    const before = chain.slice(0, at);
+    return { person, givenBy: before.length > 0 ? before[before.length - 1] : { id: person.userId, name: person.name }, earlier: before.slice(0, -1) };
+  }
+  return null;
+}
+
+export function auditTask(db: DatabaseSync, actor: LifecycleActor, task: WorkTask, action: string, summary: string, before: unknown, after: unknown): void {
+  insertAuditLogRow(db, {
+    businessId: actor.businessId,
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action,
+    targetType: 'work_task',
+    targetId: task.id,
+    summary,
+    beforeJson: JSON.stringify(before),
+    afterJson: JSON.stringify(after),
+  });
 }
 
 export function createWorkTaskTx(
@@ -617,6 +985,10 @@ export function createWorkTaskTx(
     sensitive?: boolean;
     dueDateIso?: string;
     estimatedHours?: number;
+    /** Collaborators and watchers named with the task, under the rules of adding one later. */
+    people?: Array<{ userId: string; role: TaskPersonRole }>;
+    /** The steps of the work, in order. */
+    steps?: string[];
   }
 ): { task: WorkTask } {
   return runInTransaction(db, () => {
@@ -625,14 +997,24 @@ export function createWorkTaskTx(
       throw new HttpServiceError(400, 'عنوان وظیفه حداقل باید ۲ کاراکتر باشد.');
     }
 
-    const { roleId, policy } = getEffectiveRoleId(db, actor);
+    const { roleId, policy, auth } = getEffectiveRoleId(db, actor);
     if (policy && !policy.active) {
       throw new HttpServiceError(403, 'حساب کاربری غیرفعال است.');
     }
 
+    // What the task is about. A record the program knows is checked against its maker's own rights
+    // and named by the program when it is read; anything else keeps the words its maker typed.
+    const relatedType = input.relatedEntityType ? String(input.relatedEntityType).trim().slice(0, 60) : '';
+    const relatedId = input.relatedEntityId ? String(input.relatedEntityId).trim().slice(0, 100) : '';
+    const known = ABOUT_TYPES.has(relatedType);
+    if (known) {
+      const ref = aboutRef(relatedType, relatedId);
+      if (!ref || !seenRecord(db, auth, ref)) throw new HttpServiceError(404, 'سندی که وظیفه درباره‌اش است پیدا نشد.');
+    }
+    const typedLabel = !known && input.relatedDocLabel ? String(input.relatedDocLabel).trim().slice(0, 140) : '';
+
     const isPayrollTask =
-      input.relatedEntityType === 'payroll_run' ||
-      isSensitiveHrEvent(`${title} ${input.description ?? ''} ${input.relatedDocLabel ?? ''}`);
+      relatedType === 'payroll_run' || isSensitiveHrEvent(`${title} ${input.description ?? ''} ${typedLabel}`);
     if (isPayrollTask && !hasPayrollAccess(roleId, policy)) {
       throw new HttpServiceError(403, 'مجوز ایجاد وظیفه مرتبط با حقوق و دستمزد را ندارید.');
     }
@@ -648,20 +1030,27 @@ export function createWorkTaskTx(
       }
     }
 
-    const usersMap = getUsersMap(db, actor.businessId);
-    let assigneeId: string | undefined;
-    let assigneeName: string | undefined;
-    if (input.assigneeId && String(input.assigneeId).trim()) {
-      const target = usersMap.get(String(input.assigneeId).trim());
-      if (!target) {
-        throw new HttpServiceError(400, 'مسئول انتخاب‌شده در این کسب‌وکار یافت نشد.');
+    // A task is put in a group only by somebody who writes there: its members will all see it.
+    let podId: string | undefined;
+    const askedPod = input.podId ? String(input.podId).trim() : '';
+    if (askedPod) {
+      const access = spaceAccessFor(db, auth, askedPod);
+      if (!access.found) throw new HttpServiceError(404, 'گروه پیدا نشد.');
+      if (access.archived) throw new HttpServiceError(403, 'این گروه بسته شده است و وظیفه تازه نمی‌گیرد.');
+      if (!access.mayPost && !access.mayManage) {
+        throw new HttpServiceError(403, 'در این گروه فقط می‌خوانید. وظیفه را در گروهی بگذارید که در آن می‌نویسید.');
       }
-      assigneeId = target.id;
-      assigneeName = target.name;
+      podId = askedPod;
     }
 
+    const receiver = input.assigneeId && String(input.assigneeId).trim() ? receiverOf(db, auth, String(input.assigneeId).trim()) : null;
+
+    if (input.steps !== undefined && !Array.isArray(input.steps)) throw new HttpServiceError(400, 'گام‌های وظیفه باید یک فهرست باشد.');
+    const steps: TaskStep[] = [];
+    for (const raw of input.steps ?? []) steps.push(newTaskStep(stepTitleOf(raw), actor, steps));
+    if (input.people !== undefined && !Array.isArray(input.people)) throw new HttpServiceError(400, 'همکاران و پیگیران وظیفه باید یک فهرست باشد.');
+
     const podsMap = getPodsMap(db, actor.businessId);
-    const podId = input.podId && podsMap.has(String(input.podId)) ? String(input.podId) : undefined;
     const priority: WorkPriority =
       input.priority && VALID_PRIORITIES.has(input.priority) ? input.priority : 'medium';
     const dueDateIso = sanitizeIsoDate(input.dueDateIso);
@@ -680,11 +1069,12 @@ export function createWorkTaskTx(
     db.prepare(
       `INSERT INTO work_tasks (
         id, business_id, title, description, creator_id, creator_name,
-        assignee_id, assignee_name, pod_id, related_entity_type, related_entity_id,
+        assignee_id, assignee_name, given_by_id, given_by_name, earlier_givers_json,
+        pod_id, related_entity_type, related_entity_id,
         related_doc_label, scope_warehouse_id, priority, sensitive, due_date_iso,
         sla_due_iso, status, estimated_hours, completed_at_iso, dependency_ids_json,
-        attachment_refs_json, comments_json, history_json, created_at_iso, updated_at_iso
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, '[]', '[]', '[]', ?, ?, ?)`
+        attachment_refs_json, comments_json, steps_json, history_json, created_at_iso, updated_at_iso
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, '[]', '[]', '[]', ?, ?, ?, ?)`
     ).run(
       id,
       actor.businessId,
@@ -692,12 +1082,14 @@ export function createWorkTaskTx(
       String(input.description ?? '').trim().slice(0, 1500),
       actor.userId,
       actor.name,
-      assigneeId ?? null,
-      assigneeName ?? null,
+      receiver?.userId ?? null,
+      receiver?.name ?? null,
+      actor.userId,
+      actor.name,
       podId ?? null,
-      input.relatedEntityType ? String(input.relatedEntityType).slice(0, 60) : null,
-      input.relatedEntityId ? String(input.relatedEntityId).slice(0, 100) : null,
-      input.relatedDocLabel ? String(input.relatedDocLabel).slice(0, 140) : null,
+      relatedType || null,
+      relatedId || null,
+      typedLabel || null,
       scopeWarehouseId ?? null,
       priority,
       input.sensitive ? 1 : 0,
@@ -706,23 +1098,28 @@ export function createWorkTaskTx(
       typeof input.estimatedHours === 'number' && Number.isFinite(input.estimatedHours) && input.estimatedHours >= 0
         ? input.estimatedHours
         : null,
+      JSON.stringify(steps),
       JSON.stringify(history),
       nowIso,
       nowIso
     );
 
-    if (assigneeId && assigneeId !== actor.userId) {
-      upsertNotificationTx(db, {
-        businessId: actor.businessId,
-        userId: assigneeId,
-        category: 'task',
-        severity: priority === 'critical' ? 'critical' : priority === 'high' ? 'warning' : 'info',
-        title: 'وظیفه جدید به شما ارجاع شد',
-        body: `${actor.name}: «${title.slice(0, 100)}»`,
-        entityType: 'work_task',
-        entityId: id,
-        dedupeKey: `task_assigned:${id}:${assigneeId}`,
-      });
+    const row = db
+      .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
+      .get(id, actor.businessId) as Record<string, unknown>;
+    const task = mapTaskRow(row, podsMap);
+    if (receiver) {
+      assertReceiverSees(db, task, receiver, podsMap);
+      tellGiven(db, task, actor, podsMap);
+    }
+    for (const named of input.people ?? []) {
+      if (!isTaskPersonRole(named?.role)) throw new HttpServiceError(400, 'جایگاه هر نفر روی وظیفه «همکار» یا «پیگیر» است.');
+      const person = { ...taskPersonFor(db, auth, actor, task, String(named.userId ?? '').trim(), named.role, podsMap), addedAtIso: nowIso };
+      task.people = [...task.people.filter((p) => p.userId !== person.userId), person];
+    }
+    if (task.people.length > 0) {
+      db.prepare('UPDATE work_tasks SET people_json = ? WHERE id = ? AND business_id = ?').run(JSON.stringify(task.people), id, actor.businessId);
+      for (const person of task.people) tellPutOnTask(db, task, person, actor, podsMap);
     }
 
     insertAuditLogRow(db, {
@@ -733,13 +1130,85 @@ export function createWorkTaskTx(
       action: 'ایجاد وظیفه',
       targetType: 'work_task',
       targetId: id,
-      summary: `وظیفه «${title}»${assigneeName ? ` برای ${assigneeName}` : ''} ایجاد شد`,
+      summary: `وظیفه «${title}»${receiver ? ` برای ${receiver.name}` : ''} ایجاد شد`,
     });
 
-    const row = db
-      .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
-      .get(id, actor.businessId) as Record<string, unknown>;
-    return { task: mapTaskRow(row, podsMap) };
+    return { task: forReader(db, auth, [task])[0] };
+  });
+}
+
+/** Hands the task to another person under the giving rules. It lands before them to answer. */
+function giveLoadedTask(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  who: { roleId: RoleId; policy: UserPolicy | null; auth: EffectivePermissionContext },
+  loaded: LoadedTask,
+  params: { assigneeId: string; note?: string; expectedUpdatedAtIso?: string }
+): WorkTask {
+  const { task, earlier, podsMap, memberPodIds } = loaded;
+  if (isOver(task.status)) throw new HttpServiceError(409, 'وظیفه تمام‌شده یا لغوشده به کسی سپرده نمی‌شود.');
+  if (!canActOnTask(task, actor, who.roleId, who.policy, { nextStatus: 'open', reassigning: true }, memberPodIds)) {
+    throw new HttpServiceError(403, 'سپردن این وظیفه با سازنده، مسئول فعلی یا مدیر است.');
+  }
+  assertTaskAsSeen(task, params.expectedUpdatedAtIso);
+  const receiverId = String(params.assigneeId ?? '').trim();
+  if (!receiverId) throw new HttpServiceError(400, 'همکاری که وظیفه به او سپرده می‌شود را انتخاب کنید.');
+  if (receiverId === task.assigneeId) throw new HttpServiceError(400, 'این وظیفه همین حالا با همین همکار است.');
+  const receiver = receiverOf(db, who.auth, receiverId);
+  assertReceiverSees(db, { ...task, assigneeId: receiver.userId }, receiver, podsMap);
+
+  // Handing on one's own task keeps the way back to whoever gave it; anybody else starts the way afresh.
+  const holding = task.assigneeId === actor.userId;
+  const nextEarlier = !holding ? [] : task.givenById === actor.userId ? earlier : [...earlier, { id: task.givenById, name: task.givenByName }];
+  const note = params.note ? String(params.note).trim().slice(0, 400) : '';
+  const given = writeTaskChange(
+    db,
+    loaded,
+    {
+      status: 'open',
+      assignee: { id: receiver.userId, name: receiver.name },
+      givenBy: { id: actor.userId, name: actor.name },
+      earlier: nextEarlier,
+    },
+    {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: `سپرد به ${receiver.name}`,
+      fromState: task.status,
+      toState: 'open',
+      reason: note || undefined,
+    }
+  );
+  tellGiven(db, given, actor, podsMap);
+  if (task.assigneeId !== receiver.userId) {
+    tellAboutTask(db, given, task.assigneeId, actor, podsMap, {
+      title: `${actor.name} وظیفه را به ${receiver.name} سپرد`,
+      body: `«${task.title.slice(0, 100)}»`,
+      seenAs: task,
+    });
+  }
+  auditTask(
+    db,
+    actor,
+    task,
+    'سپردن وظیفه',
+    `وظیفه «${task.title}» به ${receiver.name} سپرده شد${note ? ` (${note})` : ''}`,
+    { status: task.status, assigneeId: task.assigneeId },
+    { status: 'open', assigneeId: receiver.userId }
+  );
+  return given;
+}
+
+export function giveWorkTaskTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  params: { taskId: string; assigneeId: string; note?: string; expectedUpdatedAtIso?: string }
+): { task: WorkTask } {
+  return runInTransaction(db, () => {
+    const who = getEffectiveRoleId(db, actor);
+    if (who.policy && !who.policy.active) throw new HttpServiceError(403, 'حساب کاربری غیرفعال است.');
+    const loaded = loadTaskFor(db, actor, who.roleId, who.policy, params.taskId);
+    return { task: forReader(db, who.auth, [giveLoadedTask(db, actor, who, loaded, params)])[0] };
   });
 }
 
@@ -752,129 +1221,310 @@ export function transitionWorkTaskStatusTx(
     reason?: string;
     assigneeId?: string;
     dueDateIso?: string;
+    /** What the caller last saw of the task. Given, a change made meanwhile refuses this one. */
+    expectedUpdatedAtIso?: string;
   }
 ): { task: WorkTask } {
   return runInTransaction(db, () => {
-    const { roleId, policy } = getEffectiveRoleId(db, actor);
+    const who = getEffectiveRoleId(db, actor);
+    const { roleId, policy, auth } = who;
     if (policy && !policy.active) {
       throw new HttpServiceError(403, 'حساب کاربری غیرفعال است.');
     }
 
-    const row = db
-      .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
-      .get(params.taskId, actor.businessId) as Record<string, unknown> | undefined;
-    if (!row) {
-      throw new HttpServiceError(404, 'وظیفه یافت نشد.');
+    const loaded = loadTaskFor(db, actor, roleId, policy, params.taskId);
+    const { task, podsMap, memberPodIds } = loaded;
+
+    // Naming a new person here is handing the task on: the same rules, the same result.
+    if (params.assigneeId && params.assigneeId !== task.assigneeId) {
+      const given = giveLoadedTask(db, actor, who, loaded, {
+        assigneeId: params.assigneeId,
+        note: params.reason,
+        expectedUpdatedAtIso: params.expectedUpdatedAtIso,
+      });
+      return { task: forReader(db, auth, [given])[0] };
     }
 
-    const podsMap = getPodsMap(db, actor.businessId);
-    const task = mapTaskRow(row, podsMap);
-
-    const isReassigning = Boolean(params.assigneeId && params.assigneeId !== task.assigneeId);
-    const memberPodIds = getActorMemberPodIds(podsMap, actor.userId);
-    if (!canViewTask(task, actor, roleId, policy, memberPodIds)) {
-      throw new HttpServiceError(403, 'دسترسی به این وظیفه خارج از محدوده مجاز شماست.');
-    }
-    if (
-      !canActOnTask(
-        task,
-        actor,
-        roleId,
-        policy,
-        { nextStatus: params.nextStatus, reassigning: isReassigning },
-        memberPodIds
-      )
-    ) {
+    const nextStatus = params.nextStatus;
+    if (!canActOnTask(task, actor, roleId, policy, { nextStatus }, memberPodIds)) {
       throw new HttpServiceError(403, 'شما مجوز انجام این تغییر روی این وظیفه را ندارید.');
     }
 
-    if (!VALID_TASK_STATUSES.has(params.nextStatus)) {
+    if (!VALID_TASK_STATUSES.has(nextStatus)) {
       throw new HttpServiceError(400, 'وضعیت درخواستی معتبر نیست.');
     }
+    assertTaskAsSeen(task, params.expectedUpdatedAtIso);
 
-    if (params.nextStatus !== task.status) {
+    if (nextStatus !== task.status) {
       const allowedNext = TASK_TRANSITIONS[task.status] ?? [];
-      if (!allowedNext.includes(params.nextStatus)) {
+      if (!allowedNext.includes(nextStatus)) {
         throw new HttpServiceError(
           400,
-          `تغییر وضعیت وظیفه از «${TASK_STATUS_LABEL_FA[task.status]}» به «${TASK_STATUS_LABEL_FA[params.nextStatus]}» مجاز نیست.`
+          `تغییر وضعیت وظیفه از «${TASK_STATUS_LABEL_FA[task.status]}» به «${TASK_STATUS_LABEL_FA[nextStatus]}» مجاز نیست.`
         );
       }
     }
 
+    const openSteps = task.steps.filter((step) => !step.done).length;
+    if (nextStatus === 'completed' && task.status !== 'completed' && openSteps > 0) {
+      throw new HttpServiceError(
+        409,
+        `${toPersianDigits(openSteps)} گام از این وظیفه هنوز انجام نشده است. گام‌ها را انجام‌شده بزنید یا بردارید و بعد وظیفه را تمام کنید.`
+      );
+    }
+
     const reason = params.reason ? String(params.reason).trim().slice(0, 400) : '';
-    if (params.nextStatus === 'cancelled' && reason.length < 2) {
+    if (nextStatus === 'cancelled' && reason.length < 2) {
       throw new HttpServiceError(400, 'برای لغو وظیفه، ثبت دلیل الزامی است.');
     }
-    if (params.nextStatus === 'blocked' && reason.length < 2) {
+    if (nextStatus === 'blocked' && reason.length < 2) {
       throw new HttpServiceError(400, 'برای ثبت وضعیت مسدود، توضیح مانع الزامی است.');
     }
-
-    let nextAssigneeId = task.assigneeId;
-    let nextAssigneeName = task.assigneeName;
-    if (params.assigneeId && params.assigneeId !== task.assigneeId) {
-      const usersMap = getUsersMap(db, actor.businessId);
-      const target = usersMap.get(params.assigneeId);
-      if (!target) {
-        throw new HttpServiceError(400, 'مسئول جدید در این کسب‌وکار یافت نشد.');
-      }
-      nextAssigneeId = target.id;
-      nextAssigneeName = target.name;
+    if (nextStatus === 'declined' && reason.length < 2) {
+      throw new HttpServiceError(400, 'بنویسید چرا این وظیفه را نمی‌پذیرید تا دهنده‌اش بداند.');
+    }
+    if (nextStatus === 'returned' && reason.length < 2) {
+      throw new HttpServiceError(400, 'بنویسید چرا وظیفه را برمی‌گردانید تا دهنده‌اش بداند.');
     }
 
-    const nextDue = params.dueDateIso !== undefined ? sanitizeIsoDate(params.dueDateIso) : task.dueDateIso;
-    const nowIso = new Date().toISOString();
-    const completedAtIso = params.nextStatus === 'completed' ? nowIso : task.completedAtIso;
+    const patch: TaskPatch = { status: nextStatus };
+    if (params.dueDateIso !== undefined) patch.dueDateIso = sanitizeIsoDate(params.dueDateIso) ?? null;
+    let action = nextStatus !== task.status ? `تغییر وضعیت به ${TASK_STATUS_LABEL_FA[nextStatus]}` : 'به‌روزرسانی وظیفه';
+    const givingBack = nextStatus !== task.status && (nextStatus === 'declined' || nextStatus === 'returned');
+    const taking = !task.assigneeId && (nextStatus === 'accepted' || nextStatus === 'in_progress');
 
-    const historyEvent: HistoryEvent = {
-      atIso: nowIso,
+    if (givingBack) {
+      // It goes back to whoever gave it. With nobody to take it back, it stays open with no one on it.
+      const back = whereItGoesBack(db, loaded, actor.userId);
+      action = nextStatus === 'declined' ? 'نپذیرفت' : 'برگرداند';
+      if (back) {
+        patch.assignee = { id: back.person.userId, name: back.person.name };
+        patch.givenBy = back.givenBy;
+        patch.earlier = back.earlier;
+      } else {
+        patch.status = 'open';
+        patch.assignee = null;
+        patch.givenBy = { id: task.creatorId, name: task.creatorName };
+        patch.earlier = [];
+      }
+    } else if (taking) {
+      patch.assignee = { id: actor.userId, name: actor.name };
+      action = 'برداشت';
+    }
+
+    const updated = writeTaskChange(db, loaded, patch, {
       actorId: actor.userId,
       actorName: actor.name,
-      action:
-        params.nextStatus !== task.status
-          ? `تغییر وضعیت به ${TASK_STATUS_LABEL_FA[params.nextStatus]}`
-          : 'به‌روزرسانی وظیفه',
+      action,
       fromState: task.status,
-      toState: params.nextStatus,
+      toState: patch.status,
       reason: reason || undefined,
-    };
-    const nextHistory = [...task.history, historyEvent];
-
-    db.prepare(
-      `UPDATE work_tasks
-       SET status = ?, assignee_id = ?, assignee_name = ?, due_date_iso = ?,
-           completed_at_iso = ?, history_json = ?, updated_at_iso = ?
-       WHERE id = ? AND business_id = ?`
-    ).run(
-      params.nextStatus,
-      nextAssigneeId ?? null,
-      nextAssigneeName ?? null,
-      nextDue ?? null,
-      completedAtIso ?? null,
-      JSON.stringify(nextHistory),
-      nowIso,
-      task.id,
-      actor.businessId
-    );
-
-    insertAuditLogRow(db, {
-      businessId: actor.businessId,
-      userId: actor.userId,
-      userName: actor.name,
-      userRole: actor.role,
-      action: 'تغییر وضعیت وظیفه',
-      targetType: 'work_task',
-      targetId: task.id,
-      summary: `وظیفه «${task.title}»: ${TASK_STATUS_LABEL_FA[task.status]} ← ${TASK_STATUS_LABEL_FA[params.nextStatus]}${reason ? ` (${reason})` : ''}`,
-      beforeJson: JSON.stringify({ status: task.status, assigneeId: task.assigneeId }),
-      afterJson: JSON.stringify({ status: params.nextStatus, assigneeId: nextAssigneeId, reason }),
     });
 
-    const updated = db
-      .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
-      .get(task.id, actor.businessId) as Record<string, unknown>;
-    return { task: mapTaskRow(updated, podsMap) };
+    const named = `«${task.title.slice(0, 100)}»`;
+    if (givingBack) {
+      tellAboutTask(db, updated, updated.assigneeId, actor, podsMap, {
+        title: `${actor.name} وظیفه را ${nextStatus === 'declined' ? 'نپذیرفت' : 'برگرداند'}`,
+        body: `${named}: ${reason}`,
+        severity: 'warning',
+      });
+    } else if (nextStatus === 'completed' && task.status !== 'completed') {
+      for (const userId of new Set([task.givenById, task.creatorId, ...task.people.map((p) => p.userId)])) {
+        tellAboutTask(db, updated, userId, actor, podsMap, { title: `${actor.name} وظیفه را انجام داد`, body: named });
+      }
+    } else if (nextStatus === 'cancelled' && task.status !== 'cancelled') {
+      for (const userId of new Set([task.assigneeId, ...task.people.map((p) => p.userId)])) {
+        tellAboutTask(db, updated, userId, actor, podsMap, {
+          title: `${actor.name} وظیفه را لغو کرد`,
+          body: `${named}: ${reason}`,
+          severity: 'warning',
+        });
+      }
+    }
+
+    auditTask(
+      db,
+      actor,
+      task,
+      'تغییر وضعیت وظیفه',
+      `وظیفه «${task.title}»: ${TASK_STATUS_LABEL_FA[task.status]} ← ${TASK_STATUS_LABEL_FA[updated.status]}${reason ? ` (${reason})` : ''}`,
+      { status: task.status, assigneeId: task.assigneeId },
+      { status: updated.status, assigneeId: updated.assigneeId, reason }
+    );
+
+    return { task: forReader(db, auth, [updated])[0] };
   });
+}
+
+/** What a task says is changed by its maker or by whoever runs the business. */
+export const mayEditTaskWords = (task: WorkTask, actor: LifecycleActor, auth: EffectivePermissionContext): boolean =>
+  task.creatorId === actor.userId || (auth.active && auth.permissions.includes('system.org.manage'));
+
+const FA_AND = ' و ';
+/** «عنوان، شرح و موعد» */
+const listFa = (parts: string[]): string =>
+  parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join('، ')}${FA_AND}${parts[parts.length - 1]}`;
+
+/**
+ * Changes what a task says: its title, description, priority and due date. For its maker and for
+ * whoever runs the business. The caller says what they last saw, so that two people changing the
+ * same task do not silently overwrite each other.
+ */
+export function updateWorkTaskTx(
+  db: DatabaseSync,
+  actor: LifecycleActor,
+  params: {
+    taskId: string;
+    title?: string;
+    description?: string;
+    priority?: WorkPriority;
+    dueDateIso?: string | null;
+    expectedUpdatedAtIso?: string;
+  }
+): { task: WorkTask } {
+  return runInTransaction(db, () => {
+    const { roleId, policy, auth } = getEffectiveRoleId(db, actor);
+    if (policy && !policy.active) throw new HttpServiceError(403, 'حساب کاربری غیرفعال است.');
+    const loaded = loadTaskFor(db, actor, roleId, policy, params.taskId);
+    const { task, podsMap } = loaded;
+    if (!mayEditTaskWords(task, actor, auth)) {
+      throw new HttpServiceError(403, 'نوشته وظیفه را سازنده آن یا مدیر کسب‌وکار تغییر می‌دهد.');
+    }
+    if (isOver(task.status)) throw new HttpServiceError(409, 'وظیفه تمام‌شده یا لغوشده تغییر نمی‌کند.');
+    assertTaskAsSeen(task, params.expectedUpdatedAtIso ?? '');
+
+    const patch: TaskPatch = {};
+    const changed: string[] = [];
+    if (params.title !== undefined) {
+      const title = String(params.title).trim().slice(0, 140);
+      if (title.length < 2) throw new HttpServiceError(400, 'عنوان وظیفه حداقل باید ۲ کاراکتر باشد.');
+      if (title !== task.title) {
+        patch.title = title;
+        changed.push('عنوان');
+      }
+    }
+    if (params.description !== undefined) {
+      const description = String(params.description).trim().slice(0, 1500);
+      if (description !== task.description) {
+        patch.description = description;
+        changed.push('شرح');
+      }
+    }
+    if (params.priority !== undefined) {
+      if (!VALID_PRIORITIES.has(params.priority)) throw new HttpServiceError(400, 'اولویت انتخاب‌شده درست نیست.');
+      if (params.priority !== task.priority) {
+        patch.priority = params.priority;
+        changed.push('اولویت');
+      }
+    }
+    if (params.dueDateIso !== undefined) {
+      const due = params.dueDateIso === null || params.dueDateIso === '' ? null : (sanitizeIsoDate(params.dueDateIso) ?? undefined);
+      if (due === undefined) throw new HttpServiceError(400, 'تاریخ موعد درست نیست.');
+      if (due !== (task.dueDateIso ?? null)) {
+        patch.dueDateIso = due;
+        changed.push('موعد');
+      }
+    }
+    if (changed.length === 0) return { task: forReader(db, auth, [task])[0] };
+
+    // New words must not turn the task into one its maker could not have made, or its holder cannot open.
+    const next: WorkTask = { ...task, title: patch.title ?? task.title, description: patch.description ?? task.description };
+    if (isPayrollRelatedTask(next) && !hasPayrollAccess(roleId, policy)) {
+      throw new HttpServiceError(403, 'مجوز ایجاد وظیفه مرتبط با حقوق و دستمزد را ندارید.');
+    }
+    const holder = task.assigneeId ? workingColleague(db, task.businessId, task.assigneeId) : null;
+    if (holder) assertReceiverSees(db, next, holder, podsMap);
+
+    const updated = writeTaskChange(db, loaded, patch, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: `تغییر ${listFa(changed)}`,
+      fromState: task.status,
+      toState: task.status,
+    });
+    tellAboutTask(db, updated, task.assigneeId, actor, podsMap, {
+      title: `${actor.name} وظیفه را تغییر داد`,
+      body: `«${updated.title.slice(0, 100)}»: ${listFa(changed)}`,
+    });
+    auditTask(
+      db,
+      actor,
+      task,
+      'تغییر وظیفه',
+      `وظیفه «${updated.title}»: تغییر ${listFa(changed)}`,
+      { title: task.title, priority: task.priority, dueDateIso: task.dueDateIso },
+      { title: updated.title, priority: updated.priority, dueDateIso: updated.dueDateIso }
+    );
+    return { task: forReader(db, auth, [updated])[0] };
+  });
+}
+
+/**
+ * When an account is turned off, what the person was doing does not stay with somebody who will
+ * not come back: each unfinished task goes back to whoever gave it, and a task with nobody to go
+ * back to stays open with no one on it. Runs inside the change that turns the account off.
+ */
+export function handBackTasksOf(db: DatabaseSync, actor: LifecycleActor, person: { id: string; name: string }): number {
+  const unfinished = "business_id = ? AND status NOT IN ('completed', 'cancelled')";
+  const rows = db.prepare(`SELECT * FROM work_tasks WHERE ${unfinished} AND assignee_id = ?`).all(actor.businessId, person.id) as Array<
+    Record<string, unknown>
+  >;
+  const podsMap = getPodsMap(db, actor.businessId);
+  const reason = `حساب ${person.name} خاموش شد`;
+  // Nor do they stay among the collaborators and watchers of work that is still going on.
+  const onRows = db.prepare(`SELECT * FROM work_tasks WHERE ${unfinished} AND instr(people_json, ?) > 0`).all(actor.businessId, person.id) as Array<
+    Record<string, unknown>
+  >;
+  for (const row of onRows) {
+    const task = mapTaskRow(row, podsMap);
+    if (!task.people.some((p) => p.userId === person.id)) continue;
+    writeTaskChange(
+      db,
+      { task, earlier: earlierGiversOf(row), podsMap },
+      { people: task.people.filter((p) => p.userId !== person.id) },
+      { actorId: actor.userId, actorName: actor.name, action: `${person.name} را از وظیفه برداشت`, fromState: task.status, toState: task.status, reason }
+    );
+  }
+  for (const row of rows) {
+    const task = mapTaskRow(row, podsMap);
+    const loaded = { task, earlier: earlierGiversOf(row), podsMap };
+    const back = whereItGoesBack(db, loaded, person.id);
+    const updated = writeTaskChange(
+      db,
+      loaded,
+      back
+        ? { status: 'returned', assignee: { id: back.person.userId, name: back.person.name }, givenBy: back.givenBy, earlier: back.earlier }
+        : { status: 'open', assignee: null, givenBy: { id: task.creatorId, name: task.creatorName }, earlier: [] },
+      {
+        actorId: actor.userId,
+        actorName: actor.name,
+        action: back ? 'برگشت' : 'بی‌مسئول ماند',
+        fromState: task.status,
+        toState: back ? 'returned' : 'open',
+        reason,
+      }
+    );
+    if (back) {
+      tellAboutTask(db, updated, back.person.userId, actor, podsMap, {
+        title: 'وظیفه به شما برگشت',
+        body: `«${task.title.slice(0, 100)}»: ${reason}`,
+        severity: 'warning',
+      });
+    }
+  }
+  return rows.length;
+}
+
+/** What the new-task sheet is told: who this person may hand a task to, and the groups they may put one in. */
+export function taskSetup(db: DatabaseSync, actor: LifecycleActor): TaskSetup {
+  const { auth } = getEffectiveRoleId(db, actor);
+  if (!auth.active) return { people: [], groups: [] };
+  return {
+    people: taskReceivers(db, auth),
+    groups: readableSpaces(db, auth)
+      .filter((space) => space.mayPost)
+      .map((space) => ({ id: space.id, name: spaceNameOf(db, auth.businessId, space.id) })),
+  };
 }
 
 function mapHandoffRow(
@@ -1362,8 +2012,8 @@ export function listWorkApprovals(db: DatabaseSync, actor: LifecycleActor, ctx?:
       requesterName: h.creatorName,
       whyAssignedFa:
         h.assignedToUserId === actor.userId
-          ? 'مستقیماً به شما در اتاق همکاری تحویل شده است'
-          : `ارجاع فعال در اتاق همکاری «${h.podName}»`,
+          ? 'مستقیماً به شما در گروه تحویل شده است'
+          : `ارجاع فعال در گروه «${h.podName}»`,
       amountRial: h.amountRial,
       impactSummaryFa: h.amountRial ? formatToman(h.amountRial) : 'کنترل و تطبیق عملیاتی بدون تغییر مستقیم دفتر کل',
       policyCompatible: evalRes.allowed && !selfBlocked,
@@ -2430,6 +3080,7 @@ export function getWorkCenterInbox(
   const usersMap = getUsersMap(db, actor.businessId);
   const warehousesMap = getWarehousesMap(db, actor.businessId);
   const podsMap = getPodsMap(db, actor.businessId);
+  const memberPodIds = getActorMemberPodIds(podsMap, actor.userId);
   const readCtx: InboxReadCtx = { roleId, policy, auth, usersMap, podsMap };
 
   let tasks: WorkTask[] = [];
@@ -2490,10 +3141,10 @@ export function getWorkCenterInbox(
       priorityReasonFa: reasonFa,
       dueDateIso: t.dueDateIso,
       createdAtIso: t.createdAtIso,
-      statusLabelFa: TASK_STATUS_LABEL_FA[t.status],
+      statusLabelFa: taskStatusLabel(t),
       statusKey: t.status,
-      needsAction: t.status !== 'completed' && t.status !== 'cancelled' && (assignedToMe || !t.assigneeId),
-      allowedActions: TASK_TRANSITIONS[t.status] ?? [],
+      needsAction: !isOver(t.status) && (assignedToMe || !t.assigneeId),
+      allowedActions: taskActionsFor(t, actor, roleId, policy, memberPodIds),
       sensitivity: t.sensitive ? 'high' : 'normal',
       orgScope: t.scopeWarehouseId
         ? warehousesMap.get(t.scopeWarehouseId)?.name ?? t.scopeWarehouseId
@@ -2574,8 +3225,8 @@ export function getWorkCenterInbox(
       sourceModule: 'WorkPodHandoff',
       sourceRecordId: h.id,
       title: h.titleFa,
-      shortDescription: `${h.podName} · ${h.creatorName} ← ${h.assigneeName ?? 'اعضای غرفه'}`,
-      currentOwnerName: h.assigneeName ?? 'اعضای غرفه',
+      shortDescription: `${h.podName} · ${h.creatorName} ← ${h.assigneeName ?? 'اعضای گروه'}`,
+      currentOwnerName: h.assigneeName ?? 'اعضای گروه',
       senderName: h.creatorName,
       priority: h.priority,
       priorityScore: score,

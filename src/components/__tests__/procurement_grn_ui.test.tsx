@@ -234,7 +234,8 @@ describe('procurement goods receipt UI', () => {
     renderProcurement(fetchMock);
     fireEvent.click(await screen.findByRole('button', { name: 'آزادسازی سالم' }));
     expect((await screen.findByRole('alert')).textContent).toContain('شماره لات را وارد کنید.');
-    expect(scrolled.mock.instances[0]).toBe(screen.getByRole('alert'));
+    // The page scrolls after it has drawn the refusal, so the scroll can come a moment after the alert is found.
+    await waitFor(() => expect(scrolled.mock.instances[0]).toBe(screen.getByRole('alert')));
     fireEvent.change(screen.getByLabelText('شماره لات'), { target: { value: 'L-7' } });
     fireEvent.change(screen.getByLabelText('تاریخ انقضا'), { target: { value: '2029-05-01' } });
     fireEvent.click(screen.getByRole('button', { name: 'آزادسازی سالم' }));

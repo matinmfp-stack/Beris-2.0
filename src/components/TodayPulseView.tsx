@@ -64,6 +64,10 @@ import { DetailSections, type DetailSectionInput } from './os/DetailSections.tsx
 import { PagedItems } from './os/ListPager.tsx';
 import { SaleCreditLine } from './os/SaleCreditLine.tsx';
 import { CalmHome } from './home/CalmHome.tsx';
+import { invoiceConfirmPermissions } from '../engine/authorization.ts';
+import { COPIES_CHANGED, copyStore } from '../lib/invoiceCopies.ts';
+import { roleDesk, waitingForMe, type DeskActionId, type WaitingRow } from '../lib/roleDesk.ts';
+import { getPermissionsForRole } from '../navigation/navigationRegistry.ts';
 
 export type QuickActionKind =
   | 'sale'
@@ -73,7 +77,10 @@ export type QuickActionKind =
   | 'scan'
   | 'party'
   | 'product'
-  | 'task';
+  | 'task'
+  | 'sale_return'
+  | 'purchase_return'
+  | 'check';
 
 interface TodayPulseViewProps {
   workspace: WorkspaceSnapshot;
@@ -81,6 +88,10 @@ interface TodayPulseViewProps {
   userName: string;
   activeRoleId: RoleId;
   onOpenPillar: (pillar: 'workflow' | 'finance_people' | 'command', subTarget?: string) => void;
+  /** Opens the sale prices left to look at after a dearer purchase; given where that can be answered. */
+  onOpenPriceReviews?: () => void;
+  /** Opens the stock counts that wait for an approval or came back. */
+  onOpenStockCounts?: () => void;
   onOpenQuickScan: () => void;
   onOpenNewSale: () => void;
   onOpenAdvisor: () => void;
@@ -127,6 +138,9 @@ const QUICK_ACTION_ICONS: Record<QuickActionKind, typeof FileText> = {
   party: UserPlus,
   product: Package,
   task: CreditCard,
+  sale_return: FileText,
+  purchase_return: ShoppingBag,
+  check: CreditCard,
 };
 
 export function TodayPulseView({
@@ -135,6 +149,8 @@ export function TodayPulseView({
   userName,
   activeRoleId,
   onOpenPillar,
+  onOpenPriceReviews,
+  onOpenStockCounts,
   onOpenQuickScan,
   onOpenNewSale,
   onOpenAdvisor,
@@ -367,6 +383,42 @@ export function TodayPulseView({
     return actions.filter((action) => !action.permission || permissions.has(action.permission));
   }, [activeRoleId, activeOrganization, permissions]);
 
+  // ── this person's own desk ──
+  const desk = useMemo(
+    () => roleDesk(activeRoleId, (permission) => (activeOrganization ? permissions.has(permission) : getPermissionsForRole(activeRoleId).has(permission))),
+    [activeRoleId, activeOrganization, permissions]
+  );
+  const [halfWritten, setHalfWritten] = useState(0);
+  useEffect(() => {
+    const count = () => setHalfWritten(copyStore({ businessId: workspace.business?.id, userId: currentUserId })?.list().length ?? 0);
+    count();
+    window.addEventListener(COPIES_CHANGED, count);
+    return () => window.removeEventListener(COPIES_CHANGED, count);
+  }, [workspace.business?.id, currentUserId]);
+  const waiting = useMemo(() => {
+    const auth = workspace.authContext;
+    const held = workspace.heldDrafts;
+    return waitingForMe({
+      invoices: workspace.invoices,
+      userId: currentUserId,
+      // The server has already run the posting check for every draft this person sees (limit, warehouse, second person).
+      mayConfirm: (draft) => !!auth && !held?.[draft.id] && invoiceConfirmPermissions(draft.type).some((permission) => auth.permissions.includes(permission)),
+      halfWritten,
+      priceReviews: onOpenPriceReviews ? workspace.priceReviews?.length : 0,
+      stockCounts: workspace.stockCounts,
+    });
+  }, [workspace.invoices, workspace.authContext, workspace.heldDrafts, workspace.priceReviews, workspace.stockCounts, onOpenPriceReviews, currentUserId, halfWritten]);
+  const handleDeskAction = (id: DeskActionId) => {
+    if (id === 'stock') onOpenPillar('workflow', 'inventory');
+    else handleTriggerQuickAction(id);
+  };
+  const handleOpenWaiting = (row: WaitingRow) => {
+    if (row.open === 'resume') handleTriggerQuickAction('sale');
+    else if (row.open === 'prices') onOpenPriceReviews?.();
+    else if (row.open === 'counts') (onOpenStockCounts ?? (() => onOpenPillar('workflow', 'inventory')))();
+    else onOpenPillar('workflow', row.open);
+  };
+
   const handleTriggerQuickAction = (kind: QuickActionKind) => {
     if (onQuickAction) {
       onQuickAction(kind);
@@ -410,34 +462,21 @@ export function TodayPulseView({
         <GlassCard as="section" className="girih-subtle-bg p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-                <span>{isEn ? formatDate(today) : jalaliDateLabel(today)}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {activeWorkspaceDef
-                    ? isEn
-                      ? activeWorkspaceDef.labelEn
-                      : activeWorkspaceDef.labelFa
-                    : roleTitle}
+              <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--text-secondary)]">
+                {/* Joined by commas: a dot beside a Persian number reads as a zero. */}
+                <span className="tabular-nums">
+                  {[
+                    isEn ? formatDate(today) : jalaliLongLabel(today),
+                    activeWorkspaceDef ? (isEn ? activeWorkspaceDef.labelEn : activeWorkspaceDef.labelFa) : roleTitle,
+                    isSolo ? '' : inShift ? t('در شیفت کاری', 'On shift') : t('خارج از شیفت', 'Off shift'),
+                  ]
+                    .filter(Boolean)
+                    .join(isEn ? ', ' : '، ')}
                 </span>
-                {!isSolo && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5" />
-                      {inShift ? t('در شیفت کاری', 'On shift') : t('خارج از شیفت', 'Off shift')}
-                    </span>
-                  </>
-                )}
               </div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
                 {isEn ? 'Welcome back' : getPersianGreeting()}، {userName}
               </h1>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                {isMobileViewport
-                  ? t('عملیات اصلی نقش شما، بدون منوها و گزارش‌های اضافی.', 'Your essential role-based actions, without extra menus or reports.')
-                  : t('نمای ساده برای انجام سریع کارهای روزمره.', 'A focused view for completing everyday work quickly.')}
-              </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <button
@@ -461,21 +500,18 @@ export function TodayPulseView({
           </div>
         </GlassCard>
 
-        <section aria-label={t('عملیات سریع', 'Quick actions')} className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <h2 className="text-sm font-bold">{t('عملیات سریع', 'Quick actions')}</h2>
-            <span className="text-[12px] text-[var(--text-secondary)]">
-              {t('ویژه نقش شما', 'For your role')}
-            </span>
-          </div>
+        {/* The same desk as on a wide screen: the buttons of this person's job, then what waits for them. */}
+        {desk.actions.length > 0 && (
+        <section aria-label={t('کارهای من', 'My work')} className="space-y-2.5">
+          <h2 className="px-1 text-sm font-bold">{t('کارهای من', 'My work')}</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-            {quickActions.slice(0, 4).map((act) => {
-              const Icon = QUICK_ACTION_ICONS[act.id];
+            {desk.actions.map((act) => {
+              const Icon = act.id === 'stock' ? Package : QUICK_ACTION_ICONS[act.id];
               return (
                 <button
                   key={act.id}
                   type="button"
-                  onClick={() => handleTriggerQuickAction(act.id)}
+                  onClick={() => handleDeskAction(act.id)}
                   className="field-mode-action min-h-[76px] px-3 py-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--brand-primary)]/45 hover:bg-[var(--brand-primary-soft)]/35 text-start flex items-center gap-3 cursor-pointer transition-colors"
                 >
                   <span className="w-10 h-10 rounded-xl bg-[var(--brand-primary-soft)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
@@ -489,6 +525,23 @@ export function TodayPulseView({
             })}
           </div>
         </section>
+        )}
+        {waiting.length > 0 && (
+          <GlassCard as="section" className="space-y-1.5" aria-label={t('منتظر من', 'Waiting for me')}>
+            <h2 className="text-sm font-bold">{t('منتظر من', 'Waiting for me')}</h2>
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {waiting.map((row) => (
+                <button key={row.id} type="button" onClick={() => handleOpenWaiting(row)} className="flex w-full min-h-[48px] items-center justify-between gap-3 py-2 text-start cursor-pointer">
+                  <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5">
+                    <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${row.tone === 'warn' ? 'bg-[var(--status-danger)]' : row.tone === 'act' ? 'bg-[var(--status-warning)]' : 'bg-[var(--text-tertiary)]'}`} />
+                    {isEn ? row.textEn : row.textFa}
+                  </span>
+                  <ArrowIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          </GlassCard>
+        )}
 
         <WorkspaceDashboardView
           workspace={workspace}
@@ -1533,7 +1586,10 @@ export function TodayPulseView({
           formatMoney={formatMoney}
           onOpenTarget={onOpenPillar}
           onOpenAllAttention={() => onOpenPillar('workflow', 'approvals')}
-          onScan={onOpenQuickScan}
+          desk={desk}
+          waiting={waiting}
+          onDeskAction={handleDeskAction}
+          onOpenWaiting={handleOpenWaiting}
           onInspectKpi={(kpi) => setInspector({ kind: 'kpi', kpi })}
           onInspectInsight={(insight) => setInspector({ kind: 'insight', insight })}
         />

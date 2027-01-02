@@ -4,7 +4,7 @@ import { QuestionDialog } from './QuestionDialog.tsx';
 
 const FIRST_FIELD = 'input:not([disabled]):not([type="hidden"]):not([type="file"]), select:not([disabled]), textarea:not([disabled])';
 /** On a phone a focused field opens the keyboard over the form, so there the form itself takes the focus. */
-const hasKeyboard = () => typeof window.matchMedia !== 'function' || window.matchMedia('(pointer: fine)').matches;
+export const hasKeyboard = () => typeof window.matchMedia !== 'function' || window.matchMedia('(pointer: fine)').matches;
 
 interface FormDialog {
   /** For the element that is the dialog, next to its `aria-label`. */
@@ -26,6 +26,7 @@ export function useFormDialog({
   onClose,
   busy = false,
   reading = false,
+  kept = false,
 }: {
   open: boolean;
   panelRef: RefObject<HTMLElement | null>;
@@ -33,23 +34,32 @@ export function useFormDialog({
   busy?: boolean;
   /** For reading, not for writing: it closes without a question and no field is entered at once. */
   reading?: boolean;
+  /** What was written is kept somewhere it can be taken up again, so closing loses nothing and asks nothing. */
+  kept?: boolean;
 }): FormDialog {
   const [asking, setAsking] = useState(false);
   const written = useRef(false);
+  // Where the keyboard was when the dialog opened is read as it opens, before anything inside takes the focus:
+  // a search field that enters itself runs before this hook's own effect, and the place to return to was lost.
+  const wasOpen = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  if (open && !wasOpen.current) opener.current = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  wasOpen.current = open;
 
   useFocusTrap(panelRef, open);
 
   useEffect(() => {
     const panel = panelRef.current;
     if (!open || !panel) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const now = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const before = opener.current && !panel.contains(opener.current) && opener.current.isConnected ? opener.current : now;
     written.current = false;
     const onWrite = () => {
       written.current = true;
     };
     panel.addEventListener('input', onWrite);
     panel.addEventListener('change', onWrite);
-    if (!panel.contains(before)) {
+    if (!panel.contains(now)) {
       ((!reading && hasKeyboard() && panel.querySelector<HTMLElement>(FIRST_FIELD)) || panel).focus({ preventScroll: true });
     }
     return () => {
@@ -62,9 +72,9 @@ export function useFormDialog({
 
   const requestClose = useCallback(() => {
     if (busy) return;
-    if (written.current && !reading) setAsking(true);
+    if (written.current && !reading && !kept) setAsking(true);
     else onClose();
-  }, [busy, reading, onClose]);
+  }, [busy, reading, kept, onClose]);
 
   useEffect(() => {
     if (!open) return;

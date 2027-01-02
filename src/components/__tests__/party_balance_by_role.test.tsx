@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computePartyBalances } from '../../engine/accounting.ts';
 import type { JournalEntry, Party } from '../../engine/types.ts';
@@ -32,12 +32,17 @@ describe('SAL-01: what a person is told about a balance', () => {
     show(parties, { partyBalances: computePartyBalances(parties, [], [], [owed('p1', 25_000_000)], '2026-02-01') });
     expect(screen.getAllByText('بدهکار به شما').length).toBeGreaterThan(0);
     expect(screen.queryByText('تسویه')).toBeNull();
+    // The page of the party says the same as its row.
+    fireEvent.click(screen.getByRole('button', { name: 'کلینیک' }));
+    expect(within(screen.getByRole('region', { name: 'کلینیک' })).getByText('بدهکار به شما')).toBeTruthy();
+    expect(screen.queryByText('تسویه')).toBeNull();
   });
 
   it('says a balance is not shown instead of calling the account settled', () => {
+    // One who has suppliers only is on their list without choosing it.
     show([party('p1', 'پخش البرز', 'supplier')], { partyBalances: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندگان' }));
-    expect(screen.getAllByText('مانده برای نقش شما نمایش داده نمی‌شود').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'پخش البرز' }));
+    expect(within(screen.getByRole('region', { name: 'پخش البرز' })).getByText('مانده برای نقش شما نمایش داده نمی‌شود')).toBeTruthy();
     expect(screen.queryByText('تسویه')).toBeNull();
     expect(screen.queryByText(/امتیاز ریسک/)).toBeNull();
     expect(screen.queryByText(/باقی‌مانده:/)).toBeNull();

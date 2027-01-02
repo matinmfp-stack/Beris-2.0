@@ -36,6 +36,7 @@ import { GlassCard } from './os/GlassPrimitives.tsx';
 import { IdentityAvatar } from './os/IdentityAvatar.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
+import { quickStepFor } from '../lib/taskSteps.ts';
 import type { WorkTaskStatus } from '../types/workCenter.ts';
 import type { QuickActionKind } from './TodayPulseView.tsx';
 
@@ -245,7 +246,7 @@ export function MyDeskView({
       !bundle.inShift && t('خارج از ساعت شیفت', 'Outside shift'),
     ]
       .filter(Boolean)
-      .join(' · ') || t('شیفت، میانبرها، مسئولیت‌ها و سررسیدها', 'Shift, shortcuts, responsibilities and schedule');
+      .join(isEn ? ', ' : '، ') || t('شیفت، میانبرها، مسئولیت‌ها و سررسیدها', 'Shift, shortcuts, responsibilities and schedule');
 
   return (
     <div className="space-y-5">
@@ -472,7 +473,7 @@ export function MyDeskView({
                 <span>{t('هدف فروش ماهانه و پورسانت فردی', 'Monthly Sales Target & Commission')}</span>
               </span>
               <span className="text-[var(--text-secondary)]">
-                {fmtNum(bundle.performance.targetPct ?? 0)}% · {formatToman(bundle.performance.confirmedSalesRial ?? 0)} / {formatToman(bundle.performance.monthlyTargetRial)}
+                {fmtNum(bundle.performance.targetPct ?? 0)}{isEn ? '%, ' : '٪، '}{formatToman(bundle.performance.confirmedSalesRial ?? 0)} {t('از', 'of')} {formatToman(bundle.performance.monthlyTargetRial)}
               </span>
             </div>
             <progress
@@ -577,7 +578,7 @@ export function MyDeskView({
                   >
                     <div className="font-medium text-[var(--text-primary)]">{ev.titleFa}</div>
                     <div className="text-[12px] text-[var(--text-secondary)]">
-                      {ev.timeLabelFa} · {ev.categoryFa}
+                      {ev.timeLabelFa}، {ev.categoryFa}
                     </div>
                   </button>
                 ))}
@@ -626,7 +627,7 @@ export function MyDeskView({
                 onClick={onOpenPods}
                 className="text-xs font-medium text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <span>{t('همه غرفه‌ها', 'All Pods')}</span>
+                <span>{t('همهٔ گروه‌ها', 'All groups')}</span>
                 <ArrowIcon className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -729,27 +730,18 @@ export function MyDeskView({
                             {t('رد / اختلاف', 'Dispute')}
                           </button>
                         )}
-                        {task.workTask && !task.isCompleted && onTransitionTask ? (
+                        {task.workTask && !task.isCompleted && onTransitionTask && quickStepFor(task.workTask, currentUserId) ? (
                           <button
                             type="button"
                             disabled={busyId === task.workTask.id}
-                            onClick={() =>
-                              handleAdvanceWorkTask(
-                                task.workTask!.id,
-                                task.workTask!.status === 'open' || task.workTask!.status === 'accepted'
-                                  ? 'in_progress'
-                                  : 'completed'
-                              )
-                            }
+                            onClick={() => handleAdvanceWorkTask(task.workTask!.id, quickStepFor(task.workTask!, currentUserId)!.next)}
                             className={`min-h-[32px] px-3 rounded-lg text-[12px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                              task.workTask.status === 'open' || task.workTask.status === 'accepted'
-                                ? 'border border-[var(--border-hairline)] text-[var(--brand-ink)] hover:bg-[var(--bg-surface-muted)]'
-                                : 'bg-[var(--brand-primary)] text-white'
+                              quickStepFor(task.workTask, currentUserId)!.primary
+                                ? 'bg-[var(--brand-primary)] text-white'
+                                : 'border border-[var(--border-hairline)] text-[var(--brand-ink)] hover:bg-[var(--bg-surface-muted)]'
                             }`}
                           >
-                            {task.workTask.status === 'open' || task.workTask.status === 'accepted'
-                              ? t('شروع انجام', 'Start')
-                              : t('تکمیل وظیفه', 'Complete')}
+                            {quickStepFor(task.workTask, currentUserId)!.label}
                           </button>
                         ) : task.handoffItem && task.nextStage && task.nextStageLabelFa ? (
                           <button
@@ -848,6 +840,23 @@ export function MyDeskView({
             </button>
           )}
 
+          {/* What this person sent and somebody else posts: to know, not to do. */}
+          {bundle.sentForApproval && (
+            <button
+              type="button"
+              onClick={() => handleNavigate('workflow', bundle.sentForApproval!.place)}
+              className="w-full min-h-[48px] rounded-xl bg-[var(--bg-surface-muted)] px-3.5 py-2.5 flex items-center justify-between gap-3 text-start text-xs font-semibold text-[var(--text-primary)] cursor-pointer hover:bg-[var(--brand-primary-soft)] transition-colors"
+            >
+              <span className="tabular-nums">
+                {t(
+                  `${fmtNum(bundle.sentForApproval.count)} فاکتور فرستاده‌اید که منتظر تأیید است`,
+                  `${fmtNum(bundle.sentForApproval.count)} invoice(s) you sent are waiting for approval`
+                )}
+              </span>
+              <ArrowIcon className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            </button>
+          )}
+
           {/* Approvals with explicit permission gate */}
           {bundle.approvals.length === 0 ? (
             <div className="py-4 text-center text-xs text-[var(--text-secondary)]">
@@ -863,7 +872,7 @@ export function MyDeskView({
                         {app.subjectFa}
                       </div>
                       <div className="text-[12px] text-[var(--text-secondary)]">
-                        {app.requesterLabelFa} · {app.statusFa}
+                        {app.requesterLabelFa}، {app.statusFa}
                       </div>
                     </div>
                     {typeof app.amountRial === 'number' && (
@@ -908,7 +917,7 @@ export function MyDeskView({
                 onClick={onOpenPods}
                 className="text-[12px] font-semibold text-[var(--brand-primary)] hover:underline cursor-pointer whitespace-nowrap"
               >
-                {t('مدیریت در غرفه‌ها', 'Open Pods')}
+                {t('دیدن در گروه‌ها', 'Open groups')}
               </button>
             </div>
           )}

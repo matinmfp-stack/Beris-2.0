@@ -193,6 +193,17 @@ describe('ask your data', () => {
     expect(card().textContent).not.toMatch(/[۰-۹]٬[۰-۹]{3} تومان/);
   });
 
+  it('starts from the questions of the job the desk belongs to, and still only from what the person may see', () => {
+    show({ prefer: ['low_stock', 'stock_value', 'purchases'] });
+    const ready = () => within(screen.getByRole('group', { name: 'پرسش‌های آماده' })).getAllByRole('button').map((button) => button.textContent);
+    expect(ready().slice(0, 3)).toEqual(['کالاهای رو به اتمام', 'ارزش موجودی انبار', 'خرید این ماه']);
+    expect((screen.getByRole('textbox') as HTMLInputElement).placeholder).toContain('کالاهای رو به اتمام');
+    cleanup();
+    // A keeper without sight of what goods cost is not offered the value of the stock.
+    show({ prefer: ['low_stock', 'stock_value', 'purchases'], access: { wholeBusiness: false, cost: false } });
+    expect(ready().slice(0, 2)).toEqual(['کالاهای رو به اتمام', 'خرید این ماه']);
+  });
+
   it('keeps the further questions behind one quiet control', () => {
     show();
     const more = screen.getByRole('button', { name: 'پرسش‌های بیشتر' });

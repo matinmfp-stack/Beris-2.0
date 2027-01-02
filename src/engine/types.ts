@@ -1,3 +1,4 @@
+import type { PriceChange } from './priceRule.ts';
 import type { PurchaseProductMatchCandidate } from './purchaseMatching.ts';
 export type UserRole = 'owner' | 'accountant' | 'warehouse' | 'salesperson' | 'buyer' | 'hr' | 'restricted';
 export type AppLanguage = 'fa' | 'en';
@@ -194,6 +195,49 @@ export interface Product {
 export interface PartyMergePreview {
   suggestedPrimaryId: string;
   files: Array<{ id: string; name: string; createdAt: string; documents: Array<{ kindFa: string; count: number }> }>;
+}
+
+/** Goods bought for more than they cost before: the two facts a person needs to decide about the sale price. */
+export interface PriceReview {
+  id: string;
+  productId: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  /** What a unit cost when the sale price was last looked at: the purchase price last answered for, else the average. */
+  costBeforeRial: number;
+  /** What a unit cost in the latest purchase. */
+  boughtAtRial: number;
+  createdAtIso: string;
+}
+
+/** A stock count worth more than its counter may correct alone. It waits for someone who may approve a correction. */
+export interface HeldStockCount {
+  id: string;
+  warehouseId: string;
+  warehouseName: string;
+  countedBy: string;
+  countedByName: string;
+  notes: string;
+  createdAt: string;
+  /** `sent_back` is shown to the counter only, with the words it came back with. */
+  status: 'waiting' | 'sent_back';
+  returnNote?: string;
+  returnedByName?: string;
+  /** The reader counted it. */
+  mine: boolean;
+  /** The reader may post it or send it back. */
+  mayDecide: boolean;
+  rows: HeldStockCountRow[];
+}
+
+export interface HeldStockCountRow {
+  productId: string;
+  name: string;
+  unit: string;
+  /** What the program held at the moment the row was counted. */
+  bookQty: number;
+  countedQty: number;
+  countedAt: string;
 }
 
 export interface ProductSupplierLink {
@@ -461,6 +505,8 @@ export interface InvoiceRecord extends ComputedInvoice {
   issueDateIso: string;
   dueDateIso: string;
   notes?: string;
+  /** A sale under the price list: which rows, by how much, and the reason its seller wrote. Set by the server. */
+  priceChange?: PriceChange;
   createdBy: string;
   createdAt: string;
   confirmedAt?: string;

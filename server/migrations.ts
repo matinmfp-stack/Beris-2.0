@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { repairPlaceholderWarehousePolicies } from './policyRepair.ts';
 import { ensureAiAssistantConversationSchema } from './services/aiConversationService.ts';
+import { keyAllMessages } from './services/messageSearchText.ts';
 
 export interface Migration {
   id: number;
@@ -1990,6 +1991,320 @@ export const MIGRATIONS: Migration[] = [
            VALUES (?, ?, 'system', 'سیستم', 'system', 'لغو تطبیق صورت‌حساب بانکی', 'bank_statement', ?, ?, ?)`
         ).run(`aud_mig060_${s.id}`, s.business_id, s.id, `سند تسویهٔ این ردیف (${s.payment_id}) پیش‌تر برگردانده شده بود؛ ردیف بانکی دوباره آمادهٔ تطبیق است.`, now);
       }
+    },
+  },
+  {
+    // A purchase that cost more than the goods did before leaves a question for whoever sets prices. One open row for a product.
+    id: 61,
+    name: '061_price_reviews',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS price_reviews (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          product_id TEXT NOT NULL,
+          invoice_id TEXT NOT NULL,
+          invoice_number TEXT NOT NULL,
+          cost_before_rial INTEGER NOT NULL,
+          bought_at_rial INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          settled_at TEXT,
+          settled_by TEXT,
+          outcome TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_price_reviews_open ON price_reviews(business_id, product_id) WHERE settled_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_price_reviews_invoice ON price_reviews(business_id, invoice_id);
+      `);
+    },
+  },
+  {
+    // A count worth more than its counter may correct alone waits here for the owner. Rows are closed, never deleted.
+    id: 62,
+    name: '062_stock_count_requests',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS stock_count_requests (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          warehouse_id TEXT NOT NULL,
+          counted_by TEXT NOT NULL,
+          counted_by_name TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          rows_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'waiting',
+          created_at TEXT NOT NULL,
+          settled_at TEXT,
+          settled_by TEXT,
+          settled_by_name TEXT,
+          settle_note TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_stock_count_requests_open ON stock_count_requests(business_id, status);
+      `);
+    },
+  },
+  {
+    // A work group gets a kind, a purpose, and its people in rows of their own, each with a place in the group
+    // (manager, member, follower). The list of ids in the group's own row stays for the older screens and is
+    // kept in step by the one service that changes who is in a group. A person who leaves keeps their row, closed.
+    id: 63,
+    name: '063_work_spaces',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE work_pods ADD COLUMN kind TEXT NOT NULL DEFAULT 'team';
+        ALTER TABLE work_pods ADD COLUMN purpose TEXT NOT NULL DEFAULT '';
+        ALTER TABLE work_pods ADD COLUMN linked_type TEXT;
+        ALTER TABLE work_pods ADD COLUMN linked_id TEXT;
+        ALTER TABLE work_pods ADD COLUMN created_by_user_id TEXT;
+        ALTER TABLE work_pods ADD COLUMN archived_at_iso TEXT;
+        ALTER TABLE work_pods ADD COLUMN archived_by_user_id TEXT;
+        CREATE TABLE IF NOT EXISTS work_space_members (
+          space_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member',
+          added_by_user_id TEXT,
+          added_at_iso TEXT NOT NULL,
+          removed_at_iso TEXT,
+          removed_by_user_id TEXT,
+          PRIMARY KEY (space_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_work_space_members_user ON work_space_members(business_id, user_id, removed_at_iso);
+      `);
+      // Groups made before this: their people come from the old list, and only those who are of the business.
+      const pods = db.prepare('SELECT id, business_id, member_user_ids_json, created_at FROM work_pods').all() as Array<{
+        id: string; business_id: string; member_user_ids_json: string; created_at: string;
+      }>;
+      const isColleague = db.prepare('SELECT 1 FROM users WHERE id = ? AND business_id = ?');
+      const add = db.prepare(
+        `INSERT OR IGNORE INTO work_space_members (space_id, business_id, user_id, role, added_at_iso) VALUES (?, ?, ?, 'member', ?)`
+      );
+      for (const pod of pods) {
+        let ids: unknown = [];
+        try {
+          ids = JSON.parse(pod.member_user_ids_json);
+        } catch {
+          ids = [];
+        }
+        for (const id of Array.isArray(ids) ? ids : []) {
+          if (typeof id === 'string' && isColleague.get(id, pod.business_id)) add.run(pod.id, pod.business_id, id, pod.created_at);
+        }
+      }
+    },
+  },
+  {
+    // A group made from a suggestion remembers which one, so a suggestion that was taken, or taken and then
+    // closed, is not offered again.
+    id: 64,
+    name: '064_work_space_origin',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE work_pods ADD COLUMN origin_key TEXT;
+        CREATE INDEX IF NOT EXISTS idx_work_pods_origin ON work_pods(business_id, origin_key);
+      `);
+    },
+  },
+  {
+    // What people say to each other in a work group. Chat is not the audit log: its writer can change a
+    // message or take it back, and the earlier text is kept beside it. Each message has a running number
+    // in its conversation, and each person has the number of the last one they have seen.
+    id: 65,
+    name: '065_conversations',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS conversations (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          space_id TEXT,
+          last_seq INTEGER NOT NULL DEFAULT 0,
+          last_message_at_iso TEXT,
+          created_at_iso TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_space ON conversations(business_id, space_id) WHERE space_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'text',
+          author_user_id TEXT,
+          body TEXT NOT NULL DEFAULT '',
+          reply_to_seq INTEGER,
+          mentions_json TEXT NOT NULL DEFAULT '[]',
+          event_json TEXT,
+          client_key TEXT,
+          created_at_iso TEXT NOT NULL,
+          edited_at_iso TEXT,
+          removed_at_iso TEXT,
+          UNIQUE (conversation_id, seq)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_messages_key
+          ON conversation_messages(conversation_id, author_user_id, client_key) WHERE client_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS conversation_message_revisions (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          replaced_at_iso TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_revisions_message ON conversation_message_revisions(message_id, replaced_at_iso);
+        CREATE TABLE IF NOT EXISTS conversation_reads (
+          conversation_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          last_read_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at_iso TEXT NOT NULL,
+          PRIMARY KEY (conversation_id, user_id)
+        );
+      `);
+    },
+  },
+  {
+    // Work OS stage C: files that go with a message (pictures, recordings, papers). A file arrives in
+    // pieces, so a broken connection loses one piece and not the file; it belongs to one message, and
+    // is handed out only to whoever may read that message. Its bytes are kept here, beside its row:
+    // no name that a sender chose ever becomes a path on the disk.
+    id: 66,
+    name: '066_conversation_files',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS collab_files (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          message_id TEXT,
+          position INTEGER NOT NULL DEFAULT 0,
+          uploader_user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          mime TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL DEFAULT 'file',
+          voice INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER,
+          chunk_count INTEGER NOT NULL,
+          sha256 TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          client_key TEXT,
+          created_at_iso TEXT NOT NULL,
+          completed_at_iso TEXT,
+          attached_at_iso TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_collab_files_message ON collab_files(message_id) WHERE message_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_collab_files_waiting ON collab_files(business_id, uploader_user_id) WHERE message_id IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_collab_files_key
+          ON collab_files(conversation_id, uploader_user_id, client_key) WHERE client_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS collab_file_chunks (
+          file_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          idx INTEGER NOT NULL,
+          bytes BLOB NOT NULL,
+          PRIMARY KEY (file_id, idx)
+        );
+      `);
+    },
+  },
+  {
+    // What two or a few colleagues write to each other. It has no group: its readers are the people
+    // listed for it, and nobody else, whatever their role. The same people have one conversation.
+    id: 67,
+    name: '067_direct_conversations',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE conversations ADD COLUMN member_key TEXT;
+        ALTER TABLE conversations ADD COLUMN created_by_user_id TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_direct ON conversations(business_id, member_key) WHERE kind = 'direct';
+        CREATE TABLE IF NOT EXISTS conversation_members (
+          conversation_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          added_at_iso TEXT NOT NULL,
+          PRIMARY KEY (conversation_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_members_user ON conversation_members(business_id, user_id);
+      `);
+    },
+  },
+  {
+    // Work OS stage C: what readers put on a message. A reaction and a pin are the conversation's own
+    // and seen by all its readers. A bookmark is one person's: it has a user_id and is read by that
+    // person alone, so it is kept apart from the other two.
+    id: 68,
+    name: '068_message_marks',
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS conversation_reactions (
+          message_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          emoji TEXT NOT NULL,
+          created_at_iso TEXT NOT NULL,
+          PRIMARY KEY (message_id, user_id, emoji)
+        );
+        CREATE TABLE IF NOT EXISTS conversation_pins (
+          message_id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          pinned_by_user_id TEXT NOT NULL,
+          pinned_at_iso TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversation_pins_conversation ON conversation_pins(conversation_id, pinned_at_iso);
+        CREATE TABLE IF NOT EXISTS conversation_bookmarks (
+          user_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          business_id TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          created_at_iso TEXT NOT NULL,
+          PRIMARY KEY (user_id, message_id)
+        );
+      `);
+    },
+  },
+  {
+    // Searching what was said. Each message keeps, beside its text, the form its words are found by
+    // (one way of writing each letter and digit, no spaces), with the names of its files. It is made
+    // from the message and says nothing the message does not; a message that is taken back keeps none.
+    id: 69,
+    name: '069_message_search_text',
+    run: (db) => {
+      db.exec("ALTER TABLE conversation_messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''");
+      keyAllMessages(db);
+    },
+  },
+  {
+    // Taking a message to the conversation it belongs in. The message keeps, beside itself, where it
+    // was and who moved it; and each earlier text of a message keeps the conversation it was said in,
+    // so that it is read (and put in a backup) by the people of that place only. Nothing until a
+    // message is moved: an earlier text with no place was said where its message is.
+    id: 70,
+    name: '070_moved_messages',
+    run: (db) => {
+      db.exec('ALTER TABLE conversation_messages ADD COLUMN moved_json TEXT');
+      db.exec('ALTER TABLE conversation_message_revisions ADD COLUMN conversation_id TEXT');
+    },
+  },
+  {
+    // Who put a task on the one doing it. A task that is refused or handed back goes to this person,
+    // who is not always its maker once a task has been handed on. Empty on older tasks: their maker.
+    id: 71,
+    name: '071_task_giver',
+    run: (db) => {
+      db.exec('ALTER TABLE work_tasks ADD COLUMN given_by_id TEXT');
+      db.exec('ALTER TABLE work_tasks ADD COLUMN given_by_name TEXT');
+      // The people it passed through before the last giver, oldest first: the way back for a task handed on twice.
+      db.exec("ALTER TABLE work_tasks ADD COLUMN earlier_givers_json TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
+  {
+    // The people on a task besides its holder (collaborators help do it, watchers follow it), and
+    // the work cut into steps. Both live on the task's own row, so one change of a task is one write
+    // and every reader of the row has them.
+    id: 72,
+    name: '072_task_people_and_steps',
+    run: (db) => {
+      db.exec("ALTER TABLE work_tasks ADD COLUMN people_json TEXT NOT NULL DEFAULT '[]'");
+      db.exec("ALTER TABLE work_tasks ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'");
     },
   },
 ];

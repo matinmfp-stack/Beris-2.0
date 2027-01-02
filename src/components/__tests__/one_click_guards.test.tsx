@@ -79,7 +79,8 @@ afterEach(() => {
 describe('stock buttons', () => {
   const catalogue = (over: Partial<Parameters<typeof ProductCatalogView>[0]> = {}) => (
     <ProductCatalogView
-      workspace={workspaceWith({ products: [product], productSuppliers: [supplierLink] })}
+      // A person who works with purchase prices: the one who is offered the supplier buttons.
+      workspace={workspaceWith({ products: [product], productSuppliers: [supplierLink], authContext: { active: true, businessId: 'biz_1', userId: 'usr_1', permissions: [], scopes: { costPriceAllowed: true, customerScope: 'all' } } })}
       searchQuery=""
       onOrderRestock={vi.fn()}
       onAddProduct={vi.fn()}
@@ -92,8 +93,10 @@ describe('stock buttons', () => {
     />
   );
 
-  it('turn a double click on +1 in the list into one adjustment', async () => {
+  it('turn a double click on +1 in the sheet beside the list into one adjustment', async () => {
     const { save, finish } = pendingSave();
+    // The sheet of the chosen product is drawn where there is room for it.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
     render(catalogue({ onAdjustStock: save }));
     clickTwice(screen.getByRole('button', { name: 'افزایش موجودی چای' }));
     expect(save).toHaveBeenCalledTimes(1);
@@ -106,8 +109,8 @@ describe('stock buttons', () => {
   it('turn a double click on the product page into one adjustment, and say when it fails', async () => {
     const { save, fail } = pendingSave();
     render(catalogue({ onAdjustStock: save, initialSelectedProductId: 'prd_1' }));
-    clickTwice(screen.getByRole('button', { name: /خروج ۱/ }));
-    fireEvent.click(screen.getByRole('button', { name: /ورود ۱/ }));
+    clickTwice(screen.getByRole('button', { name: 'کاهش موجودی چای' }));
+    fireEvent.click(screen.getByRole('button', { name: 'افزایش موجودی چای' }));
     expect(save).toHaveBeenCalledTimes(1);
     await act(async () => fail(new Error('انبار مشخص نیست')));
     expect(screen.getByRole('alert').textContent).toContain('انبار مشخص نیست');
@@ -125,7 +128,10 @@ describe('stock buttons', () => {
           onSaveSupplierLink={vi.fn(async () => {})} onDeleteSupplierLink={vi.fn(async () => {})}
         />
       );
+    // The drafts are made from the list of what ran low.
+    const seeLow = () => fireEvent.click(screen.getByRole('button', { name: /^کم‌موجود/ }));
     const first = view(save as unknown as () => Promise<void>);
+    seeLow();
     const button = screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -133,6 +139,7 @@ describe('stock buttons', () => {
     await act(async () => finish());
     first.unmount();
     view(async () => { throw new Error('اجازهٔ این کار را ندارید.'); });
+    seeLow();
     fireEvent.click(screen.getByRole('button', { name: 'ساخت پیش‌نویس سفارش خرید' }));
     expect((await screen.findByRole('alert')).textContent).toContain('اجازهٔ این کار را ندارید.');
   });
@@ -261,7 +268,8 @@ describe('steps that are hard to undo', () => {
         onMergeDuplicate={save}
       />
     );
-    fireEvent.click(screen.getAllByRole('button', { name: 'نمایش جزئیات بیشتر' })[0]);
+    // The pairs that may be one party wait behind a quiet line above the list.
+    fireEvent.click(screen.getByRole('button', { name: 'دیدن' }));
     fireEvent.click(screen.getByRole('button', { name: 'ادغام در یک پرونده' }));
     const fuller = (await screen.findByRole('radio', { name: /فروشگاه اميد.*۸ فاکتور، ۱ قول پرداخت/ })) as HTMLInputElement;
     expect(onPreviewMerge).toHaveBeenCalledWith('p_1', 'p_2');

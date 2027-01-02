@@ -7,7 +7,7 @@ import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { WarehouseAndMedicalView } from '../WarehouseAndMedicalView.tsx';
 
 const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
-function open(tab: string | RegExp = 'بچ و FEFO', form = 'ثبت بچ', over: object = {}) {
+function open(tab: string | RegExp = 'سری ساخت و انقضا', form = 'ثبت بچ', over: object = {}) {
   sent.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') sent.push({ url, body: JSON.parse(String(init.body)) });
@@ -78,50 +78,33 @@ describe('STK-35: the form for a new lot', () => {
   });
 });
 
-describe('STK-27: moving goods between warehouses', () => {
-  const openTransfer = () => open(/انبارها/, 'انتقال موجودی بین انبارها');
-
-  it('moves nothing until goods, both warehouses and a quantity are chosen', () => {
-    const form = openTransfer();
-    for (const label of ['کالا', 'از انبار', 'به انبار', 'تعداد']) expect((form.getByLabelText(label) as HTMLInputElement).value).toBe('');
-    fireEvent.click(form.getByRole('button', { name: 'ثبت انتقال' }));
-    expect(form.getByRole('alert').textContent).toContain('کالا');
-    set(form.getByLabelText('کالا'), 'p2');
-    set(form.getByLabelText('از انبار'), 'wh_a');
-    set(form.getByLabelText('به انبار'), 'wh_a');
-    fireEvent.click(form.getByRole('button', { name: 'ثبت انتقال' }));
-    expect(form.getByRole('alert').textContent).toContain('یکی است');
-    expect(sent).toEqual([]);
-  });
-
-  it('shows what the warehouse holds, sends what was chosen and says what moved', async () => {
-    const form = openTransfer();
-    set(form.getByLabelText('کالا'), 'p2');
-    set(form.getByLabelText('از انبار'), 'wh_a');
-    expect(form.getByRole('status').textContent).toContain('۲۰ بسته');
-    set(form.getByLabelText('به انبار'), 'wh_b');
-    set(form.getByLabelText('تعداد'), '4');
-    fireEvent.click(form.getByRole('button', { name: 'ثبت انتقال' }));
+describe('STK-26, STK-27: the warehouses tab holds the desk for a load between warehouses', () => {
+  it('sends several goods as one load from the page of goods and warehouse', async () => {
+    sent.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') sent.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ ok: true, moved: 1, referenceId: 'trf_x' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    const product = (id: string) => ({ id, businessId: 'b', sku: id, name: `کالای ${id}`, unit: 'بسته', unitPriceRial: 1000, costPriceRial: 500, stockQty: 30, minStockThreshold: 1, kind: 'goods' });
+    const workspace = {
+      business: { settings: { enabledModules: [] } },
+      products: [product('p1'), product('p2')],
+      warehouses: [{ id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true }, { id: 'wh_b', businessId: 'b', name: 'انبار دوم', code: 'B', location: '' }],
+      warehouseStock: [{ productId: 'p2', warehouseId: 'wh_a', qty: 20 }], inventoryMovements: [], batches: [], invoices: [], parties: [], contracts: [], stocktakes: [], transfers: [],
+    } as unknown as WorkspaceSnapshot;
+    const props = { workspace, token: 't', searchQuery: '', onRefreshWorkspace: async () => {} } as unknown as ComponentProps<typeof WarehouseAndMedicalView>;
+    render(<WarehouseAndMedicalView {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: /انبارها/ }));
+    // The old form that moved one product a time is gone.
+    expect(screen.queryByRole('form', { name: 'انتقال موجودی بین انبارها' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('به انبار'), { target: { value: 'wh_b' } });
+    const finder = screen.getByRole('searchbox', { name: 'کالایی که می‌رود' });
+    fireEvent.change(finder, { target: { value: 'p2' } });
+    fireEvent.keyDown(finder, { key: 'Enter' });
+    fireEvent.change(screen.getByRole('textbox', { name: 'تعداد کالای p2' }), { target: { value: '4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت انتقال' }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ url: '/api/inventory/transfer', body: { productId: 'p2', fromWarehouseId: 'wh_a', toWarehouseId: 'wh_b', qty: 4 } });
-    expect(await screen.findByText('۴ بسته «کالای p2» از انبار اصلی به انبار دوم رفت.')).toBeTruthy();
-  });
-});
-
-describe('STK-26: the keeper of one warehouse sends goods to another', () => {
-  it('offers every warehouse as the destination, only their own as the source', async () => {
-    const form = open(/انبارها/, 'انتقال موجودی بین انبارها', {
-      warehouses: [{ id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true }],
-      transferTargets: [{ id: 'wh_a', name: 'انبار اصلی' }, { id: 'wh_b', name: 'انبار دوم' }],
-    });
-    const options = (label: string) => within(form.getByLabelText(label)).getAllByRole('option').map((o) => o.textContent);
-    expect(options('از انبار')).toEqual(['انبار اصلی']);
-    expect(options('به انبار')).toContain('انبار دوم');
-    set(form.getByLabelText('کالا'), 'p2');
-    set(form.getByLabelText('به انبار'), 'wh_b');
-    set(form.getByLabelText('تعداد'), '5');
-    fireEvent.click(form.getByRole('button', { name: 'ثبت انتقال' }));
-    await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0].body).toMatchObject({ fromWarehouseId: 'wh_a', toWarehouseId: 'wh_b', qty: 5 });
+    expect(sent[0]).toMatchObject({ url: '/api/inventory/transfers', body: { fromWarehouseId: 'wh_a', toWarehouseId: 'wh_b', lines: [{ productId: 'p2', qty: 4 }] } });
+    expect(await screen.findByText('۱ کالا (۴ واحد) از انبار اصلی به انبار دوم رفت ✓')).toBeTruthy();
   });
 });

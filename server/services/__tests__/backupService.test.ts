@@ -92,6 +92,33 @@ describe('a full backup', () => {
   });
 });
 
+describe('files sent in conversations', () => {
+  it('are in a backup by name and message, and not by their bytes', () => {
+    db.prepare(
+      `INSERT INTO collab_files (id, business_id, conversation_id, message_id, uploader_user_id, name, size, mime, kind, chunk_count, status, created_at_iso)
+       VALUES ('f_backup', ?, 'cv_any', 'msg_any', ?, 'بار.png', 5, 'image/png', 'image', 1, 'ready', '2026-01-01')`
+    ).run(BIZ, ownerId);
+    db.prepare("INSERT INTO collab_file_chunks (file_id, business_id, idx, bytes) VALUES ('f_backup', ?, 0, ?)").run(BIZ, new Uint8Array([1, 2, 3, 4, 5]));
+    try {
+      const file = createBackup(db, { businessId: BIZ, userId: ownerId });
+      const content = JSON.parse(gunzipSync(file).toString('utf8')) as { tables: Record<string, { rows: unknown[] }> };
+      expect(Object.keys(content.tables)).not.toContain('collab_file_chunks');
+      expect(content.tables.collab_files.rows).toHaveLength(1);
+
+      const target = freshDb();
+      restoreBackupTx(target, file, LOGIN);
+      expect(target.prepare('SELECT id, name FROM collab_files').all()).toEqual([{ id: 'f_backup', name: 'بار.png' }]);
+      expect((target.prepare('SELECT COUNT(*) AS n FROM collab_file_chunks').get() as { n: number }).n).toBe(0);
+      // A file that claims to carry bytes was not made by this program.
+      const withBytes = edited(file, (c) => { c.tables.collab_file_chunks = { columns: ['file_id', 'business_id', 'idx', 'bytes'], rows: [['f_backup', BIZ, 0, 'x']] }; c.checksum = createHash('sha256').update(JSON.stringify(c.tables)).digest('hex'); });
+      expect(() => restoreBackupTx(freshDb(), withBytes, LOGIN)).toThrow(/خراب یا ناقص/);
+    } finally {
+      db.prepare("DELETE FROM collab_file_chunks WHERE file_id = 'f_backup'").run();
+      db.prepare("DELETE FROM collab_files WHERE id = 'f_backup'").run();
+    }
+  });
+});
+
 describe('restoring', () => {
   const file = createBackup(db, { businessId: BIZ, userId: ownerId });
   const refused = (target: DatabaseSync, content: Buffer, message: RegExp) => {

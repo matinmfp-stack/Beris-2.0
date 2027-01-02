@@ -30,19 +30,26 @@ async function openAs(role: keyof typeof ROLES) {
   fireEvent.click(await screen.findByRole('button', { name: 'go:business_space/undefined' }));
   await waitFor(() => expect(screen.getByTestId('place').textContent).toContain('business_space/'));
   await waitFor(() => expect(document.querySelector('.page-tabs button')).toBeTruthy());
-  return { place: screen.getByTestId('place').textContent, tabs: [...document.querySelectorAll('.page-tabs button')].map((b) => b.textContent) };
+  return {
+    place: screen.getByTestId('place').textContent,
+    tabs: [...document.querySelectorAll('.page-tabs button')].map((b) => b.textContent),
+    menu: JSON.parse(screen.getByTestId('menu-names').textContent ?? '{}') as Record<string, string>,
+  };
 }
 
 describe('SHL-08: the business pages open on, and offer, what the role works with', () => {
   it.each([
-    ['buyer', 'purchases', ['خرید', 'انبار و بچ', 'طرف‌حساب‌ها']],
-    ['warehouse', 'inventory', ['خرید', 'انبار و بچ', 'طرف‌حساب‌ها']],
-    ['sales', 'sales', ['فروش', 'طرف‌حساب‌ها', 'چک‌ها', 'دریافتنی و تسویه']],
+    // The page of customers and suppliers is called by what this person has in it.
+    ['buyer', 'purchases', ['خرید', 'کالا و انبار', 'تأمین‌کنندگان']],
+    ['warehouse', 'inventory', ['خرید', 'کالا و انبار', 'مشتریان و تأمین‌کنندگان']],
+    ['sales', 'sales', ['فروش', 'مشتریان', 'چک‌ها', 'دریافتنی و تسویه']],
     ['hr', 'hr_assets', ['پرسنل و دارایی‌ها']],
   ] as const)('%s', async (role, page, tabs) => {
     const seen = await openAs(role);
     expect(seen.place).toBe(`business_space/${page}`);
     expect(seen.tabs).toEqual(tabs);
+    // The menu at the side calls the page what the strip above it does.
+    if (role !== 'hr') expect(tabs).toContain(seen.menu.biz_parties);
   }, 20000);
 
   it('offers a keeper no purchase form that the server would refuse, and keeps it for the buyer', async () => {

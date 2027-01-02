@@ -45,7 +45,9 @@ import { assertActorPermission, enforceSegregationOfDuties, resolveActorAuth, so
 import { HttpServiceError, insertJournalEntryRow, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
+import { activeSpaceMemberIds, createSpaceTx, refuseClosedSpace } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
+import { handBackTasksOf } from './workCenterService.ts';
 import { roleLabelFa } from '../../src/engine/auditText.ts';
 
 export const ASSIGNABLE_ROLES: ReadonlySet<RoleId> = new Set<RoleId>([
@@ -279,6 +281,8 @@ export function upsertUserPolicyTx(
     if (roleChanged || deactivated || payrollRevoked) {
       revokeAllUserSessions(db, userRow.id, actor.businessId);
     }
+    // Work does not stay with somebody who will not come back to it.
+    if (deactivated) handBackTasksOf(db, actor, { id: userRow.id, name: nextPolicy.fullName });
 
     insertAuditLogRow(db, {
       businessId: actor.businessId,
@@ -307,63 +311,31 @@ export function createWorkPodTx(
     autoDraftForTargetRole?: boolean;
   }
 ): { pod: WorkPod } {
-  return runInTransaction(db, () => {
-    const cleanName = String(params.nameFa || '').trim();
-    if (cleanName.length < 2) {
-      throw new HttpServiceError(400, 'نام غرفه کاری حداقل باید ۲ کاراکتر باشد.');
-    }
-    const memberUserIds =
-      Array.isArray(params.memberUserIds) && params.memberUserIds.length > 0
-        ? Array.from(new Set(params.memberUserIds.map(String).filter(Boolean)))
-        : [actor.userId];
-    const allowedKinds =
-      Array.isArray(params.allowedKinds) && params.allowedKinds.length > 0
-        ? params.allowedKinds.filter((k): k is PodHandoffItem['kind'] => VALID_HANDOFF_KINDS.has(k))
-        : (['purchase_invoice', 'warehouse_receipt', 'check_notice', 'price_alert', 'task'] as PodHandoffItem['kind'][]);
-    const autoDraft = params.autoDraftForTargetRole !== false;
-
-    const id = `pod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const nowIso = new Date().toISOString();
-
-    db.prepare(
-      `INSERT INTO work_pods (
-        id, business_id, name_fa, member_user_ids_json, allowed_kinds_json,
-        auto_draft_for_target_role, pinned_notes_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?)`
-    ).run(
-      id,
-      actor.businessId,
-      cleanName.slice(0, 80),
-      JSON.stringify(memberUserIds),
-      JSON.stringify(allowedKinds),
-      autoDraft ? 1 : 0,
-      nowIso,
-      nowIso
-    );
-
-    insertAuditLogRow(db, {
-      businessId: actor.businessId,
-      userId: actor.userId,
-      userName: actor.name,
-      userRole: actor.role,
-      action: 'ایجاد غرفه همکاری',
-      targetType: 'work_pod',
-      targetId: id,
-      summary: `غرفه «${cleanName}» ساخته شد`,
-    });
-
-    return {
-      pod: {
-        id,
-        nameFa: cleanName,
-        memberUserIds,
-        allowedKinds,
-        autoDraftForTargetRole: autoDraft,
-        pinnedNotes: [],
-        items: [],
-      },
-    };
+  // A pod is a work group. It is made by the one service that makes groups, so its people are checked there:
+  // working colleagues of this business only, and the maker always in it, as its manager.
+  const allowedKinds =
+    Array.isArray(params.allowedKinds) && params.allowedKinds.length > 0
+      ? params.allowedKinds.filter((k): k is PodHandoffItem['kind'] => VALID_HANDOFF_KINDS.has(k))
+      : (['purchase_invoice', 'warehouse_receipt', 'check_notice', 'price_alert', 'task'] as PodHandoffItem['kind'][]);
+  const autoDraft = params.autoDraftForTargetRole !== false;
+  const runsBusiness = resolveActorAuth(db, actor).permissions.includes('system.org.manage');
+  const space = createSpaceTx(db, actor, {
+    name: params.nameFa,
+    kind: runsBusiness ? 'team' : 'project',
+    memberUserIds: params.memberUserIds,
+    legacy: { allowedKinds, autoDraftForTargetRole: autoDraft },
   });
+  return {
+    pod: {
+      id: space.id,
+      nameFa: space.name,
+      memberUserIds: activeSpaceMemberIds(db, actor.businessId, space.id),
+      allowedKinds,
+      autoDraftForTargetRole: autoDraft,
+      pinnedNotes: [],
+      items: [],
+    },
+  };
 }
 
 export function createPodHandoffTx(
@@ -387,8 +359,9 @@ export function createPodHandoffTx(
       | { id: string; name_fa: string; member_user_ids_json: string }
       | undefined;
     if (!pod) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, pod.id);
 
     const actorPolicy = loadUserPolicyRow(db, actor.businessId, actor.userId);
     if (actorPolicy && !actorPolicy.active) {
@@ -397,7 +370,7 @@ export function createPodHandoffTx(
     const actorRoleId = actorPolicy?.role ?? userRoleToRoleId(actor.role);
     const members = JSON.parse(pod.member_user_ids_json) as string[];
     if (actorRoleId !== 'admin' && actorRoleId !== 'accountant' && !members.includes(actor.userId)) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
 
     const titleFa = String(params.titleFa || '').trim();
@@ -490,7 +463,7 @@ export function createPodHandoffTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'ارجاع کار در غرفه همکاری',
+      action: 'ارجاع کار در گروه کاری',
       targetType: 'pod_handoff',
       targetId: id,
       summary: `ارجاع «${titleFa}» در «${pod.name_fa}»`,
@@ -623,7 +596,7 @@ export function transitionHandoffStageTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'تغییر وضعیت ارجاع غرفه',
+      action: 'تغییر وضعیت ارجاع گروه کاری',
       targetType: 'pod_handoff',
       targetId: row.id,
       summary: `تغییر وضعیت «${row.title_fa}» از «${statusLabelFa(row.stage)}» به «${statusLabelFa(derivedStage)}»`,
@@ -666,13 +639,14 @@ export function addPodPinnedNoteTx(
       | { id: string; name_fa: string; member_user_ids_json: string; pinned_notes_json: string }
       | undefined;
     if (!row) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, row.id);
     // The notes are shown to the pod's members and the owner; nobody else adds to them or gets them back.
     const auth = resolveActorAuth(db, actor);
     const members = JSON.parse(row.member_user_ids_json) as string[];
     if (!auth.active || (!auth.isOwnerOrAdmin && !members.includes(actor.userId))) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
 
     const notes = JSON.parse(row.pinned_notes_json) as string[];
@@ -691,7 +665,7 @@ export function addPodPinnedNoteTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'سنجاق یادداشت در غرفه',
+      action: 'یادداشت در گروه کاری',
       targetType: 'work_pod',
       targetId: row.id,
       summary: `یادداشت جدید در «${row.name_fa}» ثبت شد`,
@@ -776,7 +750,7 @@ export function handoffOcrReviewToPodTx(
         action: 'handoff_to_pod',
       });
       if (!check.allowed) {
-        throw new HttpServiceError(403, check.reasonFa || 'مجوز ارجاع به غرفه همکاری وجود ندارد.');
+        throw new HttpServiceError(403, check.reasonFa || 'اجازهٔ ارجاع به گروه را ندارید.');
       }
     }
 
@@ -802,8 +776,9 @@ export function handoffOcrReviewToPodTx(
         }
       | undefined;
     if (!podRow) {
-      throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
+      throw new HttpServiceError(404, 'گروه پیدا نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, podRow.id);
 
     const memberUserIds = JSON.parse(podRow.member_user_ids_json) as string[];
     const auth = resolveActorAuth(db, actor);
@@ -812,7 +787,7 @@ export function handoffOcrReviewToPodTx(
     }
     // The same people who may hand anything else into this pod.
     if (!auth.isOwnerOrAdmin && !auth.activeRoles.includes('accountant') && !memberUserIds.includes(actor.userId)) {
-      throw new HttpServiceError(403, 'شما عضو این غرفه همکاری نیستید.');
+      throw new HttpServiceError(403, 'شما عضو این گروه نیستید.');
     }
     let targetUserId = String(params.targetWarehouseUserId || '').trim();
     if (!targetUserId) {
@@ -903,7 +878,7 @@ export function handoffOcrReviewToPodTx(
       userId: actor.userId,
       userName: actor.name,
       userRole: actor.role,
-      action: 'ارجاع فاکتور OCR به غرفه همکاری',
+      action: 'ارجاع فاکتور اسکن‌شده به گروه کاری',
       targetType: 'pod_handoff',
       targetId: item.id,
       summary: `ارجاع «${item.titleFa}» به «${pod.nameFa}»`,

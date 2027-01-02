@@ -2056,11 +2056,24 @@ export function getWorkspaceSnapshot(
     else handoffRowsByPod.set(h.pod_id, [h]);
   }
 
+  // The people who only read a group's board; managers and members are on the group's own row.
+  const followersByPod = new Map<string, string[]>();
+  for (const f of prepareCached(
+    db,
+    `SELECT space_id, user_id FROM work_space_members
+     WHERE business_id = ? AND role = 'follower' AND removed_at_iso IS NULL ORDER BY added_at_iso, rowid`
+  ).all(businessId) as Array<{ space_id: string; user_id: string }>) {
+    const list = followersByPod.get(f.space_id);
+    if (list) list.push(f.user_id);
+    else followersByPod.set(f.space_id, [f.user_id]);
+  }
+
   const workPods: WorkPod[] = (
     prepareCached(db, 'SELECT * FROM work_pods WHERE business_id = ? ORDER BY created_at ASC')
       .all(businessId) as Array<{
       id: string;
       name_fa: string;
+      archived_at_iso: string | null;
       member_user_ids_json: string;
       allowed_kinds_json: string;
       auto_draft_for_target_role: number;
@@ -2070,6 +2083,8 @@ export function getWorkspaceSnapshot(
     id: pod.id,
     nameFa: pod.name_fa,
     memberUserIds: JSON.parse(pod.member_user_ids_json) as string[],
+    followerUserIds: followersByPod.get(pod.id) ?? [],
+    closed: pod.archived_at_iso != null,
     allowedKinds: JSON.parse(pod.allowed_kinds_json) as PodHandoffItem['kind'][],
     autoDraftForTargetRole: pod.auto_draft_for_target_role === 1,
     pinnedNotes: JSON.parse(pod.pinned_notes_json) as string[],

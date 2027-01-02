@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import type {
   ApprovalDomainKind,
   InboxItemKind,
@@ -8,9 +8,17 @@ import type {
 } from '../../src/types/workCenter.ts';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { db } from '../db.ts';
-import { HttpServiceError } from '../services/invoiceLifecycleService.ts';
+import { HttpServiceError, type LifecycleActor } from '../services/invoiceLifecycleService.ts';
 import { createPodHandoffTx } from '../services/osOperationsService.ts';
 import { correctPurchaseDraftTx } from '../services/purchaseDifferenceService.ts';
+import {
+  addTaskStepTx,
+  removeTaskPersonTx,
+  removeTaskStepTx,
+  setTaskPersonTx,
+  taskDetail,
+  updateTaskStepTx,
+} from '../services/taskParts.ts';
 import { executeIdempotentMutation } from '../services/transaction.ts';
 import {
   actOnHandoffTx,
@@ -19,6 +27,7 @@ import {
   decideApprovalTx,
   sendForApprovalAgainTx,
   getWorkCenterInbox,
+  giveWorkTaskTx,
   listAiMissions,
   listEnhancedHandoffs,
   listNotifications,
@@ -28,7 +37,9 @@ import {
   markAllNotificationsReadTx,
   markNotificationReadTx,
   retryAiMissionTx,
+  taskSetup,
   transitionWorkTaskStatusTx,
+  updateWorkTaskTx,
   upsertNotificationTx,
 } from '../services/workCenterService.ts';
 
@@ -112,6 +123,16 @@ export function registerWorkCenterRoutes(app: Express): void {
     }
   });
 
+  // Who the asker may hand a task to, and the groups they may put one in.
+  app.get('/api/work-center/tasks/setup', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      res.json(taskSetup(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }));
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در خواندن همکاران و گروه‌ها.');
+    }
+  });
+
   app.post('/api/work-center/tasks', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
@@ -139,7 +160,7 @@ export function registerWorkCenterRoutes(app: Express): void {
   app.patch('/api/work-center/tasks/:id/status', requireAuth, (req: AuthenticatedRequest, res) => {
     const s = req.session!;
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
-    const { nextStatus, reason, assigneeId, dueDateIso } = req.body ?? {};
+    const { nextStatus, reason, assigneeId, dueDateIso, expectedUpdatedAtIso } = req.body ?? {};
     try {
       const result = executeIdempotentMutation(db, {
         businessId: s.businessId,
@@ -157,6 +178,7 @@ export function registerWorkCenterRoutes(app: Express): void {
               reason: typeof reason === 'string' ? reason : undefined,
               assigneeId: typeof assigneeId === 'string' ? assigneeId : undefined,
               dueDateIso: typeof dueDateIso === 'string' ? dueDateIso : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : undefined,
             }
           ),
         }),
@@ -166,6 +188,138 @@ export function registerWorkCenterRoutes(app: Express): void {
       sendRouteError(res, err, 'خطا در تغییر وضعیت وظیفه.');
     }
   });
+
+  // Handing a task to another person: it lands before them to take or refuse.
+  app.post('/api/work-center/tasks/:id/give', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    const { assigneeId, note, expectedUpdatedAtIso } = req.body ?? {};
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: giveWorkTaskTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            {
+              taskId: String(req.params.id),
+              assigneeId: typeof assigneeId === 'string' ? assigneeId : '',
+              note: typeof note === 'string' ? note : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : undefined,
+            }
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در سپردن وظیفه.');
+    }
+  });
+
+  // Changing what a task says. The caller sends what they last saw; a change made meanwhile refuses this one.
+  app.patch('/api/work-center/tasks/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
+    const { title, description, priority, dueDateIso, expectedUpdatedAtIso } = req.body ?? {};
+    try {
+      const result = executeIdempotentMutation(db, {
+        businessId: s.businessId,
+        idempotencyKey: idemKey,
+        method: req.method,
+        path: req.path,
+        execute: () => ({
+          statusCode: 200,
+          body: updateWorkTaskTx(
+            db,
+            { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role },
+            {
+              taskId: String(req.params.id),
+              title: typeof title === 'string' ? title : undefined,
+              description: typeof description === 'string' ? description : undefined,
+              priority: typeof priority === 'string' ? (priority as WorkPriority) : undefined,
+              dueDateIso: typeof dueDateIso === 'string' || dueDateIso === null ? dueDateIso : undefined,
+              expectedUpdatedAtIso: typeof expectedUpdatedAtIso === 'string' ? expectedUpdatedAtIso : '',
+            }
+          ),
+        }),
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در تغییر وظیفه.');
+    }
+  });
+
+  // One task, with what the asker may do on it as it stands.
+  app.get('/api/work-center/tasks/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      res.json(taskDetail(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id)));
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در خواندن وظیفه.');
+    }
+  });
+
+  // The people and the steps of a task: small changes, each written once however often it is sent.
+  const taskChange =
+    (statusCode: number, failFa: string, change: (actor: LifecycleActor, req: AuthenticatedRequest) => unknown) =>
+    (req: AuthenticatedRequest, res: Response) => {
+      const s = req.session!;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({ statusCode, body: change({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, req) }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        sendRouteError(res, err, failFa);
+      }
+    };
+
+  app.put(
+    '/api/work-center/tasks/:id/people/:userId',
+    requireAuth,
+    taskChange(200, 'خطا در افزودن به وظیفه.', (actor, req) =>
+      setTaskPersonTx(db, actor, { taskId: String(req.params.id), userId: String(req.params.userId), role: req.body?.role })
+    )
+  );
+  app.delete(
+    '/api/work-center/tasks/:id/people/:userId',
+    requireAuth,
+    taskChange(200, 'خطا در برداشتن از وظیفه.', (actor, req) =>
+      removeTaskPersonTx(db, actor, { taskId: String(req.params.id), userId: String(req.params.userId) })
+    )
+  );
+  app.post(
+    '/api/work-center/tasks/:id/steps',
+    requireAuth,
+    taskChange(201, 'خطا در افزودن گام.', (actor, req) => addTaskStepTx(db, actor, { taskId: String(req.params.id), title: req.body?.title }))
+  );
+  app.patch(
+    '/api/work-center/tasks/:id/steps/:stepId',
+    requireAuth,
+    taskChange(200, 'خطا در تغییر گام.', (actor, req) =>
+      updateTaskStepTx(db, actor, {
+        taskId: String(req.params.id),
+        stepId: String(req.params.stepId),
+        done: req.body?.done,
+        title: req.body?.title,
+      })
+    )
+  );
+  app.delete(
+    '/api/work-center/tasks/:id/steps/:stepId',
+    requireAuth,
+    taskChange(200, 'خطا در برداشتن گام.', (actor, req) =>
+      removeTaskStepTx(db, actor, { taskId: String(req.params.id), stepId: String(req.params.stepId) })
+    )
+  );
 
   // Approvals (delegates mutations to canonical domain services)
   app.get('/api/work-center/approvals', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -290,7 +444,7 @@ export function registerWorkCenterRoutes(app: Express): void {
     const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
     const { podId, kind, titleFa, assignedToUserId, amountRial, contextNote, priority, dueDateIso } = req.body ?? {};
     if (!podId) {
-      res.status(400).json({ error: 'انتخاب غرفه کاری (Work Pod) الزامی است.' });
+      res.status(400).json({ error: 'گروه کاری را انتخاب کنید.' });
       return;
     }
     try {

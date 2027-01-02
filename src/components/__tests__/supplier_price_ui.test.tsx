@@ -16,6 +16,7 @@ const show = (links: object[] = []) => {
         products: [{ id: 'prd_1', name: 'چای', sku: 'S', unit: 'بسته', unitPriceRial: 1_000_000, costPriceRial: 800_000, stockQty: 5, minStockThreshold: 1 }],
         parties: [{ id: 'sup_1', name: 'پخش البرز', type: 'supplier' }],
         productSuppliers: links,
+        authContext: { active: true, businessId: 'biz_1', userId: 'usr_1', permissions: [], scopes: { costPriceAllowed: true, customerScope: 'all' } },
       }) as unknown as WorkspaceSnapshot}
       searchQuery=""
       initialSelectedProductId="prd_1"
@@ -23,6 +24,7 @@ const show = (links: object[] = []) => {
       onGenerateLowStockDraft={vi.fn(async () => {})} onSaveSupplierLink={save} onDeleteSupplierLink={vi.fn(async () => {})}
     />
   );
+  fireEvent.click(screen.getByRole('button', { name: 'افزودن تأمین‌کننده یا قیمت تازه' }));
   return save;
 };
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement;
@@ -50,6 +52,6 @@ it('a typed price is sent in rial, and an emptied number of days is not filled i
 
 it('a supplier without a price says so and stays out of the comparison', () => {
   show([{ id: 'l', productId: 'prd_1', supplierId: 'sup_1', supplierName: 'پخش البرز', lastQuotedPriceRial: 0, minOrderQty: 1, leadTimeDays: 2, paymentTermsDays: 30, isPrimary: false, lastQuotedDateIso: todayIsoDate() }]);
-  expect(screen.getByRole('cell', { name: 'ثبت نشده' })).toBeTruthy();
+  expect(screen.getByText('قیمت ثبت نشده')).toBeTruthy();
   expect(screen.getByText(/هنوز قیمتی از این تأمین‌کننده ثبت نشده است/)).toBeTruthy();
 });

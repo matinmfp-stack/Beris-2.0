@@ -25,6 +25,7 @@ import type {
 import { ContextualPanel } from '../os/ContextualPanel.tsx';
 import { PagedItems } from '../os/ListPager.tsx';
 import { SaleCreditLine } from '../os/SaleCreditLine.tsx';
+import { RecordTalkInline } from '../spaces/RecordTalks.tsx';
 import { ApprovalDocument } from './ApprovalDocument.tsx';
 import { PurchaseDifference } from './PurchaseDifference.tsx';
 
@@ -62,6 +63,8 @@ const TASK_ACTION_LABEL: Record<WorkTaskStatus, string> = {
   in_progress: 'شروع انجام',
   blocked: 'ثبت مانع',
   waiting: 'انتقال به انتظار',
+  declined: 'نمی‌پذیرم',
+  returned: 'برگرداندن وظیفه',
   completed: 'تکمیل وظیفه',
   cancelled: 'لغو وظیفه',
 };
@@ -223,6 +226,11 @@ export function WorkCenterDetailPanel({
                     {t('سند مرتبط', 'Related record')}: {item.task.relatedDocLabel}
                   </div>
                 )}
+                {item.task.relatedHidden && (
+                  <div className="text-[var(--text-secondary)] pt-1">
+                    {t('این وظیفه درباره سندی است که به آن دسترسی ندارید.', 'This task is about a record you have no access to.')}
+                  </div>
+                )}
                 {item.task.estimatedHours !== undefined && (
                   <div className="text-[var(--text-secondary)] tabular-nums">
                     {t('تخمین زمان', 'Estimated effort')}: {fmt(item.task.estimatedHours)} {t('ساعت', 'hrs')}
@@ -230,13 +238,16 @@ export function WorkCenterDetailPanel({
                 )}
               </section>
 
+              {/* What colleagues wrote about this task; it opens here, in the panel. */}
+              <RecordTalkInline key={item.task.id} type="task" id={item.task.id} />
+
               <section className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
                 <div className="text-[12px] font-semibold text-[var(--text-secondary)]">
                   {t('اقدام‌های مجاز', 'Allowed Actions')}
                 </div>
                 <label className="block space-y-1">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {t('یادداشت / دلیل (برای لغو یا ثبت مانع الزامی است)', 'Note / Reason (required for cancel or block)')}
+                    {t('یادداشت یا دلیل (برای لغو، ثبت مانع، نپذیرفتن و برگرداندن لازم است)', 'Note or reason (required to cancel, block, decline or hand back)')}
                   </span>
                   <textarea
                     rows={2}
@@ -249,7 +260,7 @@ export function WorkCenterDetailPanel({
 
                 <div className="flex flex-wrap gap-2">
                   {(item.allowedActions as WorkTaskStatus[]).map((nextStatus) => {
-                    const isDanger = nextStatus === 'cancelled' || nextStatus === 'blocked';
+                    const isDanger = nextStatus === 'cancelled' || nextStatus === 'blocked' || nextStatus === 'declined' || nextStatus === 'returned';
                     const isPrimary = nextStatus === 'completed' || nextStatus === 'accepted' || nextStatus === 'in_progress';
                     return (
                       <button
@@ -499,10 +510,10 @@ export function WorkCenterDetailPanel({
                   {t('اطلاعات تحویل کار', 'Handoff Context')}
                 </div>
                 <div className="text-[var(--text-primary)] font-medium">
-                  {item.handoff.creatorName} ← {item.handoff.assigneeName ?? t('اعضای غرفه', 'Pod members')}
+                  {item.handoff.creatorName} ← {item.handoff.assigneeName ?? t('اعضای گروه', 'Group members')}
                 </div>
                 <div className="text-[var(--text-secondary)]">
-                  {t('غرفه همکاری', 'Work Pod')}: {item.handoff.podName}
+                  {t('گروه', 'Group')}: {item.handoff.podName}
                   {typeof item.handoff.amountRial === 'number' ? ` · ${formatToman(item.handoff.amountRial)}` : ''}
                 </div>
                 {item.handoff.contextNote && (

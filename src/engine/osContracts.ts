@@ -195,6 +195,10 @@ export interface WorkPod {
   id: string;
   nameFa: string; // مثل: "تامین ↔ انبار"
   memberUserIds: string[];
+  /** People who only read the group's board. */
+  followerUserIds?: string[];
+  /** A closed group is read, and takes nothing new. */
+  closed?: boolean;
   allowedKinds: PodHandoffItem['kind'][];
   autoDraftForTargetRole: boolean; // پیش‌نویس، نه ثبت نهایی
   pinnedNotes: string[];

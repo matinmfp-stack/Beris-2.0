@@ -18,12 +18,14 @@ import type {
 } from '../../src/engine/types.ts';
 import type { WorkspaceSnapshot } from '../../src/types/workspace.ts';
 import { internalSnapshotOf, loadUserPolicyRow, prepareCached } from '../db.ts';
-import { effectiveRoleOf } from './actorAuthorization.ts';
+import { effectiveRoleOf, seesWholeBusiness } from './actorAuthorization.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import { listWarehouseStock } from './batchStockService.ts';
 import { listStockClaims } from './stockClaimsService.ts';
 import { withoutCost } from './costVisibility.ts';
 import { heldDraftsFor } from './heldDraftService.ts';
+import { listOpenPriceReviews } from './priceReviewService.ts';
+import { listHeldStockCounts } from './stockCountRequestService.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { canSeeAuditEntry, canSeeReviewItem, withoutPayrollDetail } from './recordVisibility.ts';
 import { listWorkTasks } from './workCenterService.ts';
@@ -88,17 +90,16 @@ function resolveUserAndPolicy(
 export function filterWorkPodsForActor<
   T extends {
     memberUserIds: string[];
+    followerUserIds?: string[];
     items: Array<{ createdByUserId: string; assignedToUserId?: string | null }>;
   },
 >(workPods: readonly T[], userId: string, isAdmin: boolean): T[] {
+  // Managers, members and followers read the whole board of their group; anyone else only their own items.
+  const reads = (pod: T) => isAdmin || pod.memberUserIds.includes(userId) || (pod.followerUserIds ?? []).includes(userId);
   return workPods
-    .filter((pod) =>
-      isAdmin ||
-      pod.memberUserIds.includes(userId) ||
-      pod.items.some((item) => item.createdByUserId === userId || item.assignedToUserId === userId)
-    )
+    .filter((pod) => reads(pod) || pod.items.some((item) => item.createdByUserId === userId || item.assignedToUserId === userId))
     .map((pod) => {
-      if (isAdmin || pod.memberUserIds.includes(userId)) return pod;
+      if (reads(pod)) return pod;
       return {
         ...pod,
         items: pod.items.filter(
@@ -386,6 +387,12 @@ export function getUserScopedWorkspaceSnapshot(
   const workTasks =
     options.includeWorkTasks === false ? undefined : listWorkTasks(targetDb, actor);
 
+  // 17. Questions left by dearer purchases, for the two who may set a sale price and see what goods cost.
+  const priceReviews = seesWholeBusiness(authContext) && costVisible ? listOpenPriceReviews(targetDb, actor.businessId) : undefined;
+
+  // 18. Counts that wait for an approval: the reader's own, and those the reader may decide.
+  const stockCounts = listHeldStockCounts(targetDb, actor, authContext);
+
   return {
     business: full.business,
     businesses,
@@ -395,6 +402,8 @@ export function getUserScopedWorkspaceSnapshot(
     partyActivities,
     products,
     productSuppliers,
+    priceReviews,
+    stockCounts: stockCounts.length > 0 ? stockCounts : undefined,
     warehouses,
     transferTargets,
     batches,

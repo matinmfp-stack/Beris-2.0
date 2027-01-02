@@ -51,7 +51,7 @@ const day = (d) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
   ];
   for (const [name, x, role, wh] of U) {
     const phone = '091200000' + x;
-    await J('/api/os/users', 'POST', { name, phoneOrEmail: phone, role, password: 'Temp-12345', allowedWarehouseIds: wh }, o);
+    await J('/api/os/users', 'POST', { name, phoneOrEmail: phone, role, password: 'Temp-12345', warehouseIds: wh }, o);
     const r = await J('/api/auth/login', 'POST', { phoneOrEmail: phone, password: 'Temp-12345', newPassword: 'Test-12345' });
     console.log(role, phone, r.token ? 'ok' : JSON.stringify(r).slice(0, 100));
   }
@@ -81,7 +81,7 @@ const day = (d) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
         name,
         unit,
         category: 'مواد غذایی',
-        salePriceRial: sale,
+        unitPriceRial: sale,
         costPriceRial: buy,
         stockQty: q,
         minStockThreshold: 20,

@@ -195,7 +195,7 @@ export function registerExperienceOsRoutes(app: Express): void {
       });
       res.json(metrics);
     } catch (err) {
-      handleErr(res, err, 'خطا در دریافت وضعیت SLA اتاق‌های همکاری.');
+      handleErr(res, err, 'خطا در دریافت وضعیت SLA گروه‌ها.');
     }
   });
 }

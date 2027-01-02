@@ -368,7 +368,6 @@ describe('Spatial Future OS UX Components', () => {
         onUploadPhoto={vi.fn()}
         onVerifyOcrFields={vi.fn()}
         onHandoffOcrToPod={vi.fn()}
-        onCreatePod={vi.fn()}
         onCreateHandoff={vi.fn()}
         onTransitionHandoff={vi.fn()}
         onAddPodNote={vi.fn()}
@@ -383,7 +382,7 @@ describe('Spatial Future OS UX Components', () => {
     expect(screen.getByText('یک پرسش کوتاه پیش از ارسال:')).toBeTruthy();
     expect(screen.getByText(/آیا مقدار «مبلغ کل»/)).toBeTruthy();
 
-    const handoffBtn = screen.getByRole('button', { name: /ارسال به انبار \(Work Pod\)/ });
+    const handoffBtn = screen.getByRole('button', { name: /^ارسال به انبار$/ });
     expect((handoffBtn as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -887,7 +886,6 @@ describe('Spatial Future OS UX Components', () => {
         onUploadPhoto={vi.fn()}
         onVerifyOcrFields={onVerifyOcrFields}
         onHandoffOcrToPod={vi.fn()}
-        onCreatePod={vi.fn()}
         onCreateHandoff={vi.fn()}
         onTransitionHandoff={vi.fn()}
         onAddPodNote={vi.fn()}
@@ -1091,7 +1089,8 @@ describe('Spatial Future OS UX Components', () => {
 
     expect(screen.getByText(/میز کار من — سارا فروشنده/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'نمایش جزئیات بیشتر' }));
-    expect(screen.getByText(/08:30 – 17:00/)).toBeTruthy();
+    // Said as words first, the hours in parentheses: no separating dot stands beside a number.
+    expect(screen.getByText(/شیفت \(۸:۳۰ تا ۱۷:۰۰\)/)).toBeTruthy();
     expect(screen.getByText('شمارش نهایی سرنگ‌ها')).toBeTruthy();
     expect(screen.getByText('هدف فروش ماهانه و پورسانت فردی')).toBeTruthy();
 

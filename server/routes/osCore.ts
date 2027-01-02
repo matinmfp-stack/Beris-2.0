@@ -101,7 +101,7 @@ export function registerOsCoreRoutes(app: Express): void {
       );
       res.status(201).json(result);
     } catch (err) {
-      handleRouteError(res, err, 'خطا در ایجاد غرفه کاری.');
+      handleRouteError(res, err, 'خطا در ساخت گروه.');
     }
   });
 
@@ -134,7 +134,7 @@ export function registerOsCoreRoutes(app: Express): void {
       });
       res.status(result.statusCode).json(result.body);
     } catch (err) {
-      handleRouteError(res, err, 'خطا در ثبت ارجاع غرفه.');
+      handleRouteError(res, err, 'خطا در ثبت ارجاع گروه.');
     }
   });
 
@@ -160,7 +160,7 @@ export function registerOsCoreRoutes(app: Express): void {
       );
       res.json(result);
     } catch (err) {
-      handleRouteError(res, err, 'خطا در ثبت یادداشت غرفه.');
+      handleRouteError(res, err, 'خطا در ثبت یادداشت گروه.');
     }
   });
 
@@ -199,7 +199,7 @@ export function registerOsCoreRoutes(app: Express): void {
       const idemKey = req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined);
       const { podId, targetWarehouseUserId } = req.body ?? {};
       if (!podId) {
-        res.status(400).json({ error: 'شناسه غرفه همکاری الزامی است.' });
+        res.status(400).json({ error: 'گروه کاری را انتخاب کنید.' });
         return;
       }
       try {
@@ -223,7 +223,7 @@ export function registerOsCoreRoutes(app: Express): void {
         });
         res.status(result.statusCode).json(result.body);
       } catch (err) {
-        handleRouteError(res, err, 'خطا در ارجاع فاکتور OCR به غرفه همکاری.');
+        handleRouteError(res, err, 'خطا در ارجاع فاکتور اسکن‌شده به گروه.');
       }
     }
   );

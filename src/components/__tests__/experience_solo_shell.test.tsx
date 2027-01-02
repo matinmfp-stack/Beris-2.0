@@ -65,7 +65,7 @@ describe('shell for a one-person business', () => {
   it('shows team collaboration, the workspace switcher and the shift label to a team', () => {
     render(shell(2));
     expect(document.documentElement.getAttribute('data-team-shape')).toBe('team');
-    expect(screen.queryAllByText('اتاق‌های همکاری').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('گروه‌ها').length).toBeGreaterThan(0);
     expect(screen.queryAllByTestId('workspace-switcher').length).toBeGreaterThan(0);
     expect(screen.queryAllByText('شیفت صبح ۸ تا ۱۷').length).toBeGreaterThan(0);
   });
@@ -73,7 +73,7 @@ describe('shell for a one-person business', () => {
   it('hides them when one person runs the business', () => {
     render(shell(1));
     expect(document.documentElement.getAttribute('data-team-shape')).toBe('solo');
-    expect(screen.queryAllByText('اتاق‌های همکاری').length).toBe(0);
+    expect(screen.queryAllByText('گروه‌ها').length).toBe(0);
     expect(screen.queryAllByText('میز کار من').length).toBe(0);
     expect(screen.queryAllByTestId('workspace-switcher').length).toBe(0);
     expect(screen.queryAllByText('شیفت صبح ۸ تا ۱۷').length).toBe(0);

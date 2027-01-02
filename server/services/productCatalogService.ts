@@ -113,7 +113,9 @@ function addOpeningStockTx(
 export function createProductTx(
   db: DatabaseSync,
   s: LifecycleActor,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  /** `quiet`: one of many goods from a list, whose history is the entry of the list itself. */
+  options: { quiet?: boolean } = {}
 ): { id: string; sku: string; kind: ProductKind } {
   const {
     sku = '',
@@ -285,7 +287,7 @@ export function createProductTx(
       });
     }
 
-    insertAuditLogRow(db, {
+    if (!options.quiet) insertAuditLogRow(db, {
       businessId: s.businessId,
       userId: s.userId,
       userName: s.name,

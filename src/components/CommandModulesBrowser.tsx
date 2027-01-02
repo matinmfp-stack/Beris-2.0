@@ -58,7 +58,7 @@ const MODULE_GROUPS: Array<{
     subtitle: 'فروش، خرید، اسکن سند و تحویل بین‌نقشی',
     items: [
       { id: 'today_pulse', title: 'پالس امروز', subtitle: 'تصمیم‌های فوری و خلاصه روز', icon: Sparkles, target: { pillar: 'today' } },
-      { id: 'work_pods', title: 'غرفه‌های همکاری', subtitle: 'اتاق مشترک تامین و انبار', icon: GitBranch, target: { pillar: 'workflow', tab: 'pods' } },
+      { id: 'work_pods', title: 'گروه‌ها', subtitle: 'گروه‌های کاری و تحویل کار میان همکاران', icon: GitBranch, target: { pillar: 'workflow', tab: 'pods' } },
       { id: 'ocr_inbox', title: 'صندوق اسکن OCR', subtitle: 'استخراج فاکتور با بررسی انسانی', icon: Camera, target: { pillar: 'workflow', tab: 'ocr' } },
       { id: 'sales_orders', title: 'فروش و پیش‌فاکتور', subtitle: 'صدور، تبدیل و مرجوعی فروش', icon: FileText, target: { pillar: 'workflow', tab: 'sales' } },
       { id: 'purchases', title: 'خرید و هزینه‌ها', subtitle: 'سفارش خرید و ثبت مخارج', icon: ShoppingBag, target: { pillar: 'workflow', tab: 'purchases' } },

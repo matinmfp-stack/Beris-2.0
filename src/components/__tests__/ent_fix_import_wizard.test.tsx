@@ -56,7 +56,7 @@ describe('WRK-40: numbers of a product list are read as they are written', () =>
     );
     fireEvent.change(document.querySelector('textarea') as HTMLTextAreaElement, { target: { value: csv } });
     const page = document.body.textContent ?? '';
-    fireEvent.click(screen.getByRole('button', { name: /اعتبارسنجی نهایی/ }));
+    fireEvent.click(screen.getByRole('button', { name: /بررسی نهایی/ }));
     await waitFor(() => expect(onImportRows).toHaveBeenCalled());
     return { page, rows: (onImportRows.mock.calls[0] as unknown as [string, Array<Record<string, unknown>>])[1] };
   };

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { materialise } from '../lib/motion.ts';
-import { AlertCircle, Image as ImageIcon, Plus, Trash2, Upload, X } from 'lucide-react';
+import { AlertCircle, ChevronDown, Image as ImageIcon, Plus, Trash2, Upload, X } from 'lucide-react';
+import { formatToman } from '../engine/money.ts';
 import { toPersianDigits } from '../engine/persian.ts';
 import { tradeById, type TradeSettingsSlice } from '../engine/trades.ts';
 import type { Product, ProductTechnicalSpec, ProductVariant } from '../engine/types.ts';
 import { prepareUploadImageDataUrl } from '../lib/imageUpload.ts';
+import { guessCategory, marginOf, namesLike, percentFa, usedUnits } from '../lib/productDraft.ts';
 import { DateInput } from './forms/DateInput.tsx';
 import { MoneyInput } from './forms/MoneyInput.tsx';
 import { QuantityInput } from './forms/QuantityInput.tsx';
@@ -20,6 +22,8 @@ interface ProductFormModalProps {
   settings?: TradeSettingsSlice;
   onClose: () => void;
   onSave: (payload: Record<string, unknown>, existingProduct?: Product | null) => Promise<void>;
+  /** Given to those who may bring in a whole list of goods at once. */
+  onOpenBulkImport?: () => void;
 }
 
 const MEDICAL_CATEGORIES = [
@@ -84,6 +88,7 @@ const SPEC_TEMPLATES: Record<string, ProductTechnicalSpec[]> = {
 
 const FIELD_CLASS = 'w-full mt-1 px-3 py-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)]';
 const LABEL_CLASS = 'block text-xs text-[var(--text-secondary)]';
+const SECTION_CLASS = 'text-xs font-semibold text-[var(--text-secondary)]';
 
 function TextField(props: {
   label: string; value: string; onChange: (value: string) => void; placeholder?: string; required?: boolean; list?: string; className?: string;
@@ -111,13 +116,20 @@ export function ProductFormModal({
   settings = {},
   onClose,
   onSave,
+  onOpenBulkImport,
 }: ProductFormModalProps) {
   const isEdit = Boolean(product);
   const trade = tradeById(settings.trade?.id);
   const followsBatches = Boolean(settings.enabledModules?.includes('medical_supplies'));
   // A business from before trades existed is read as medical when it follows batches, as it was then.
   const medical = trade ? trade.group === 'health' : followsBatches;
-  const [formTab, setFormTab] = useState<'basic' | 'units' | 'pricing' | 'specs'>('basic');
+  // The sheet asks the few things a product needs to be sold; the rest waits behind «بیشتر».
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [unitChoices, setUnitChoices] = useState<string[]>([]);
+  const [otherUnit, setOtherUnit] = useState(false);
+  /** The product just saved with «ثبت و بعدی», until something new is written. */
+  const [savedName, setSavedName] = useState<string | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
 
   // Basic info
   const [name, setName] = useState('');
@@ -180,7 +192,11 @@ export function ProductFormModal({
     if (initializedKeyRef.current === formKey) return;
     initializedKeyRef.current = formKey;
     setError(null);
-    setFormTab('basic');
+    setMoreOpen(false);
+    setSavedName(null);
+    setOtherUnit(false);
+    // Read once as the sheet opens: the choices do not move under the hand while goods are being added.
+    setUnitChoices(usedUnits(allProducts, product?.unit));
     // A new product opens empty; what the form knows comes from the product being edited, and from nowhere else.
     setName(product?.name ?? '');
     setSku(product?.sku ?? '');
@@ -220,7 +236,7 @@ export function ProductFormModal({
     setSubstituteProductIds(product?.substituteProductIds ?? []);
   }, [open, product, followsBatches]);
 
-  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy });
+  const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy, kept: savedName !== null });
 
   if (!open) return null;
 
@@ -246,9 +262,9 @@ export function ProductFormModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (goToUnreadNumber(formRef.current)) return;
+  /** `andNext`: the sheet stays open for the next product and keeps what a run of goods shares. */
+  const save = async (andNext: boolean) => {
+    if (busy || goToUnreadNumber(formRef.current)) return;
     if (name.trim().length < 2) {
       setError('نام کالا حداقل باید ۲ کاراکتر باشد.');
       return;
@@ -261,7 +277,6 @@ export function ProductFormModal({
           ? 'این کالا با بچ نگهداری می‌شود؛ شماره لات و تاریخ انقضا را برای موجودی اولیه وارد کنید.'
           : null;
     if (missing) {
-      setFormTab('pricing');
       setError(missing);
       return;
     }
@@ -312,7 +327,29 @@ export function ProductFormModal({
       }
 
       await onSave(payload, product);
-      onClose();
+      if (!andNext) {
+        onClose();
+        return;
+      }
+      // What differs from one product to the next is emptied; the unit, the category, the brand and the packing stay.
+      setSavedName(name.trim());
+      setName('');
+      setSku('');
+      setBarcode('');
+      setModel('');
+      setSizeSpec('');
+      setColorSpec('');
+      for (const clear of [setUnitPriceRial, setWholesalePriceRial, setInstitutionalPriceRial, setVipPriceRial, setCostPriceRial, setStockQty]) clear(null);
+      for (const clear of [setUnitsPerBox, setBoxesPerCarton, setMinStockThreshold, setSafetyStock, setReorderPoint, setLeadTimeDays]) clear(null);
+      setCostUnknown(false);
+      setLotNumber('');
+      setExpiryDateIso('');
+      setImageDataUrl('');
+      setTechnicalSpecs([]);
+      setVariants([]);
+      setSimilarProductIds([]);
+      setSubstituteProductIds([]);
+      nameRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در ذخیره اطلاعات کالا');
     } finally {
@@ -320,7 +357,21 @@ export function ProductFormModal({
     }
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void save(false);
+  };
+
   const otherProducts = allProducts.filter((p) => p.id !== product?.id);
+  const shownUnit = unit.trim() || 'عدد';
+  const like = namesLike(name, allProducts, product?.id);
+  const categoryGuess = category.trim() ? null : guessCategory(name, otherProducts);
+  const margin = marginOf(unitPriceRial, costPriceRial);
+  const canSave = !busy && name.trim().length >= 2;
+  const chooseUnit = (next: string | null) => {
+    setOtherUnit(next === null);
+    setUnit(next ?? '');
+  };
   const upbNum = unitsPerBox ?? 0;
   const bpcNum = boxesPerCarton ?? 0;
   const knownCategories = [
@@ -336,30 +387,48 @@ export function ProductFormModal({
         {...dialogProps}
         aria-labelledby="product-title"
         onSubmit={handleSubmit}
+        onChange={() => savedName !== null && setSavedName(null)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || isEdit) return;
+          e.preventDefault();
+          void save(true);
+        }}
         initial={surface.initial}
         animate={surface.animate}
         style={{ transformOrigin: '50% 100%', boxShadow: 'var(--edge-highlight), var(--shadow-floating)' }}
         className="relative z-10 w-full max-w-2xl frosted-surface border border-[var(--border-hairline)] sm:rounded-3xl rounded-t-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4"
       >
-        {/* Modal Header */}
+        {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div>
             <h2 id="product-title" className="text-lg font-bold">
-              {isEdit ? `ویرایش کاتالوگ: ${product?.name}` : 'تعریف کالای جدید'}
+              {isEdit ? `ویرایش کالا: ${product?.name}` : 'کالای جدید'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              {isEdit ? 'هر بخشی که عوض شود در کاتالوگ ذخیره می‌شود' : 'برای شروع نام کافی است؛ هر بخش دیگر را که نخواستید خالی بگذارید'}
+              {isEdit ? 'هر چه عوض کنید ذخیره می‌شود.' : 'نام کافی است؛ بقیه را هر وقت خواستید کامل کنید.'}
             </p>
+            {/* Offered before anything is typed, so going there loses nothing. */}
+            {!isEdit && onOpenBulkImport && savedName === null && name.trim() === '' && (
+              <button type="button" onClick={onOpenBulkImport} className="mt-1 min-h-[32px] text-xs font-medium text-[var(--brand-primary)] cursor-pointer">
+                فهرست قیمت دارید؟ همه را یک‌جا از فهرست وارد کنید
+              </button>
+            )}
           </div>
           <button
             type="button"
             onClick={requestClose}
             aria-label="بستن"
-            className="w-9 h-9 rounded-full hover:bg-[var(--bg-surface-muted)] flex items-center justify-center cursor-pointer"
+            className="w-11 h-11 sm:w-9 sm:h-9 rounded-full hover:bg-[var(--bg-surface-muted)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {savedName !== null && (
+          <p aria-live="polite" className="p-3 rounded-xl bg-[var(--bg-surface-muted)] text-xs text-[var(--status-success)]">
+            «{savedName}» ثبت شد. کالای بعدی را بنویسید.
+          </p>
+        )}
 
         {error && (
           <div role="alert" className="p-3 rounded-xl bg-red-500/10 text-[var(--status-danger)] text-xs flex items-center gap-2">
@@ -368,67 +437,173 @@ export function ProductFormModal({
           </div>
         )}
 
-        {/* Modal Sub-tabs */}
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-[var(--bg-surface-muted)]">
-          {[
-            { id: 'basic' as const, label: '۱. اطلاعات پایه و برند' },
-            { id: 'units' as const, label: '۲. واحدها و بسته‌بندی' },
-            { id: 'pricing' as const, label: '۳. قیمت و نقطه سفارش' },
-            { id: 'specs' as const, label: '۴. مشخصات فنی و تصویر' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              // A number that could not be read would be lost with its tab, so it is settled first.
-              onClick={() => goToUnreadNumber(formRef.current) || setFormTab(t.id)}
-              className={`flex-1 px-2.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                formTab === t.id
-                  ? 'bg-[var(--bg-surface)] text-[var(--brand-primary)] shadow-sm font-semibold'
-                  : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {/* TAB 1: Basic Info */}
-        {formTab === 'basic' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
-            <TextField
-              className="sm:col-span-2"
-              label="نام کامل کالا *"
+        {/* What a product needs to be sold */}
+        <div className="space-y-3 text-xs sm:text-sm">
+          <label className={LABEL_CLASS}>
+            نام کالا *
+            <input
+              ref={nameRef}
+              type="text"
               required
               value={name}
-              onChange={setName}
+              onChange={(e) => setName(e.target.value)}
               placeholder={medical ? 'مثلاً آنژیوکت آبی گیج ۲۲ استریل (بسته ۵۰ عددی)' : 'همان‌طور که روی فاکتور می‌آید'}
+              className={`${FIELD_CLASS} text-base`}
             />
-            <TextField label="کد کالا (SKU)" value={sku} onChange={setSku} placeholder="خالی بماند، خودکار داده می‌شود" />
-            <TextField label="بارکد (GTIN / EAN)" value={barcode} onChange={setBarcode} />
-            <TextField label="دسته‌بندی اصلی" value={category} onChange={setCategory} list="product-categories" placeholder="از فهرست انتخاب کنید یا بنویسید" />
-            <datalist id="product-categories">
-              {knownCategories.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-            <TextField label="زیرگروه" value={subCategory} onChange={setSubCategory} placeholder={medical ? 'مثلاً کاتتر وریدی / پانسمان' : undefined} />
-            <TextField label="برند / سازنده" value={brand} onChange={setBrand} />
-            <TextField label="مدل" value={model} onChange={setModel} placeholder={medical ? 'مثلاً لوئرلاک / بدون پودر' : undefined} />
-            <TextField
-              label={medical ? 'سایز / گیج / ابعاد' : 'سایز / ابعاد'}
-              value={sizeSpec}
-              onChange={setSizeSpec}
-              placeholder={medical ? 'مثلاً سایز M یا ۲۲G' : undefined}
-            />
-            <TextField label="رنگ" value={colorSpec} onChange={setColorSpec} />
+          </label>
+          {(like.same || like.alike.length > 0) && (
+            <p role="status" className="text-xs leading-relaxed text-[var(--status-warning)]">
+              {like.same
+                ? `کالایی با همین نام هست (کد ${like.same.sku}). اگر همان است، دوباره ثبتش نکنید.`
+                : `شبیه این در فهرست هست: ${like.alike.map((g) => g.name).join('، ')}`}
+            </p>
+          )}
+
+          <div>
+            <div className={LABEL_CLASS}>واحد</div>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <div role="radiogroup" aria-label="واحد" className="flex flex-wrap items-center gap-1.5">
+                {[...unitChoices, null].map((choice) => {
+                  const chosen = choice === null ? otherUnit : !otherUnit && unit === choice;
+                  return (
+                    <button
+                      key={choice ?? '__other__'}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      onClick={() => chooseUnit(choice)}
+                      className={`min-h-[44px] sm:min-h-[36px] px-3.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                        chosen
+                          ? 'bg-[var(--brand-primary)] border-transparent text-white'
+                          : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {choice ?? 'واحد دیگر'}
+                    </button>
+                  );
+                })}
+              </div>
+              {otherUnit && (
+                <input
+                  type="text"
+                  aria-label="واحد دیگر"
+                  autoFocus
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  placeholder="مثلاً شاخه"
+                  className="w-32 min-h-[44px] sm:min-h-[36px] px-3 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <MoneyInput label="قیمت فروش" valueRial={unitPriceRial} onChange={setUnitPriceRial} />
+            <MoneyInput label="بهای خرید" valueRial={costPriceRial} onChange={setCostPriceRial} />
+          </div>
+          {margin && (
+            <p className={`text-xs tabular-nums ${margin.perUnitRial < 0 ? 'text-[var(--status-warning)]' : 'text-[var(--text-secondary)]'}`}>
+              {margin.perUnitRial < 0
+                ? `قیمت فروش از بهای خرید کمتر است: هر ${shownUnit} ${formatToman(Math.round(-margin.perUnitRial))} زیان.`
+                : `سود هر ${shownUnit} ${formatToman(Math.round(margin.perUnitRial))} (${percentFa(margin.percent)})`}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <TextField label="دسته" value={category} onChange={setCategory} list="product-categories" placeholder="از فهرست انتخاب کنید یا بنویسید" />
+              <datalist id="product-categories">
+                {knownCategories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+              {categoryGuess && (
+                <button
+                  type="button"
+                  onClick={() => setCategory(categoryGuess)}
+                  className="mt-1.5 min-h-[44px] sm:min-h-0 text-xs font-medium text-[var(--brand-primary)] hover:underline cursor-pointer"
+                >
+                  دسته: {categoryGuess}
+                </button>
+              )}
+            </div>
+            {!isEdit && (
+              <QuantityInput label="موجودی اولیه" value={stockQty} onChange={setStockQty} placeholder="اگر اکنون ندارید، خالی بماند" />
+            )}
+          </div>
+
+          {!isEdit && (stockQty ?? 0) > 0 && (
+            <div className="p-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-3 text-xs">
+              <p className="leading-relaxed">
+                موجودی اولیه با بهای خرید هر واحد آن در حساب‌ها ثبت می‌شود و از انبار اصلی قابل فروش است.
+              </p>
+              {!costPriceRial && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={costUnknown}
+                    onChange={(e) => setCostUnknown(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--brand-primary)]"
+                  />
+                  <span>بهای آن را نمی‌دانم</span>
+                </label>
+              )}
+              {!costPriceRial && costUnknown && (
+                <p className="text-[var(--status-warning)]">ارزش این موجودی صفر ثبت می‌شود و سود فروش آن بیشتر از واقع دیده خواهد شد.</p>
+              )}
+              {trackBatches && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <TextField label="شماره لات" value={lotNumber} onChange={setLotNumber} />
+                  <DateInput label="تاریخ انقضا" value={expiryDateIso} onChange={setExpiryDateIso} labelClassName={LABEL_CLASS} className={FIELD_CLASS} />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Everything else, one click away and named, so nobody has to open it to know what is there */}
+        <button
+          type="button"
+          aria-expanded={moreOpen}
+          // A number that could not be read would be lost with its field, so it is settled first.
+          onClick={() => (moreOpen && goToUnreadNumber(formRef.current)) || setMoreOpen(!moreOpen)}
+          className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl bg-[var(--bg-surface-muted)] flex items-center justify-between gap-3 text-start cursor-pointer"
+        >
+          <span className="text-xs leading-relaxed">
+            <span className="font-semibold text-[var(--text-primary)]">بیشتر</span>
+            <span className="text-[var(--text-secondary)]">
+              {' '}
+              (کد و بارکد، برند، بسته‌بندی، قیمت عمده، نقطهٔ سفارش، تصویر)
+            </span>
+          </span>
+          <ChevronDown className={`w-4 h-4 shrink-0 text-[var(--text-secondary)] transition-transform ${moreOpen ? 'rotate-180' : ''}`} />
+        </button>
+
+        {moreOpen && (
+          <div className="space-y-3 text-xs sm:text-sm">
+            <h3 className={SECTION_CLASS}>کد، بارکد و برند</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <TextField label="کد کالا" value={sku} onChange={setSku} placeholder="خالی بماند، خودکار داده می‌شود" />
+              <TextField label="بارکد" value={barcode} onChange={setBarcode} />
+              <TextField label="زیرگروه" value={subCategory} onChange={setSubCategory} placeholder={medical ? 'مثلاً کاتتر وریدی / پانسمان' : undefined} />
+              <TextField label="برند / سازنده" value={brand} onChange={setBrand} />
+              <TextField label="مدل" value={model} onChange={setModel} placeholder={medical ? 'مثلاً لوئرلاک / بدون پودر' : undefined} />
+              <TextField
+                label={medical ? 'سایز / گیج / ابعاد' : 'سایز / ابعاد'}
+                value={sizeSpec}
+                onChange={setSizeSpec}
+                placeholder={medical ? 'مثلاً سایز M یا ۲۲G' : undefined}
+              />
+              <TextField label="رنگ" value={colorSpec} onChange={setColorSpec} />
+            </div>
           </div>
         )}
 
-        {/* TAB 2: Units & Packaging */}
-        {formTab === 'units' && (
-          <div className="space-y-3 text-xs sm:text-sm">
+        {/* Units and packing */}
+        {moreOpen && (
+          <div className="space-y-3 text-xs sm:text-sm pt-3 border-t border-[var(--border-hairline)]">
+            <h3 className={SECTION_CLASS}>واحدها و بسته‌بندی</h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <TextField label="واحد پایه موجودی *" value={unit} onChange={setUnit} placeholder="عدد / بسته / کیلو" />
               <TextField label="واحد خرید (تأمین)" value={purchaseUnit} onChange={setPurchaseUnit} placeholder="مثلاً کارتن" />
               <TextField label="واحد فروش" value={saleUnit} onChange={setSaleUnit} placeholder="مثلاً بسته" />
               <QuantityInput label="تعداد عدد در هر بسته/جعبه" value={unitsPerBox} onChange={setUnitsPerBox} />
@@ -443,9 +618,9 @@ export function ProductFormModal({
 
             {(upbNum > 0 || bpcNum > 0) && (
               <div className="p-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs tabular-nums">
-                ضریب تبدیل: {bpcNum > 0 ? `هر ${purchaseUnit || 'کارتن'} = ${toPersianDigits(bpcNum)} ${unit}` : ''}{' '}
-                {upbNum > 0 ? `· هر ${unit} = ${toPersianDigits(upbNum)} عدد` : ''}
-                {upbNum > 0 && bpcNum > 0 ? ` · جمع هر ${purchaseUnit || 'کارتن'} = ${toPersianDigits(upbNum * bpcNum)} عدد` : ''}
+                ضریب تبدیل: {bpcNum > 0 ? `هر ${purchaseUnit || 'کارتن'} = ${toPersianDigits(bpcNum)} ${shownUnit}` : ''}
+                {upbNum > 0 ? `${bpcNum > 0 ? '، ' : ''}هر ${shownUnit} = ${toPersianDigits(upbNum)} عدد` : ''}
+                {upbNum > 0 && bpcNum > 0 ? `، جمع هر ${purchaseUnit || 'کارتن'} = ${toPersianDigits(upbNum * bpcNum)} عدد` : ''}
               </div>
             )}
 
@@ -473,12 +648,11 @@ export function ProductFormModal({
           </div>
         )}
 
-        {/* TAB 3: Pricing & Stock Thresholds */}
-        {formTab === 'pricing' && (
-          <div className="space-y-3 text-xs sm:text-sm">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <MoneyInput label="بهای خرید / تمام‌شده" valueRial={costPriceRial} onChange={setCostPriceRial} />
-              <MoneyInput label="قیمت فروش استاندارد" valueRial={unitPriceRial} onChange={setUnitPriceRial} />
+        {/* Other prices and reorder levels */}
+        {moreOpen && (
+          <div className="space-y-3 text-xs sm:text-sm pt-3 border-t border-[var(--border-hairline)]">
+            <h3 className={SECTION_CLASS}>قیمت‌های دیگر و نقطهٔ سفارش</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <MoneyInput label="قیمت عمده / همکار" valueRial={wholesalePriceRial} onChange={setWholesalePriceRial} placeholder="اختیاری" />
               <MoneyInput
                 label={medical ? 'قیمت بیمارستانی / سازمانی' : 'قیمت سازمانی'}
@@ -487,40 +661,9 @@ export function ProductFormModal({
                 placeholder="اختیاری"
               />
               <MoneyInput label="قیمت مشتری ویژه" valueRial={vipPriceRial} onChange={setVipPriceRial} placeholder="اختیاری" />
-              {!isEdit && (
-                <QuantityInput label="موجودی اولیه انبار" value={stockQty} onChange={setStockQty} placeholder="اگر اکنون موجودی ندارید، خالی بگذارید" />
-              )}
             </div>
 
-            {!isEdit && (stockQty ?? 0) > 0 && (
-              <div className="p-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] space-y-3 text-xs">
-                <p className="leading-relaxed">
-                  موجودی اولیه با بهای خرید هر واحد آن در حساب‌ها ثبت می‌شود و از انبار اصلی قابل فروش است.
-                </p>
-                {!costPriceRial && (
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={costUnknown}
-                      onChange={(e) => setCostUnknown(e.target.checked)}
-                      className="w-4 h-4 accent-[var(--brand-primary)]"
-                    />
-                    <span>بهای آن را نمی‌دانم</span>
-                  </label>
-                )}
-                {!costPriceRial && costUnknown && (
-                  <p className="text-[var(--status-warning)]">ارزش این موجودی صفر ثبت می‌شود و سود فروش آن بیشتر از واقع دیده خواهد شد.</p>
-                )}
-                {trackBatches && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <TextField label="شماره لات" value={lotNumber} onChange={setLotNumber} />
-                    <DateInput label="تاریخ انقضا" value={expiryDateIso} onChange={setExpiryDateIso} labelClassName={LABEL_CLASS} className={FIELD_CLASS} />
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border-hairline)]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <QuantityInput label="حداقل هشدار" value={minStockThreshold} onChange={setMinStockThreshold} />
               <QuantityInput label="ذخیره احتیاطی" value={safetyStock} onChange={setSafetyStock} />
               <QuantityInput label="نقطه سفارش مجدد" value={reorderPoint} onChange={setReorderPoint} />
@@ -529,9 +672,10 @@ export function ProductFormModal({
           </div>
         )}
 
-        {/* TAB 4: Technical Specs, Variants, Image & Relations */}
-        {formTab === 'specs' && (
-          <div className="space-y-4 text-xs">
+        {/* Picture, details, variants and related goods */}
+        {moreOpen && (
+          <div className="space-y-4 text-xs pt-3 border-t border-[var(--border-hairline)]">
+            <h3 className={SECTION_CLASS}>تصویر، مشخصات و کالاهای مرتبط</h3>
             {/* Image uploader */}
             <div className="p-3 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -608,6 +752,7 @@ export function ProductFormModal({
                       next[idx] = { ...sp, key: e.target.value };
                       setTechnicalSpecs(next);
                     }}
+                    aria-label="عنوان ویژگی"
                     placeholder="عنوان (مثلاً جنس)"
                     className="w-1/3 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
@@ -619,12 +764,14 @@ export function ProductFormModal({
                       next[idx] = { ...sp, value: e.target.value };
                       setTechnicalSpecs(next);
                     }}
+                    aria-label="مقدار ویژگی"
                     placeholder={template?.find((t) => t.key === sp.key)?.value ?? 'مقدار'}
                     className="flex-1 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
                   <button
                     type="button"
                     onClick={() => setTechnicalSpecs(technicalSpecs.filter((_, i) => i !== idx))}
+                    aria-label="حذف ویژگی"
                     className="p-1.5 text-[var(--status-danger)] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -661,6 +808,7 @@ export function ProductFormModal({
                       next[idx] = { ...v, label: e.target.value };
                       setVariants(next);
                     }}
+                    aria-label="عنوان تنوع"
                     placeholder="عنوان (مثلاً سایز L)"
                     className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
@@ -672,6 +820,7 @@ export function ProductFormModal({
                       next[idx] = { ...v, size: e.target.value };
                       setVariants(next);
                     }}
+                    aria-label="سایز تنوع"
                     placeholder="سایز"
                     className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
@@ -687,6 +836,7 @@ export function ProductFormModal({
                   <button
                     type="button"
                     onClick={() => setVariants(variants.filter((_, i) => i !== idx))}
+                    aria-label="حذف تنوع"
                     className="justify-self-start p-1.5 text-[var(--status-danger)] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -733,21 +883,32 @@ export function ProductFormModal({
           </div>
         )}
 
-        {/* Submit Footer */}
-        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-[var(--border-hairline)]">
           <button
             type="button"
             onClick={requestClose}
-            className="min-h-[42px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
+            className="min-h-[44px] px-4 rounded-full bg-[var(--bg-surface-muted)] text-xs font-medium cursor-pointer"
           >
-            انصراف
+            {savedName !== null ? 'پایان' : 'انصراف'}
           </button>
+          {!isEdit && (
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={() => void save(true)}
+              title="Ctrl+Enter"
+              className="min-h-[44px] px-4 rounded-full border border-[var(--brand-primary)] text-[var(--brand-primary)] text-xs sm:text-sm font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              ثبت و بعدی
+            </button>
+          )}
           <button
             type="submit"
-            disabled={busy || name.trim().length < 2}
-            className="min-h-[42px] px-6 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold disabled:opacity-50 cursor-pointer"
+            disabled={!canSave}
+            className="min-h-[44px] px-6 rounded-full bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold disabled:opacity-50 cursor-pointer"
           >
-            {busy ? 'در حال ذخیره...' : isEdit ? 'ذخیره تغییرات کالا' : 'افزودن به کاتالوگ و انبار'}
+            {busy ? 'در حال ذخیره...' : isEdit ? 'ذخیره تغییرات' : 'ثبت کالا'}
           </button>
         </div>
       </motion.form>

@@ -23,6 +23,11 @@ export function saleCredit(
 ): SaleCredit | null {
   const addsRial = invoice.remainingCreditRial;
   if (invoice.type !== 'sale' || !(addsRial > 0)) return null;
+  return creditStanding(party, owedNowRial, addsRial);
+}
+
+/** Where a customer stands against their limit once `addsRial` more is owed; also before anything is added. */
+export function creditStanding(party: Pick<Party, 'creditLimitRial'>, owedNowRial: number | null, addsRial: number): SaleCredit {
   const limitRial = Number(party.creditLimitRial) || 0;
   const overByRial = limitRial > 0 && owedNowRial !== null ? Math.max(0, owedNowRial + addsRial - limitRial) : 0;
   return { limitRial, owedNowRial, addsRial, overByRial };

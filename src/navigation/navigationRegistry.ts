@@ -85,7 +85,7 @@ export interface NavigationItem {
   mobileVisibility: 'drawer' | 'bottom' | 'hidden';
   order: number;
   shortcut?: string;
-  badgeKey?: 'approvals' | 'finance' | 'ocr' | 'conflicts';
+  badgeKey?: 'approvals' | 'finance' | 'ocr' | 'conflicts' | 'talk';
 }
 
 export interface NavigationGroup {
@@ -190,8 +190,8 @@ export const NAVIGATION_REGISTRY: readonly NavigationItem[] = [
   },
   {
     id: 'wc_pods',
-    labelFa: 'اتاق‌های همکاری',
-    labelEn: 'Work Pods',
+    labelFa: 'گروه‌ها',
+    labelEn: 'Groups',
     descriptionFa: 'هماهنگی خرید، انبار و فروش با ارجاع مرحله‌ای',
     descriptionEn: 'Cross-team handoffs across purchasing, warehouse, and sales',
     icon: GitBranch,
@@ -204,6 +204,7 @@ export const NAVIGATION_REGISTRY: readonly NavigationItem[] = [
     visibility: 'visible',
     mobileVisibility: 'drawer',
     order: 22,
+    badgeKey: 'talk',
   },
   {
     id: 'wc_ocr_review',

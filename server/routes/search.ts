@@ -283,7 +283,7 @@ export function executeScopedGlobalSearch(
           category: 'tasks',
           ...catLabels('tasks'),
           title: item.titleFa,
-          subtitle: `اتاق همکاری: ${pod.nameFa}`,
+          subtitle: `گروه کاری: ${pod.nameFa}`,
           meta: item.stage,
           pillar: 'work_center',
           subTarget: 'pods',
