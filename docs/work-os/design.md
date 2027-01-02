@@ -351,10 +351,33 @@ in `GroupsDesk.tsx` and `RecordTalks.tsx`; the server is unchanged):
 - On the groups page a wish reaches only the conversation it was made for, each wish carries a new
   number, and a conversation opened by hand afterwards opens at its newest messages.
 
-Next: C-6 (d) moving a message with its source kept. Planned: the message row itself moves (its id,
-earlier texts, files and search key go with it), a line stays in its old place, only its writer or
-the source group's manager may move it, the writer must be a reader of the destination, and the
-name of the other place is told only to somebody who reads it.
+C-6 (d-1), moving a message to the conversation it belongs in, on the server (done; migration
+`070_moved_messages`, `moveMessageTx` and `movePlaces` in `conversationService.ts`):
+
+- The message row itself moves to the end of the destination: its id stays, so its files, its
+  search key, its earlier texts and personal bookmarks go with it. It stands there at the moment it
+  was brought; when it was written, and every place it has been (`moved_json.steps`), is kept.
+- A line written by the program stays in the old place under the same number and moment (an
+  `event` of type `moved`), and carries the sender's key of the message, so a message sent again
+  from a weak connection gets the line back and is not written twice. Reactions and the pin were
+  the old place's and are dropped; the answer-to number is cleared; only readers of the destination
+  stay named.
+- Who: the writer, or whoever arranges the group the message was written in; only the writer in a
+  direct or record conversation. The mover must be able to write in the source. Whether they may
+  move is asked before anything about the destination, so a refusal tells nothing about it.
+- Where: a conversation the mover reads and writes in. The writer must read it too (409 otherwise),
+  unless their account is off: nobody's words go where they cannot follow them.
+- What each reader is told is asked at read time. The name of the place a message came from
+  (`moved.from`) and of the place it went to (`event.movedTo`, with its number there) are given
+  only to somebody who reads that place now; `null` otherwise. An earlier text is given only to
+  somebody who reads the conversation it was said in (`conversation_message_revisions.conversation_id`,
+  empty meaning "where the message is"); the "changed" flag follows the same rule. A backup tests an
+  earlier text against the conversation it was said in, not the one the message is in now.
+- Doors: `POST /api/conversations/messages/:messageId/move { toConversationId }` (20 a minute per
+  person) and `GET /api/conversations/messages/:messageId/move-places`.
+
+Next: C-6 (d-2), the same on screen: the action on a message, a sheet to pick the destination, the
+line left behind with "go to the message", and the label on a message that was brought.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

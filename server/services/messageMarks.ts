@@ -125,6 +125,18 @@ export const bookmarkRows = (db: DatabaseSync, businessId: string, userId: strin
     )
     .all(businessId, userId, limit) as unknown as BookmarkRow[];
 
+/**
+ * A message that is taken to another conversation leaves behind what the people of the old place put
+ * on it for each other (reactions, its pin). A bookmark is its maker's own and goes with the message;
+ * it shows again only to somebody who reads the new place.
+ */
+export function carryMarksTo(db: DatabaseSync, businessId: string, messageId: string, conversationId: string): void {
+  for (const table of ['conversation_reactions', 'conversation_pins']) {
+    db.prepare(`DELETE FROM ${table} WHERE message_id = ? AND business_id = ?`).run(messageId, businessId);
+  }
+  db.prepare('UPDATE conversation_bookmarks SET conversation_id = ? WHERE message_id = ? AND business_id = ?').run(conversationId, messageId, businessId);
+}
+
 /** A message its writer took back carries nothing any more: no reaction, no pin, and it is nobody's bookmark. */
 export function dropMarksOf(db: DatabaseSync, businessId: string, messageId: string): void {
   for (const table of ['conversation_reactions', 'conversation_pins', 'conversation_bookmarks']) {

@@ -24,6 +24,11 @@ export function eventWords(event: ConversationEvent): string {
       return `${by} گروه را بست`;
     case 'reopened':
       return `${by} گروه را دوباره باز کرد`;
+    case 'moved': {
+      // The line left where a message was. Where it went is said only when the server named the place for this reader.
+      const whose = event.userId !== null && event.userId === event.byUserId ? 'خود' : who;
+      return `${by} پیام ${whose} را به ${event.movedTo ? `«${event.movedTo.name}»` : 'گفت‌وگوی دیگری'} برد`;
+    }
     default:
       return '';
   }

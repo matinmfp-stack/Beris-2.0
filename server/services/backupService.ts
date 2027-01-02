@@ -35,7 +35,9 @@ export const OF_A_CONVERSATION: Readonly<Record<string, string>> = {
   conversation_reactions: 'conversation_id',
   conversation_pins: 'conversation_id',
   collab_files: 'conversation_id',
-  conversation_message_revisions: '(SELECT m.conversation_id FROM conversation_messages m WHERE m.id = conversation_message_revisions.message_id)',
+  // An earlier text belongs to the conversation it was said in; one that names none was said where its message is.
+  conversation_message_revisions:
+    'COALESCE(conversation_message_revisions.conversation_id, (SELECT m.conversation_id FROM conversation_messages m WHERE m.id = conversation_message_revisions.message_id))',
 };
 
 interface TableContent {

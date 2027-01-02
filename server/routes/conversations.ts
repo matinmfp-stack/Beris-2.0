@@ -10,6 +10,8 @@ import {
   listPins,
   markConversationReadTx,
   messageRevisions,
+  moveMessageTx,
+  movePlaces,
   openDirectConversationTx,
   postMessageTx,
   readConversation,
@@ -62,8 +64,10 @@ const mayUploadNow = perMinute(30);
 const mayOpenNow = perMinute(20);
 /** put or take this many reactions, pins and bookmarks, */
 const mayMarkNow = perMinute(60);
-/** and search this many times. */
+/** search this many times, */
 const maySearchNow = perMinute(30);
+/** and take this many messages to another conversation. */
+const mayMoveNow = perMinute(20);
 
 /** One piece of a file, as bytes. Read only after the caller is known, and never more than one piece. */
 const readPiece = express.raw({ type: 'application/octet-stream', limit: FILE_CHUNK_BYTES });
@@ -169,6 +173,23 @@ export function registerConversationRoutes(app: Express): void {
   app.get('/api/conversations/messages/:messageId/revisions', requireAuth, answer(200, (actor, req) => ({
     revisions: messageRevisions(db, actor, req.params.messageId),
   })));
+
+  // Taking a message to another conversation. Who may, and where to, is the service's answer; asking where is free.
+  app.get('/api/conversations/messages/:messageId/move-places', requireAuth, answer(200, (actor, req) => ({
+    places: movePlaces(db, actor, req.params.messageId),
+  })));
+  app.post('/api/conversations/messages/:messageId/move', requireAuth, (req: AuthenticatedRequest, res) => {
+    const actor = actorOf(req);
+    if (!mayMoveNow(actor)) {
+      res.status(429).json({ error: 'پیام‌ها پشت سر هم جابه‌جا شد. چند لحظه صبر کنید و دوباره تلاش کنید.' });
+      return;
+    }
+    try {
+      res.status(200).json({ message: moveMessageTx(db, actor, req.params.messageId, { toConversationId: (req.body ?? {}).toConversationId }) });
+    } catch (err) {
+      refuse(res, err);
+    }
+  });
 
   // A reaction, a pin and a bookmark on one message. Each is put or taken by the same door, so doing it twice changes nothing.
   const mark = (work: (actor: LifecycleActor, messageId: string, body: Record<string, unknown>) => unknown) =>

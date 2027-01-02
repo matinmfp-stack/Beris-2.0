@@ -51,18 +51,64 @@ export interface NewUpload {
   clientKey?: unknown;
 }
 
-/** Things that happened to the group itself, said in its conversation so nobody joins or leaves unseen. */
-export const CONVERSATION_EVENT_TYPES = ['joined', 'added', 'left', 'removed', 'closed', 'reopened'] as const;
+/**
+ * Things that happened in a conversation and are said in it by the program: to the group itself, so
+ * nobody joins or leaves unseen, and `moved`, the line left where a message was taken from.
+ */
+export const CONVERSATION_EVENT_TYPES = ['joined', 'added', 'left', 'removed', 'closed', 'reopened', 'moved'] as const;
 export type ConversationEventType = (typeof CONVERSATION_EVENT_TYPES)[number];
+
+export interface ConversationPerson {
+  userId: string;
+  name: string;
+  /** False when the account is off: what is written waits for them. */
+  active: boolean;
+}
+
+/** The kinds of record that have a conversation of their own. */
+export const RECORD_TYPES = ['party', 'invoice', 'product', 'task'] as const;
+export type RecordType = (typeof RECORD_TYPES)[number];
+export interface RecordRef {
+  type: RecordType;
+  id: string;
+}
+
+/** A conversation, as somebody who reads it now may name it. It is never made for anybody else. */
+export interface TalkPlace {
+  conversationId: string;
+  kind: 'space' | 'direct' | 'record';
+  spaceId: string | null;
+  record?: RecordRef & { label: string; what: string };
+  /** The people of a direct conversation; empty otherwise. */
+  people: ConversationPerson[];
+  /** Ready to say: the group's name, the record's, or the other people of a direct conversation. */
+  name: string;
+}
 
 export interface ConversationEvent {
   type: ConversationEventType;
-  /** Whom it is about (for closed and reopened: nobody). */
+  /** Whom it is about (for closed and reopened: nobody; for moved: the writer of the message). */
   userId: string | null;
   userName: string;
   /** Who did it. */
   byUserId: string | null;
   byName: string;
+  /**
+   * Only on `moved`: where the message is now and its number there, for somebody who reads that
+   * conversation. Nothing for anybody else, who is told only that it was moved.
+   */
+  movedTo?: (TalkPlace & { seq: number }) | null;
+}
+
+/** On a message that was brought from another conversation. */
+export interface MovedHere {
+  /** Where it was brought from, for somebody who reads that conversation now. Nothing for anybody else. */
+  from: TalkPlace | null;
+  byUserId: string;
+  byName: string;
+  movedAtIso: string;
+  /** When its writer wrote it. */
+  writtenAtIso: string;
 }
 
 /** The reactions the app offers, in the order it shows them. Nothing else is taken. */
@@ -101,6 +147,9 @@ export interface ConversationMessage {
   pinned: boolean;
   /** Kept by the asker for themselves. Nobody else is ever told. */
   bookmarked: boolean;
+  /** Only on a message that was brought here from another conversation. */
+  moved?: MovedHere;
+  /** When it was written; for a message that was brought here, when it was brought. */
   createdAtIso: string;
   mine: boolean;
 }
@@ -130,20 +179,6 @@ export const isDirectConversation = (conversationId: string): boolean => convers
 /** The most people one such conversation holds, the person who starts it included. A larger circle is a group. */
 export const DIRECT_MAX_PEOPLE = 12;
 
-export interface ConversationPerson {
-  userId: string;
-  name: string;
-  /** False when the account is off: what is written waits for them. */
-  active: boolean;
-}
-
-/** The kinds of record that have a conversation of their own. */
-export const RECORD_TYPES = ['party', 'invoice', 'product', 'task'] as const;
-export type RecordType = (typeof RECORD_TYPES)[number];
-export interface RecordRef {
-  type: RecordType;
-  id: string;
-}
 /** The conversation of a record has an id made of this, the kind of record and the record's own id. */
 export const RECORD_PREFIX = 'rc_';
 export const conversationIdOfRecord = (type: RecordType, id: string): string => `${RECORD_PREFIX}${type}_${id}`;

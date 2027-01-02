@@ -115,6 +115,10 @@ export function activeSpaceMemberIds(db: DatabaseSync, businessId: string, space
   ).map((m) => m.user_id);
 }
 
+/** What a group is called. Whether the asker may be told was asked before. */
+export const spaceNameOf = (db: DatabaseSync, businessId: string, spaceId: string): string =>
+  (db.prepare('SELECT name_fa FROM work_pods WHERE id = ? AND business_id = ?').get(spaceId, businessId) as { name_fa: string } | undefined)?.name_fa ?? '';
+
 /** Everybody who reads the group now and whose account is on: managers, members and followers. */
 export function spaceReaderIds(db: DatabaseSync, businessId: string, spaceId: string): string[] {
   return (

@@ -24,6 +24,17 @@ describe('what the group itself says', () => {
   it('still reads when a name is gone', () => {
     expect(eventWords(event('added', { userName: '', byName: '' }))).toBe('یک همکار، یک همکار را به گروه افزود');
   });
+
+  it('words the line left where a message was taken from, naming the other place only when the server did', () => {
+    const there = { conversationId: 'cv_b', kind: 'space' as const, spaceId: 'b', people: [], name: 'سفارش‌ها', seq: 7 };
+    expect(eventWords(event('moved', { movedTo: there }))).toBe('رضا پیام سارا را به «سفارش‌ها» برد');
+    expect(eventWords(event('moved', { movedTo: null }))).toBe('رضا پیام سارا را به گفت‌وگوی دیگری برد');
+    expect(eventWords(event('moved'))).toBe('رضا پیام سارا را به گفت‌وگوی دیگری برد');
+    // Somebody who moved their own message is named once.
+    expect(eventWords(event('moved', { byUserId: 'u2', byName: 'سارا', movedTo: there }))).toBe('سارا پیام خود را به «سفارش‌ها» برد');
+    expect(eventWords(event('moved', { byUserId: 'u2', byName: 'سارا', movedTo: null }))).toBe('سارا پیام خود را به گفت‌وگوی دیگری برد');
+    expect(eventWords(event('moved', { userName: '', byName: '', movedTo: null }))).toBe('یک همکار پیام یک همکار را به گفت‌وگوی دیگری برد');
+  });
 });
 
 describe('the day and the hour of a message', () => {

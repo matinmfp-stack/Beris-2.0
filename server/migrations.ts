@@ -2272,6 +2272,18 @@ export const MIGRATIONS: Migration[] = [
       keyAllMessages(db);
     },
   },
+  {
+    // Taking a message to the conversation it belongs in. The message keeps, beside itself, where it
+    // was and who moved it; and each earlier text of a message keeps the conversation it was said in,
+    // so that it is read (and put in a backup) by the people of that place only. Nothing until a
+    // message is moved: an earlier text with no place was said where its message is.
+    id: 70,
+    name: '070_moved_messages',
+    run: (db) => {
+      db.exec('ALTER TABLE conversation_messages ADD COLUMN moved_json TEXT');
+      db.exec('ALTER TABLE conversation_message_revisions ADD COLUMN conversation_id TEXT');
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {
