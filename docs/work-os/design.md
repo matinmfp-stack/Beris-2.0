@@ -321,9 +321,24 @@ C-6 (c-1), search on the server (done; `searchConversations`, `readableConversat
   inside one conversation. The readable conversations are scanned; a text index is the step after
   this if a business ever holds millions of messages.
 
-Next: C-6 (c-2) search on the screen, then "go to one message" (a window of the conversation around
-the found message, also wanted by bookmarks and by pins of messages that are not on screen), (d)
-moving a message with its source kept.
+C-6 (c-2), search on the screen (done; `TalkSearchSheet` in `src/components/spaces/TalkSearch.tsx`,
+`foundIn` in `src/lib/messageSearch.ts`):
+
+- A button beside "my bookmarks" on the groups page opens a sheet that says it looks only in the
+  conversations the reader reads. Nothing is asked under two letters of the search key; the server is
+  asked once the typing rests (300 ms); a search that was typed over is dropped and its late answer is
+  never shown. A shut sheet asks nothing; opened again it keeps the words and asks anew, because the
+  reader's access may have changed.
+- Each hit shows its place with its kind, who said it and when, and a piece of the text with the
+  found words marked as they were written, however they were typed. When the words stand only in a
+  file's name, that name is shown. If the exact place cannot be found safely, nothing is marked.
+- On a wide screen the search can be narrowed to the conversation open beside the lists (`in=`); on a
+  phone it cannot, since nothing is open behind the sheet. Opening a hit shuts the sheet and opens
+  its conversation, also one that is not in the page's lists.
+
+Next: C-6 (c-3) "go to one message" (a window of the conversation around the found message, also
+wanted by bookmarks and by pins of messages that are not on screen), (d) moving a message with its
+source kept.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

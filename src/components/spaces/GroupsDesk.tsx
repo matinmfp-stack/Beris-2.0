@@ -18,7 +18,7 @@ import { DIRECT_TALK_WORDS, talkTotals, type TalkTotals } from '../../lib/conver
 import { directRows, type DirectRow } from '../../lib/directTalk.ts';
 import { recordRows, type RecordRow } from '../../lib/recordTalk.ts';
 import { useMediaQuery } from '../../lib/useMediaQuery.ts';
-import { conversationIdOfSpace, type BookmarkedMessage, type ConversationSummary } from '../../types/conversations.ts';
+import { conversationIdOfSpace, type ConversationSummary, type PlacedMessage } from '../../types/conversations.ts';
 import {
   SPACE_KIND_FA,
   SPACE_KIND_LINK,
@@ -38,6 +38,7 @@ import { GroupConversation } from './GroupConversation.tsx';
 import { MyBookmarksSheet } from './MyBookmarks.tsx';
 import { RecordTalkBody, RecordTalkList } from './RecordTalks.tsx';
 import { TalkBadge } from './TalkRows.tsx';
+import { TalkSearchSheet } from './TalkSearch.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
 const MAIN_BUTTON = 'min-h-11 cursor-pointer rounded-full bg-[var(--brand-primary)] px-5 text-[13px] font-semibold text-white disabled:opacity-50';
@@ -114,6 +115,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const [phoneRecordOpen, setPhoneRecordOpen] = useState(false);
   /** The list of what I kept for myself, and a conversation opened from it that the list of conversations does not hold. */
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [lent, setLent] = useState<ConversationSummary | null>(null);
   /** Moves when a bookmark was let go from the list, so an open conversation reads itself again. */
   const [letGo, setLetGo] = useState(0);
@@ -186,6 +188,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
   const chosenRecord = allRecords.find((r) => r.id === recordKey) ?? null;
   /** A conversation outside the groups is open beside the list. */
   const aside = chosenDirect !== null || chosenRecord !== null;
+  /** The conversation in the pane beside the lists: a search can be narrowed to it. On a phone nothing is open behind the search. */
+  const hereId = !wide ? null : (chosenDirect?.id ?? chosenRecord?.id ?? (chosen ? conversationIdOfSpace(chosen.id) : null));
+  const hereTitle = chosenDirect?.title ?? chosenRecord?.title ?? chosen?.name ?? '';
+  const searchHere = useMemo(() => (hereId ? { id: hereId, title: hereTitle } : null), [hereId, hereTitle]);
   // What the page shows under the list follows the open group; on a phone, before any is pressed, the first of the list.
   const shownKey = chosenKey ?? view.open[0]?.space.id ?? null;
   useEffect(() => {
@@ -259,8 +265,8 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     setDirectId(null);
     if (!wide) setPhoneRecordOpen(true);
   };
-  /** Opens the conversation a kept message was said in, wherever it is. */
-  const openKept = (kept: BookmarkedMessage) => {
+  /** Opens the conversation a kept or found message was said in, wherever it is. */
+  const openKept = (kept: PlacedMessage) => {
     if (kept.kind === 'space') {
       setSideOf({ id: kept.spaceId, side: 'talk' });
       setChosenId(kept.spaceId);
@@ -276,6 +282,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       if (!wide) (kept.kind === 'direct' ? setPhoneDirectOpen : setPhoneRecordOpen)(true);
     }
     setBookmarksOpen(false);
+    setSearchOpen(false);
   };
   /** The conversation with these colleagues: the server gives the one they have, or a new one. */
   const startDirect = async (userIds: string[]) => {
@@ -546,6 +553,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-bold">گروه‌ها</h2>
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" aria-label="جست‌وجو در گفت‌وگوها" onClick={() => setSearchOpen(true)} className={`${QUIET_BUTTON} inline-flex items-center gap-1.5`}>
+            <Search className="size-4" aria-hidden />
+            <span>جست‌وجو</span>
+          </button>
           <button type="button" onClick={() => setBookmarksOpen(true)} className={`${QUIET_BUTTON} inline-flex items-center gap-1.5`}>
             <Bookmark className="size-4" aria-hidden />
             <span>نشانک‌های من</span>
@@ -565,6 +576,15 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         groupName={(spaceId) => (spaces ?? []).find((s) => s.id === spaceId)?.name ?? null}
         onOpenTalk={openKept}
         onLetGo={() => setLetGo((n) => n + 1)}
+      />
+      <TalkSearchSheet
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        token={token}
+        myUserId={myUserId}
+        groupName={(spaceId) => (spaces ?? []).find((s) => s.id === spaceId)?.name ?? null}
+        here={searchHere}
+        onOpenTalk={openKept}
       />
 
       {problem && (
