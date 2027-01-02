@@ -246,9 +246,16 @@ function toMessage(
   const event = eventOf(row, names, reader);
   const record = row.kind === 'text' ? movedOf(row) : null;
   const step = record ? record.steps[record.steps.length - 1] : null;
+  const cameFrom = step ? reader.tell(step.from) : null;
   const moved: MovedHere | undefined =
     record && step
-      ? { from: reader.tell(step.from), byUserId: step.byUserId, byName: names.get(step.byUserId) ?? '', movedAtIso: step.atIso, writtenAtIso: record.writtenAtIso }
+      ? {
+          from: cameFrom ? { ...cameFrom, seq: step.fromSeq } : null,
+          byUserId: step.byUserId,
+          byName: names.get(step.byUserId) ?? '',
+          movedAtIso: step.atIso,
+          writtenAtIso: record.writtenAtIso,
+        }
       : undefined;
   // That a message was changed in another place is told to the people of that place only.
   const changedHere = (): boolean => {

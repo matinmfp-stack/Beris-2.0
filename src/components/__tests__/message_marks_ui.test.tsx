@@ -378,11 +378,11 @@ describe('the buttons of a message', () => {
   it('come in one order for somebody else\'s message and for the person\'s own', async () => {
     await open({ messages: [message(1), own(2)], lastReadSeq: 2 });
     expect(names(1)).toEqual(['پاسخ', 'واکنش', 'سنجاق', 'نشانک']);
-    expect(names(2)).toEqual(['پاسخ', 'واکنش', 'سنجاق', 'نشانک', 'تغییر', 'برداشتن پیام']);
+    expect(names(2)).toEqual(['پاسخ', 'واکنش', 'سنجاق', 'نشانک', 'تغییر', 'بردن به جای دیگر', 'برداشتن پیام']);
   });
 
   it('say what each «برداشتن» takes away: the pin, the bookmark, or the message itself', async () => {
     await open({ messages: [own(1, { pinned: true, bookmarked: true })], pins: ['m1'], lastReadSeq: 1 });
-    expect(names(1)).toEqual(['پاسخ', 'واکنش', 'برداشتن سنجاق', 'برداشتن نشانک', 'تغییر', 'برداشتن پیام']);
+    expect(names(1)).toEqual(['پاسخ', 'واکنش', 'برداشتن سنجاق', 'برداشتن نشانک', 'تغییر', 'بردن به جای دیگر', 'برداشتن پیام']);
   });
 });

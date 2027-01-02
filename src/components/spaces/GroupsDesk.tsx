@@ -3,7 +3,7 @@ import { Bookmark, Plus, Search, X } from 'lucide-react';
 import { roleLabelFa } from '../../engine/auditText.ts';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
-import { summaryOfBookmark } from '../../lib/bookmarkView.ts';
+import { summaryOfBookmark, type PlaceToOpen } from '../../lib/bookmarkView.ts';
 import {
   GROUP_DRAFT_START,
   draftFromSuggestion,
@@ -272,10 +272,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     setDirectId(null);
     if (!wide) setPhoneRecordOpen(true);
   };
-  /** Opens the conversation a kept or found message was said in, wherever it is, on that message. */
-  const openKept = (kept: PlacedMessage) => {
+  /** Opens a conversation, wherever it is, on one of its messages. The server named the place; it decides again when the conversation is asked for. */
+  const openPlace = (kept: PlaceToOpen, seq: number) => {
     wishCount.current += 1;
-    setWanted({ conversationId: kept.conversationId, seq: kept.message.seq, stamp: wishCount.current });
+    setWanted({ conversationId: kept.conversationId, seq, stamp: wishCount.current });
     if (kept.kind === 'space') {
       setSideOf({ id: kept.spaceId, side: 'talk' });
       setChosenId(kept.spaceId);
@@ -293,6 +293,10 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
     setBookmarksOpen(false);
     setSearchOpen(false);
   };
+  /** Opens the conversation a kept or found message was said in, on that message. */
+  const openKept = (kept: PlacedMessage) => openPlace(kept, kept.message.seq);
+  /** Follows a moved message: from the line it left to where it is, or from the message back to that line. */
+  const follow = (place: PlaceToOpen & { seq: number }) => openPlace(place, place.seq);
   /** The conversation with these colleagues: the server gives the one they have, or a new one. */
   const startDirect = async (userIds: string[]) => {
     const got = await mutateApiJson<{ conversation: ConversationSummary }>({ url: '/api/conversations/direct', method: 'POST', token, body: { userIds } });
@@ -511,6 +515,8 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
         readOnlyWhy={whyOnlyRead(space)}
         logClassName={logClassName}
         goTo={goToIn(conversationIdOfSpace(space.id))}
+        mayMoveOthers={space.my.mayManage}
+        onGoElsewhere={follow}
       />
     ) : (
       cardBody(space)
@@ -528,6 +534,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       logClassName={logClassName}
       words={DIRECT_TALK_WORDS}
       goTo={goToIn(row.id)}
+      onGoElsewhere={follow}
     />
   );
 
@@ -542,6 +549,7 @@ export function GroupsDesk({ token, myUserId, stamp, onSaved, onChoose, talk, on
       onRead={() => void loadNews()}
       logClassName={logClassName}
       goTo={goToIn(row.id)}
+      onGoElsewhere={follow}
     />
   );
 

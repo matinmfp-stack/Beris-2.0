@@ -1,6 +1,6 @@
 import { addDaysIso, jalaliLongLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatNumberFa, toPersianDigits } from '../engine/persian.ts';
-import type { ConversationEvent, ConversationMessage, MessageReaction } from '../types/conversations.ts';
+import type { ConversationEvent, ConversationMessage, MessageReaction, MovedHere, TalkPlace } from '../types/conversations.ts';
 import { fileWords } from './messageFiles.ts';
 
 /** How a conversation is laid out for reading. Nothing here decides who may see what; the server did. */
@@ -32,6 +32,23 @@ export function eventWords(event: ConversationEvent): string {
     default:
       return '';
   }
+}
+
+/**
+ * Said on a message that was brought from another conversation: where from (named only when the
+ * server named it for this reader), who brought it when that was not its writer, and when it was written.
+ */
+export function movedWords(moved: MovedHere, authorUserId: string | null, now: Date = new Date()): string {
+  const place = moved.from ? `«${moved.from.name}»` : 'گفت‌وگوی دیگری';
+  const brought = moved.byUserId === authorUserId ? `از ${place} آورده شد` : `${moved.byName || SOMEBODY} از ${place} آورد`;
+  return `${brought}؛ نوشته‌شده ${dayWords(moved.writtenAtIso, now)} ساعت ${timeWords(moved.writtenAtIso)}`;
+}
+
+/** What kind of place a conversation is, in a word or two, for a list that mixes them. */
+export function placeAbout(place: TalkPlace): string {
+  if (place.kind === 'record') return place.record?.what ?? 'سند';
+  if (place.kind === 'direct') return place.people.length > 2 ? 'گفت‌وگوی چند همکار' : 'گفت‌وگو با همکار';
+  return 'گروه';
 }
 
 /** The few words of a conversation that depend on what it belongs to: a group, a few colleagues, one record. */
@@ -150,6 +167,8 @@ export function replyPreview(messages: readonly ConversationMessage[], seq: numb
   const target = messages.find((m) => m.seq === seq);
   if (!target) return { authorName: '', body: 'پیامی پیش‌تر' };
   if (target.removed) return { authorName: target.authorName, body: 'پیام برداشته‌شده' };
+  // The line left where a message was: the only thing the program says that a message can have answered.
+  if (target.kind === 'event') return { authorName: target.authorName, body: 'پیامی که به گفت‌وگوی دیگری برده شد' };
   const line = messageLine(target);
   return { authorName: target.authorName, body: line.length > REPLY_CHARS ? `${line.slice(0, REPLY_CHARS)}…` : line };
 }

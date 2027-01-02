@@ -99,7 +99,10 @@ describe('moving a message to another conversation', () => {
     const first = say(buyer, 'فاکتور دوازده آماده است');
     writtenLongAgo(first.id);
     const moved = move(sales, first.id);
-    expect(moved.moved).toEqual({ from: PLACE_A(), byUserId: 'u_sales', byName: 'کاربر u_sales', movedAtIso: moved.createdAtIso, writtenAtIso: LONG_AGO });
+    // With the number of the line left there, for somebody who wants to see where it stood.
+    expect(moved.moved).toEqual({
+      from: { ...PLACE_A(), seq: first.seq }, byUserId: 'u_sales', byName: 'کاربر u_sales', movedAtIso: moved.createdAtIso, writtenAtIso: LONG_AGO,
+    });
     // Where it arrives it stands at the moment it arrived, after what was there.
     expect(Date.parse(moved.createdAtIso)).toBeGreaterThan(Date.parse(LONG_AGO));
     // A message that was never moved says nothing of the kind.
@@ -137,10 +140,10 @@ describe('moving a message to another conversation', () => {
     const first = say(buyer, 'فاکتور دوازده آماده است');
     move(buyer, first.id);
     expect(inPlace(acc, cvB, first.id).moved).toMatchObject({ from: null, byName: 'کاربر u_buyer', writtenAtIso: first.createdAtIso });
-    expect(inPlace(sales, cvB, first.id).moved?.from).toEqual(PLACE_A());
+    expect(inPlace(sales, cvB, first.id).moved?.from).toEqual({ ...PLACE_A(), seq: first.seq });
     // The answer is today's: somebody taken out of the first group is told its name no longer.
     setSpaceMemberTx(db, sales, spaceA, 'u_buyer', 'follower');
-    expect(inPlace(buyer, cvB, first.id).moved?.from).toEqual(PLACE_A());
+    expect(inPlace(buyer, cvB, first.id).moved?.from).toEqual({ ...PLACE_A(), seq: first.seq });
     removeSpaceMemberTx(db, sales, spaceA, 'u_buyer');
     expect(inPlace(buyer, cvB, first.id).moved?.from).toBeNull();
   });
@@ -282,7 +285,7 @@ describe('where a message may be moved', () => {
     const own = say(sales, 'قیمت تازه');
     const moved = move(sales, own.id, dm);
     expect(inPlace(buyer, dm, own.id)).toMatchObject({ body: 'قیمت تازه', seq: moved.seq });
-    expect(inPlace(buyer, dm, own.id).moved?.from).toEqual(PLACE_A());
+    expect(inPlace(buyer, dm, own.id).moved?.from).toEqual({ ...PLACE_A(), seq: own.seq });
     expect(at(keeper, cvA, own.seq).event?.movedTo).toBeNull();
     expect(at(buyer, cvA, own.seq).event?.movedTo).toMatchObject({ conversationId: dm, kind: 'direct', name: 'کاربر u_sales', seq: moved.seq });
   });
@@ -442,7 +445,7 @@ describe('a message moved more than once', () => {
     const inB = move(buyer, own.id);
     const inDm = move(sales, own.id, dm);
     expect([own.seq, inB.seq, inDm.seq]).toEqual([1, 3, 2]);
-    expect(inDm.moved).toMatchObject({ from: PLACE_B(), byUserId: 'u_sales', writtenAtIso: LONG_AGO });
+    expect(inDm.moved).toMatchObject({ from: { ...PLACE_B(), seq: inB.seq }, byUserId: 'u_sales', writtenAtIso: LONG_AGO });
     // Every place it was in is kept with it, in order.
     const kept = JSON.parse((db.prepare('SELECT moved_json FROM conversation_messages WHERE id = ?').get(own.id) as { moved_json: string }).moved_json);
     expect(kept.writtenAtIso).toBe(LONG_AGO);

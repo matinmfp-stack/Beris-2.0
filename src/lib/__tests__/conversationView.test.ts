@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ConversationEvent, ConversationMessage } from '../../types/conversations.ts';
-import { asksForName, dayWords, eventWords, firstNewSeq, mentionIdsIn, mergeMessages, replyPreview, talkTotals, timeWords, withDays, withName } from '../conversationView.ts';
+import {
+  asksForName, dayWords, eventWords, firstNewSeq, mentionIdsIn, mergeMessages, movedWords, placeAbout, replyPreview, talkTotals, timeWords, withDays, withName,
+} from '../conversationView.ts';
 
 const message = (seq: number, over: Partial<ConversationMessage> = {}): ConversationMessage => ({
   id: `m${seq}`, seq, kind: 'text', authorUserId: 'u2', authorName: 'سارا', body: `پیام ${seq}`, removed: false, edited: false,
@@ -34,6 +36,42 @@ describe('what the group itself says', () => {
     expect(eventWords(event('moved', { byUserId: 'u2', byName: 'سارا', movedTo: there }))).toBe('سارا پیام خود را به «سفارش‌ها» برد');
     expect(eventWords(event('moved', { byUserId: 'u2', byName: 'سارا', movedTo: null }))).toBe('سارا پیام خود را به گفت‌وگوی دیگری برد');
     expect(eventWords(event('moved', { userName: '', byName: '', movedTo: null }))).toBe('یک همکار پیام یک همکار را به گفت‌وگوی دیگری برد');
+  });
+});
+
+describe('a message that was brought from another conversation', () => {
+  // Tehran is three and a half hours ahead of UTC.
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const from = { conversationId: 'cv_a', kind: 'space' as const, spaceId: 'a', people: [], name: 'نمایشگاه پاییز', seq: 4 };
+  const moved = { from, byUserId: 'u2', byName: 'سارا', movedAtIso: '2026-12-22T09:00:00.000Z', writtenAtIso: '2026-12-21T06:50:00.000Z' };
+
+  it('says where from and when it was written', () => {
+    expect(movedWords(moved, 'u2', now)).toBe('از «نمایشگاه پاییز» آورده شد؛ نوشته‌شده دیروز ساعت ۱۰:۲۰');
+  });
+
+  it('names the place only when the server did', () => {
+    expect(movedWords({ ...moved, from: null }, 'u2', now)).toBe('از گفت‌وگوی دیگری آورده شد؛ نوشته‌شده دیروز ساعت ۱۰:۲۰');
+  });
+
+  it('says who brought it when that was not its writer', () => {
+    expect(movedWords(moved, 'u3', now)).toBe('سارا از «نمایشگاه پاییز» آورد؛ نوشته‌شده دیروز ساعت ۱۰:۲۰');
+    expect(movedWords({ ...moved, from: null, byName: '' }, 'u3', now)).toBe('یک همکار از گفت‌وگوی دیگری آورد؛ نوشته‌شده دیروز ساعت ۱۰:۲۰');
+  });
+
+  it('gives the date of an older message', () => {
+    expect(movedWords({ ...moved, writtenAtIso: '2026-12-10T06:50:00.000Z' }, 'u2', now)).toMatch(/^از «نمایشگاه پاییز» آورده شد؛ نوشته‌شده .+ آذر ۱۴۰۵ ساعت ۱۰:۲۰$/);
+  });
+
+  it('says what kind of place a conversation is', () => {
+    const person = (userId: string, name: string) => ({ userId, name, active: true });
+    expect(placeAbout(from)).toBe('گروه');
+    expect(placeAbout({ conversationId: 'dm_1', kind: 'direct', spaceId: null, people: [person('me', 'من'), person('u2', 'رضا')], name: 'رضا' })).toBe('گفت‌وگو با همکار');
+    expect(
+      placeAbout({ conversationId: 'dm_2', kind: 'direct', spaceId: null, people: [person('me', 'من'), person('u2', 'رضا'), person('u3', 'نیما')], name: 'رضا، نیما' })
+    ).toBe('گفت‌وگوی چند همکار');
+    expect(
+      placeAbout({ conversationId: 'rc_party_p1', kind: 'record', spaceId: null, record: { type: 'party', id: 'p1', label: 'فروشگاه نمونه', what: 'مشتری' }, people: [], name: 'فروشگاه نمونه' })
+    ).toBe('مشتری');
   });
 });
 
@@ -103,6 +141,11 @@ describe('answering and naming', () => {
     expect(replyPreview(withFiles, 1).body).toBe('عکس');
     expect(replyPreview(withFiles, 2).body).toBe('ببینید');
     expect(replyPreview(withFiles, 3).body).toBe('۲ فایل');
+  });
+
+  it('says so when the message it answers was taken to another conversation', () => {
+    const gone = message(1, { kind: 'event', body: '', authorUserId: 'u2', authorName: 'سارا', event: event('moved', { byUserId: 'u2', byName: 'سارا', movedTo: null }) });
+    expect(replyPreview([gone, message(2, { replyToSeq: 1 })], 1)).toEqual({ authorName: 'سارا', body: 'پیامی که به گفت‌وگوی دیگری برده شد' });
   });
 
   it('puts a picked name at the end of what is typed', () => {

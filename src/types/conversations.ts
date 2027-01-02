@@ -102,8 +102,11 @@ export interface ConversationEvent {
 
 /** On a message that was brought from another conversation. */
 export interface MovedHere {
-  /** Where it was brought from, for somebody who reads that conversation now. Nothing for anybody else. */
-  from: TalkPlace | null;
+  /**
+   * Where it was brought from, with the number of the line left there, for somebody who reads that
+   * conversation now. Nothing for anybody else.
+   */
+  from: (TalkPlace & { seq: number }) | null;
   byUserId: string;
   byName: string;
   movedAtIso: string;

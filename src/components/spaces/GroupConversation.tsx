@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, AtSign, Bookmark, BookmarkMinus, Check, Mic, Paperclip, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Bookmark, BookmarkMinus, Check, FolderInput, Mic, Paperclip, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2, X } from 'lucide-react';
 import { formatNumberFa } from '../../engine/persian.ts';
 import { createIdempotencyKey, fetchApiJson, mutateApiJson } from '../../lib/apiClient.ts';
 import {
@@ -9,6 +9,7 @@ import {
   firstNewSeq,
   mentionIdsIn,
   mergeMessages,
+  movedWords,
   replyPreview,
   timeWords,
   withDays,
@@ -22,14 +23,17 @@ import {
   FILE_ACCEPT,
   MESSAGE_MAX_CHARS,
   VOICE_MAX_MS,
+  type ConversationEvent,
   type ConversationMessage,
   type ConversationPage,
   type MessageRevision,
   type PinnedMessage,
+  type TalkPlace,
 } from '../../types/conversations.ts';
 import { ConfirmAction } from '../os/ConfirmAction.tsx';
 import { MessageFiles } from './MessageFiles.tsx';
 import { PinnedBar, ReactionChips, ReactionPicker } from './MessageMarks.tsx';
+import { MoveMessageSheet } from './MoveMessage.tsx';
 import { OutgoingFiles } from './OutgoingFiles.tsx';
 import { useOutgoingFiles } from './useOutgoingFiles.ts';
 import { useVoiceRecorder } from './useVoiceRecorder.ts';
@@ -41,6 +45,9 @@ const ACT =
 const ROUND =
   'inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full disabled:cursor-default disabled:opacity-40';
 const LINE = 'flex items-center gap-2 rounded-2xl bg-[var(--bg-surface-muted)] px-3 py-1.5 text-[12px] leading-5';
+/** A few words that lead somewhere, inside a line of small text; the place to touch is larger than the words. */
+const WAY = 'relative shrink-0 cursor-pointer font-medium underline decoration-dotted underline-offset-4 after:absolute after:-inset-x-2 after:-inset-y-3.5';
+const RING = 'ring-2 ring-[var(--brand-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]';
 
 /** How many messages are brought on each side of a message the reader is taken to. */
 const AROUND = 25;
@@ -74,6 +81,10 @@ export interface GroupConversationProps {
   words?: TalkWords;
   /** The message to open on, or to go to: the part of the conversation around it is brought when it is not on screen. */
   goTo?: MessageWish | null;
+  /** This person arranges the conversation (a group's manager): they may take other people's messages elsewhere too. The server decides again. */
+  mayMoveOthers?: boolean;
+  /** Opens another conversation on one message, where the page around this one can; without it nothing leads out of here. */
+  onGoElsewhere?: (place: TalkPlace & { seq: number }) => void;
 }
 
 /**
@@ -91,6 +102,8 @@ export function GroupConversation({
   logClassName = 'max-h-[min(58dvh,560px)] min-h-[180px]',
   words = GROUP_TALK_WORDS,
   goTo = null,
+  mayMoveOthers = false,
+  onGoElsewhere,
 }: GroupConversationProps) {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -115,6 +128,8 @@ export function GroupConversation({
   /** The message whose row of reactions is open, and the one the reader was just taken to. */
   const [pickerSeq, setPickerSeq] = useState<number | null>(null);
   const [shownSeq, setShownSeq] = useState<number | null>(null);
+  /** The message whose sheet for taking it elsewhere is open. */
+  const [moving, setMoving] = useState<ConversationMessage | null>(null);
 
   /** Files picked for the message being written; each travels as soon as it is picked. */
   const out = useOutgoingFiles(token, conversationId);
@@ -538,6 +553,23 @@ export function GroupConversation({
     setActiveSeq(null);
   };
 
+  /** The message went to another conversation: the line the server left there takes its place on this screen. */
+  const afterMove = async (from: ConversationMessage) => {
+    setMoving(null);
+    if (editing?.id === from.id) endEdit();
+    if (replyTo === from.seq) setReplyTo(null);
+    setActiveSeq(null);
+    void loadPins();
+    // The one row that now stands where the message stood: the line, asked from the server and not made up here.
+    let line: ConversationMessage[] = [];
+    try {
+      line = (await fetchApiJson<ConversationPage>({ url: `${path}/messages?before=${from.seq + 1}&limit=1`, token })).messages ?? [];
+    } catch {
+      // The message is gone from here all the same; the line comes with the next load.
+    }
+    setMessages((have) => mergeMessages(have.filter((h) => h.id !== from.id), line));
+  };
+
   /** Puts a reaction, a pin or a bookmark on a message, or takes it off. The server answers with the message as it is now. */
   const mark = async (m: ConversationMessage, what: 'reaction' | 'pin' | 'bookmark', body: Record<string, unknown>) => {
     try {
@@ -559,6 +591,12 @@ export function GroupConversation({
     place.scrollIntoView?.({ block: 'center' });
     place.focus({ preventScroll: true });
     setShownSeq(seq);
+  };
+  /** The way to a message in another place, when there is one: in this conversation it is gone to here, elsewhere the page around this opens it. */
+  const wayTo = (place: (TalkPlace & { seq: number }) | null | undefined): (() => void) | null => {
+    if (!place) return null;
+    if (place.conversationId === conversationId) return () => goToSeq(place.seq);
+    return onGoElsewhere ? () => onGoElsewhere(place) : null;
   };
   // A wish from outside, for a conversation that is already open.
   useEffect(() => {
@@ -604,6 +642,8 @@ export function GroupConversation({
     const picking = pickerSeq === m.seq;
     const shown = activeSeq === m.seq;
     const myReactions = m.reactions.filter((r) => r.mine).map((r) => r.emoji);
+    const broughtFrom = m.moved && !m.removed ? m.moved : null;
+    const back = broughtFrom ? wayTo(broughtFrom.from) : null;
     return (
       <div
         key={m.seq}
@@ -627,8 +667,26 @@ export function GroupConversation({
             }
             className={`min-w-0 max-w-[min(78%,34rem)] rounded-[18px] px-3.5 py-2 text-[14px] leading-6 ${
               m.mine ? 'bg-[var(--brand-primary)] text-white' : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
-            } ${m.removed ? 'opacity-70' : ''} ${shownSeq === m.seq ? 'ring-2 ring-[var(--brand-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]' : ''}`}
+            } ${m.removed ? 'opacity-70' : ''} ${shownSeq === m.seq ? RING : ''}`}
           >
+            {broughtFrom && (
+              <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-[12px] leading-5 tabular-nums">
+                <span className="opacity-80">{movedWords(broughtFrom, m.authorUserId)}</span>
+                {back && (
+                  <button
+                    type="button"
+                    aria-label="رفتن به جای قبلی"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      back();
+                    }}
+                    className={WAY}
+                  >
+                    جای قبلی
+                  </button>
+                )}
+              </div>
+            )}
             {quote && (
               <div className={`mb-1 rounded-e-lg border-s-[3px] px-2 py-1 text-[12px] leading-5 ${m.mine ? 'border-white/70 bg-white/15' : 'border-[var(--brand-primary)] bg-[var(--bg-surface)]'}`}>
                 {quote.authorName && <div className="font-semibold">{quote.authorName}</div>}
@@ -720,6 +778,12 @@ export function GroupConversation({
                   <span className="sm:sr-only">تغییر</span>
                 </button>
               )}
+              {canWrite && (m.mine || mayMoveOthers) && (
+                <button type="button" title="بردن به گفت‌وگوی دیگر" onClick={() => setMoving(m)} className={ACT}>
+                  <FolderInput className="size-4" aria-hidden />
+                  <span className="sm:sr-only">بردن به جای دیگر</span>
+                </button>
+              )}
               {canWrite && m.mine && (
                 <ConfirmAction question="این پیام برداشته شود؟" confirmLabel="بله، برداشته شود" onConfirm={() => takeBack(m)} className={ACT}>
                   <Trash2 className="size-4" aria-hidden />
@@ -743,6 +807,25 @@ export function GroupConversation({
         <ReactionChips reactions={m.reactions} mine={m.mine} onToggle={canWrite ? (r) => void mark(m, 'reaction', { emoji: r.emoji, on: !r.mine }) : undefined} />
         {!m.mine && !m.removed && m.mentionUserIds.includes(myUserId) && (
           <span className="mt-0.5 rounded-full bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[12px] font-medium text-[var(--brand-primary)]">از شما نام برده شد</span>
+        )}
+      </div>
+    );
+  };
+
+  /** The line left where a message was. It keeps the message's number, so an answer or a bookmark from before still leads here. */
+  const movedLine = (m: ConversationMessage, event: ConversationEvent) => {
+    const onward = wayTo(event.movedTo);
+    return (
+      <div
+        data-seq={m.seq}
+        tabIndex={-1}
+        className="flex flex-wrap items-baseline justify-center gap-x-2 px-4 pt-2 text-center text-[12px] leading-5 text-[var(--text-secondary)] outline-none"
+      >
+        <span className={shownSeq === m.seq ? `rounded-full px-2 ${RING}` : ''}>{eventWords(event)}</span>
+        {onward && (
+          <button type="button" onClick={onward} className={`${WAY} text-[var(--brand-primary)]`}>
+            رفتن به پیام
+          </button>
         )}
       </div>
     );
@@ -829,10 +912,12 @@ export function GroupConversation({
                 <span className="h-px flex-1 bg-[var(--brand-primary)] opacity-40" aria-hidden />
               </div>
             )}
-            {m.kind === 'event' ? (
-              <p className="px-4 pt-2 text-center text-[12px] leading-5 text-[var(--text-secondary)]">{m.event ? eventWords(m.event) : ''}</p>
-            ) : (
+            {m.kind !== 'event' ? (
               bubble(m, showAuthor)
+            ) : m.event?.type === 'moved' ? (
+              movedLine(m, m.event)
+            ) : (
+              <p className="px-4 pt-2 text-center text-[12px] leading-5 text-[var(--text-secondary)]">{m.event ? eventWords(m.event) : ''}</p>
             )}
           </div>
         ))}
@@ -1037,6 +1122,7 @@ export function GroupConversation({
           {left <= 200 && <p className="px-3 text-[12px] text-[var(--text-secondary)] tabular-nums">{`${formatNumberFa(left)} نویسهٔ دیگر جا دارد`}</p>}
         </div>
       )}
+      <MoveMessageSheet message={moving} token={token} onClose={() => setMoving(null)} onMoved={(from) => void afterMove(from)} />
     </div>
   );
 }

@@ -8,7 +8,7 @@ import { HttpJsonError } from '../../lib/http.ts';
 import { recordNews, type RecordRow } from '../../lib/recordTalk.ts';
 import type { RecordTalkInfo, RecordType } from '../../types/conversations.ts';
 import { GlassSheet } from '../os/GlassPrimitives.tsx';
-import { GroupConversation, type MessageWish } from './GroupConversation.tsx';
+import { GroupConversation, type GroupConversationProps, type MessageWish } from './GroupConversation.tsx';
 import { TalkBadge, TalkRows } from './TalkRows.tsx';
 
 const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-4 text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-50';
@@ -27,6 +27,7 @@ export function RecordTalkBody({
   onRead,
   logClassName,
   goTo,
+  onGoElsewhere,
 }: {
   token: string;
   myUserId: string;
@@ -37,6 +38,8 @@ export function RecordTalkBody({
   logClassName?: string;
   /** The message to open this conversation on. */
   goTo?: MessageWish | null;
+  /** Opens another conversation on one message, where the page around this one can. */
+  onGoElsewhere?: GroupConversationProps['onGoElsewhere'];
 }) {
   const [info, setInfo] = useState<RecordTalkInfo | null>(null);
   /** `closed`: the server does not give this person the conversation. `failed`: it did not come. */
@@ -82,6 +85,7 @@ export function RecordTalkBody({
         logClassName={logClassName}
         words={recordTalkWords(info.what)}
         goTo={goTo}
+        onGoElsewhere={onGoElsewhere}
       />
     </div>
   );

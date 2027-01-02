@@ -376,8 +376,29 @@ C-6 (d-1), moving a message to the conversation it belongs in, on the server (do
 - Doors: `POST /api/conversations/messages/:messageId/move { toConversationId }` (20 a minute per
   person) and `GET /api/conversations/messages/:messageId/move-places`.
 
-Next: C-6 (d-2), the same on screen: the action on a message, a sheet to pick the destination, the
-line left behind with "go to the message", and the label on a message that was brought.
+C-6 (d-2), the same on screen (done; `MoveMessage.tsx`, `GroupConversation.tsx`, `GroupsDesk.tsx`):
+
+- The action stands among a message's buttons for its writer, and on everybody's messages for
+  whoever arranges the group (`mayMoveOthers`, from `space.my.mayManage`). The sheet asks the
+  server where this message may go (`move-places`) each time it opens, shows each place with what
+  kind of place it is, narrows a long list by name, and moves nothing until a place is picked and
+  the button pressed. A refusal is shown in the server's words and the sheet stays open.
+- After a move the screen asks the server for the one row that now stands at the message's number
+  and puts it there; the line is never made up on the screen.
+- The line says who moved whose message and where to, and leads to the message when the server
+  named the place for this reader (`event.movedTo`) and the page has a way out (`onGoElsewhere`).
+  It keeps the message's number and can be focused, so an old answer or bookmark still arrives.
+- A brought message says where from, who brought it when that was not its writer, and when it was
+  written; "the place before" leads back to the line (`moved.from.seq`, added for this).
+- On the groups page one function opens any place the server named on one of its messages
+  (`openPlace`), for search results, bookmarks and moved messages alike.
+
+Stage C is complete with this. Left for later, none of it in the way of stage D: turning voice into
+text (an owner decision), a separate view of one thread of answers, "seen by" for each message,
+and telling the writer that a message was reacted to or moved (stage F).
+
+Next: stage D, tasks, comments, assignment and reminders: inspect what the work centre already
+has, then fill the real gaps.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

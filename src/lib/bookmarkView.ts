@@ -1,13 +1,16 @@
-import type { ConversationSummary, PlacedMessage } from '../types/conversations.ts';
+import type { ConversationSummary, PlacedMessage, TalkPlace } from '../types/conversations.ts';
 import { directRows } from './directTalk.ts';
 
 /** How a message is shown in a list that gathers messages of many conversations: the ones a person kept, the ones a search found. The server decided what is in it. */
+
+/** A conversation as the server named it beside a message: enough to open it. */
+export type PlaceToOpen = Pick<TalkPlace, 'conversationId' | 'kind' | 'spaceId' | 'record' | 'people'>;
 
 /**
  * The conversation of a kept message in the shape the page's lists take, so it can be opened even when
  * the list of conversations does not hold it. Nothing is counted as new, and no right to write is made up.
  */
-export function summaryOfBookmark(kept: PlacedMessage): ConversationSummary {
+export function summaryOfBookmark(kept: PlaceToOpen): ConversationSummary {
   return {
     id: kept.conversationId,
     kind: kept.kind,
