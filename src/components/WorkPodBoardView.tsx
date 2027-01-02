@@ -29,6 +29,8 @@ import { PagedItems } from './os/ListPager.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
 
 interface WorkPodBoardViewProps {
+  /** The group that is open on the groups page above; its handoffs are the ones shown. */
+  chosenPodId?: string | null;
   workspace: WorkspaceSnapshot;
   activeRoleId: RoleId;
   onUploadPhoto: (imageDataUrl: string, title: string) => Promise<void>;
@@ -75,6 +77,7 @@ const KIND_LABEL: Record<PodHandoffItem['kind'], string> = {
 };
 
 export function WorkPodBoardView({
+  chosenPodId,
   workspace,
   activeRoleId,
   onUploadPhoto,
@@ -121,6 +124,11 @@ export function WorkPodBoardView({
     </p>
   ) : null;
 
+  // The group opened on the groups page leads; pressing a group here still works on its own.
+  useEffect(() => {
+    if (chosenPodId && pods.some((p) => p.id === chosenPodId)) setSelectedPodId(chosenPodId);
+    // Follows the page's choice, not every new list of groups.
+  }, [chosenPodId]); // eslint-disable-line react-hooks/exhaustive-deps
   const activePod: WorkPod | null = pods.find((p) => p.id === selectedPodId) ?? pods[0] ?? null;
   const ocrDraft = useMemo(() => (activeOcr ? buildOcrDocumentDraft(activeOcr) : null), [activeOcr]);
   const usersById = useMemo(() => new Map(workspace.users.map((u) => [u.id, u] as const)), [workspace.users]);

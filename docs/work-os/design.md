@@ -63,11 +63,40 @@ Defined in code, in `server/services/dataClasses.ts`, with a test that fails whe
 - `/api/spaces` (list, make, rename, put a person in or change their place, take out or leave, close,
   open). The older `POST /api/os/pods` goes through the same service.
 
+## 4b. Stage B (in progress): groups on screen
+
+Done:
+- Migration `064_work_space_origin` (`work_pods.origin_key`). A kind decides what a group may be tied to
+  (`warehouse` → a warehouse, `branch` → an office, `department` → a department; the others to nothing).
+- `GET /api/spaces/setup` gives, in one answer, what the new-group sheet needs: working colleagues (name
+  and job only), the kinds this person may make, the places with "already has a group", and suggestions.
+- Suggestions come from the real structure and only for whoever runs the business: everyone, one team per
+  job held by two or more people, one group per warehouse that has a keeper. One that was made, or made and
+  later closed, is not offered again (`origin_key`; for a warehouse, any group ever tied to it). They are
+  passive: nothing is made until a person presses.
+- Screen `src/components/spaces/GroupsDesk.tsx` (rules in `src/lib/groupDesk.ts`), on the work centre's
+  groups tab above the handoff board: list (mine first), search past five groups, closed groups behind a
+  disclosure, the chosen group's card beside the list (a sheet on a phone), people with job and place,
+  add / change place / take out for managers, join for whoever runs the business, leave, rename, close,
+  open again; "new group" sheet with kind, place, people, purpose. Suggestions are on the page only while
+  there is no group yet; afterwards they wait at the top of the new-group sheet and fill it in one press.
+- A closed group now refuses new handoffs, notes and scanned documents on the older doors too (409).
+
+Still open in B: the words «غرفه» / «اتاق‌های همکاری» on the older screens, messages and the assistant;
+the board's own "new pod" sheet; the board does not yet know a group is closed (it shows the server's
+refusal) and does not show a follower the group's handoffs (the workspace snapshot lists managers and
+members only).
+
+Known and kept for now: the handoff board is operational work, so whoever runs the business sees every
+group's handoffs and pinned notes in the workspace snapshot, as before. Conversations (stage C) follow
+`mayRead` and are not put in the snapshot.
+
+On a phone the groups page is reached through the work centre's tab strip; it gets its own place in the
+phone's navigation when there is something to read there (stage C).
+
 ## 5. What the next stages add (subject to what each stage finds)
 
-- **B. Groups on screen**: the list of groups, making one in a few taps, people and places, closing;
-  suggested groups from the real structure (one per warehouse, sales, purchasing); the word «غرفه»
-  replaced by «گروه».
+- **B. Groups on screen**: see 4b; left: the word «غرفه» replaced by «گروه» everywhere.
 - **C. Conversations**: `conversations` (of a group, between people, or about a record),
   `conversation_messages` with a running number per conversation, replies, mentions, record links,
   earlier text kept on edit; `collab_files` with a check at every download; a mark per person for new
@@ -92,6 +121,9 @@ Made (can be changed):
 - Two live groups may not share a name among the groups one person can see (a hidden group's name is
   not given away by a refusal).
 - Full backups leave out other people's private personal data, as they already did for the assistant.
+
+- Suggested groups are never made by themselves, and only whoever runs the business is offered them.
+- A kind decides what a group may be tied to; one live or closed group per warehouse.
 
 For the owner, when the stage is reached:
 - Should a full backup hold direct messages between two colleagues? (Default: only the maker's own.)

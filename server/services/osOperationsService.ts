@@ -45,7 +45,7 @@ import { assertActorPermission, enforceSegregationOfDuties, resolveActorAuth, so
 import { HttpServiceError, insertJournalEntryRow, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { assertPostingDateOpen } from './periodLock.ts';
 import { canSeeReviewItem } from './recordVisibility.ts';
-import { activeSpaceMemberIds, createSpaceTx } from './spaceService.ts';
+import { activeSpaceMemberIds, createSpaceTx, refuseClosedSpace } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
 import { roleLabelFa } from '../../src/engine/auditText.ts';
 
@@ -358,6 +358,7 @@ export function createPodHandoffTx(
     if (!pod) {
       throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, pod.id);
 
     const actorPolicy = loadUserPolicyRow(db, actor.businessId, actor.userId);
     if (actorPolicy && !actorPolicy.active) {
@@ -637,6 +638,7 @@ export function addPodPinnedNoteTx(
     if (!row) {
       throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, row.id);
     // The notes are shown to the pod's members and the owner; nobody else adds to them or gets them back.
     const auth = resolveActorAuth(db, actor);
     const members = JSON.parse(row.member_user_ids_json) as string[];
@@ -773,6 +775,7 @@ export function handoffOcrReviewToPodTx(
     if (!podRow) {
       throw new HttpServiceError(404, 'غرفه کاری یافت نشد.');
     }
+    refuseClosedSpace(db, actor.businessId, podRow.id);
 
     const memberUserIds = JSON.parse(podRow.member_user_ids_json) as string[];
     const auth = resolveActorAuth(db, actor);

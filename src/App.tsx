@@ -203,6 +203,7 @@ const WarehouseAndMedicalView = lazyScreen(() =>
 const WorkPodBoardView = lazyScreen(() =>
   import('./components/WorkPodBoardView.tsx').then((m) => ({ default: m.WorkPodBoardView }))
 );
+const GroupsDesk = lazyScreen(() => import('./components/spaces/GroupsDesk.tsx').then((m) => ({ default: m.GroupsDesk })));
 const WorkCenterView = lazyScreen(() =>
   import('./components/workcenter/WorkCenterView.tsx').then((m) => ({ default: m.WorkCenterView }))
 );
@@ -321,6 +322,8 @@ export default function App() {
   // In-memory session token (never persisted to localStorage per security guidelines)
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  /** The work group that is open on the groups page; its handoffs are shown under it. */
+  const [chosenGroupId, setChosenGroupId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   // The sign-in or registration screen: before the first session, and when switching to another business.
@@ -2607,8 +2610,13 @@ export default function App() {
                       />
                     )}
 
+                    {workflowTab === 'pods' && token && currentUser && (
+                      <GroupsDesk token={token} myUserId={currentUser.id} stamp={workspace} onSaved={showToast} onChoose={setChosenGroupId} />
+                    )}
+
                     {workflowTab === 'pods' && (
                       <WorkPodBoardView
+                        chosenPodId={chosenGroupId}
                         workspace={workspace}
                         activeRoleId={effectiveRoleId}
                         onUploadPhoto={handlePhotoUploadDirect}

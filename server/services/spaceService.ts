@@ -95,6 +95,12 @@ export function spaceAccess(db: DatabaseSync, actor: LifecycleActor, spaceId: st
   return spaceAccessFor(db, resolveEffectiveAuthContext(db, actor), spaceId);
 }
 
+/** For the older handoff, note and scan doors: a closed group takes nothing new, whoever asks. */
+export function refuseClosedSpace(db: DatabaseSync, businessId: string, spaceId: string): void {
+  const row = spaceRow(db, businessId, String(spaceId));
+  if (row) open(row);
+}
+
 /** The people of a group who take part in it (not followers, not those who left). */
 export function activeSpaceMemberIds(db: DatabaseSync, businessId: string, spaceId: string): string[] {
   return (

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MIGRATIONS, runMigrations } from '../migrations.ts';
-import { createWorkPodTx } from '../services/osOperationsService.ts';
+import { addPodPinnedNoteTx, createPodHandoffTx, createWorkPodTx, handoffOcrReviewToPodTx } from '../services/osOperationsService.ts';
 import {
   archiveSpaceTx,
   createSpaceTx,
@@ -243,6 +243,25 @@ describe('closing a group', () => {
     restoreSpaceTx(db, sales, id);
     expect(spaceAccess(db, buyer, id)).toMatchObject({ mayPost: true, archived: false });
     expect(statusOf(() => restoreSpaceTx(db, sales, id))).toBe(409);
+  });
+
+  it('takes no new handoff, note or scanned document while it is closed, whoever asks', () => {
+    const id = project(sales, ['u_buyer']).id;
+    db.prepare(
+      `INSERT INTO review_queue (id, business_id, kind, title, image_data_url, data_json, status, created_at, provider_name)
+       VALUES ('rev_1', ?, 'invoice_photo', 'فاکتور خرید', NULL, ?, 'pending', ?, 'test')`
+    ).run(BIZ, JSON.stringify({ id: 'rev_1', businessId: BIZ, kind: 'invoice_photo', title: 'فاکتور خرید', invoiceType: 'purchase', partyName: 'تأمین‌کننده', lines: [], fields: [], status: 'pending', createdAt: NOW, providerName: 'test' }), NOW);
+    archiveSpaceTx(db, sales, id);
+    for (const who of [sales, buyer, owner]) {
+      expect(statusOf(() => createPodHandoffTx(db, who, { podId: id, kind: 'task', titleFa: 'کار تازه' })), who.userId).toBe(409);
+      expect(statusOf(() => addPodPinnedNoteTx(db, who, { podId: id, noteFa: 'یادداشت تازه' })), who.userId).toBe(409);
+    }
+    expect(statusOf(() => handoffOcrReviewToPodTx(db, owner, { reviewId: 'rev_1', podId: id }))).toBe(409);
+    expect((db.prepare('SELECT COUNT(*) AS c FROM pod_handoff_items WHERE pod_id = ?').get(id) as { c: number }).c).toBe(0);
+
+    restoreSpaceTx(db, sales, id);
+    expect(statusOf(() => createPodHandoffTx(db, buyer, { podId: id, kind: 'task', titleFa: 'کار تازه' }))).toBe('ok');
+    expect(statusOf(() => addPodPinnedNoteTx(db, buyer, { podId: id, noteFa: 'یادداشت تازه' }))).toBe('ok');
   });
 });
 
