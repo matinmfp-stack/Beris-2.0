@@ -18,6 +18,13 @@ export function ensureSpaceConversation(db: DatabaseSync, businessId: string, sp
   return id;
 }
 
+/** Makes sure the conversation of a record is there. Whether the record may be seen was asked before. */
+export function ensureRecordConversation(db: DatabaseSync, businessId: string, conversationId: string, userId: string, nowIso: string): void {
+  db.prepare(`INSERT OR IGNORE INTO conversations (id, business_id, kind, created_by_user_id, created_at_iso) VALUES (?, ?, 'record', ?, ?)`).run(
+    conversationId, businessId, userId, nowIso
+  );
+}
+
 /** Takes the next running number of a conversation. */
 export function nextSeq(db: DatabaseSync, businessId: string, conversationId: string, nowIso: string): number {
   const row = db

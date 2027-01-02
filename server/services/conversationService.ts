@@ -3,8 +3,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
 import {
   CONVERSATION_EVENT_TYPES,
+  conversationIdOfRecord,
   conversationIdOfSpace,
   MESSAGE_MAX_CHARS,
+  RECORD_TYPES,
   type ConversationEvent,
   type ConversationEventType,
   type ConversationMessage,
@@ -13,6 +15,7 @@ import {
   type MessageFile,
   type MessageRevision,
   type NewMessage,
+  type RecordTalkInfo,
 } from '../../src/types/conversations.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
 import {
@@ -23,10 +26,11 @@ import {
   type KnownConversation as Known,
 } from './conversationAccess.ts';
 import { attachFiles, filesByMessage, wantedFileIds } from './conversationFiles.ts';
-import { ensureSpaceConversation, nextSeq } from './conversationLog.ts';
+import { ensureRecordConversation, ensureSpaceConversation, nextSeq } from './conversationLog.ts';
 import { markConversationChanged, markPersonRead, talkMarkOf } from './conversationMark.ts';
 import { HttpServiceError, type LifecycleActor } from './invoiceLifecycleService.ts';
 import { directConversationIds, directPeople, findOrMakeDirect } from './directConversations.ts';
+import { followedRecordConversations, followRecordConversation, recordReaders } from './recordConversations.ts';
 import { readableSpaces } from './spaceService.ts';
 import { runInTransaction } from './transaction.ts';
 
@@ -36,10 +40,17 @@ import { runInTransaction } from './transaction.ts';
  * account is turned off, loses the conversation at once.
  *
  *  - Only the people of the group read it. Whoever runs the business is told to join first.
+ *  - What a few colleagues write to each other is read by them alone; what is said about a record is
+ *    read by whoever may see the record. Both answers come from `knownConversation`.
  *  - A follower reads and does not write. A closed group takes nothing new and nothing in it changes.
  *  - A message is changed or taken back by its writer only. The earlier text is kept beside it.
  *  - Nothing here reads or changes an invoice, a customer, stock or money.
  */
+const NOT_A_READER: Record<Known['kind'], string> = {
+  space: 'کسی که نام برده‌اید در این گروه نیست.',
+  direct: 'کسی که نام برده‌اید در این گفت‌وگو نیست.',
+  record: 'کسی که نام برده‌اید به این مورد دسترسی ندارد.',
+};
 const PAGE_DEFAULT = 50;
 const PAGE_MAX = 100;
 const MENTIONS_MAX = 20;
@@ -137,9 +148,10 @@ const wholeNumber = (value: unknown): number | null => {
   return Number.isInteger(n) && n >= 0 ? n : null;
 };
 
-/** The conversations this person may read, with what is new in each for them. */
-export function listConversations(db: DatabaseSync, actor: LifecycleActor): ConversationSummary[] {
-  const ctx = resolveEffectiveAuthContext(db, actor);
+type SummaryOf = (id: string, what: Pick<ConversationSummary, 'kind' | 'spaceId' | 'people' | 'mayPost' | 'record'>) => ConversationSummary;
+
+/** Counts what is new for this person in a conversation. Whether they may read it was asked before. */
+function summarizer(db: DatabaseSync, ctx: EffectivePermissionContext): SummaryOf {
   const rowOf = db.prepare('SELECT id, last_seq, last_message_at_iso FROM conversations WHERE id = ? AND business_id = ?');
   const newFor = db.prepare(
     `SELECT COUNT(*) AS unread,
@@ -148,7 +160,7 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
      WHERE m.conversation_id = ? AND m.business_id = ? AND m.seq > ? AND m.kind = 'text' AND m.removed_at_iso IS NULL
        AND (m.author_user_id IS NULL OR m.author_user_id <> ?)`
   );
-  const summaryOf = (id: string, what: Pick<ConversationSummary, 'kind' | 'spaceId' | 'people' | 'mayPost'>): ConversationSummary => {
+  return (id, what) => {
     const row = rowOf.get(id, ctx.businessId) as ConversationRow | undefined;
     const lastReadSeq = row ? lastReadOf(db, ctx.businessId, id, ctx.userId) : 0;
     const counts = row
@@ -164,6 +176,12 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
       lastMessageAtIso: row?.last_message_at_iso ?? null,
     };
   };
+}
+
+/** The conversations this person may read, with what is new in each for them. */
+export function listConversations(db: DatabaseSync, actor: LifecycleActor): ConversationSummary[] {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const summaryOf = summarizer(db, ctx);
   return [
     ...readableSpaces(db, ctx).map((space) =>
       summaryOf(conversationIdOfSpace(space.id), { kind: 'space', spaceId: space.id, people: [], mayPost: space.mayPost })
@@ -172,7 +190,27 @@ export function listConversations(db: DatabaseSync, actor: LifecycleActor): Conv
     ...directConversationIds(db, ctx).map((id) =>
       summaryOf(id, { kind: 'direct', spaceId: null, people: directPeople(db, ctx.businessId, id), mayPost: true })
     ),
+    // What is said about a record: listed for the ones who are told of it, while they may see the record.
+    ...followedRecordConversations(db, ctx).map(({ id, record }) => summaryOf(id, { kind: 'record', spaceId: null, people: [], mayPost: true, record })),
   ];
+}
+
+/** The conversation of one record, for the screen that is about to open it: its name, what is new, who can be named. */
+export function recordTalkInfo(db: DatabaseSync, actor: LifecycleActor, type: unknown, id: unknown): RecordTalkInfo {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  const recordType = RECORD_TYPES.find((t) => t === type);
+  // An unknown kind of record, or no id, is the same "not found" as a record that is not this person's to see.
+  const conv = known(db, ctx, recordType && typeof id === 'string' ? conversationIdOfRecord(recordType, id) : '');
+  const summary = summarizer(db, ctx)(conv.id, { kind: 'record', spaceId: null, people: [], mayPost: true });
+  return {
+    conversationId: conv.id,
+    label: conv.record?.label ?? '',
+    what: conv.record?.what ?? '',
+    lastSeq: summary.lastSeq,
+    unread: summary.unread,
+    mentions: summary.mentions,
+    people: conv.record ? recordReaders(db, ctx.businessId, conv.record) : [],
+  };
 }
 
 /** The conversation of this person with these colleagues: the one they already have, or a new one. */
@@ -190,6 +228,7 @@ export function talkMark(db: DatabaseSync, actor: LifecycleActor): string {
   return talkMarkOf(ctx.businessId, ctx.userId, [
     ...readableSpaces(db, ctx).map((space) => conversationIdOfSpace(space.id)),
     ...directConversationIds(db, ctx),
+    ...followedRecordConversations(db, ctx).map((c) => c.id),
   ]);
 }
 
@@ -271,12 +310,13 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
       mentions = Array.from(new Set(input.mentionUserIds.map(String)));
       const readers = new Set(conversationReaderIds(db, ctx.businessId, conv));
       if (mentions.some((id) => !readers.has(id))) {
-        throw new HttpServiceError(400, conv.kind === 'space' ? 'کسی که نام برده‌اید در این گروه نیست.' : 'کسی که نام برده‌اید در این گفت‌وگو نیست.');
+        throw new HttpServiceError(400, NOT_A_READER[conv.kind]);
       }
     }
 
     const nowIso = new Date().toISOString();
     if (conv.spaceId !== null) ensureSpaceConversation(db, ctx.businessId, conv.spaceId, nowIso);
+    if (conv.record) ensureRecordConversation(db, ctx.businessId, conv.id, ctx.userId, nowIso);
     const seq = nextSeq(db, ctx.businessId, conv.id, nowIso);
     const id = `msg_${crypto.randomUUID()}`;
     db.prepare(
@@ -284,6 +324,7 @@ export function postMessageTx(db: DatabaseSync, actor: LifecycleActor, conversat
        VALUES (?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, ?)`
     ).run(id, ctx.businessId, conv.id, seq, ctx.userId, body, replyToSeq, JSON.stringify(mentions), clientKey, nowIso);
     attachFiles(db, { businessId: ctx.businessId, conversationId: conv.id, userId: ctx.userId, messageId: id, nowIso }, fileIds);
+    if (conv.record) followRecordConversation(db, ctx, { id: conv.id, record: conv.record }, { seq, mentions, nowIso });
     return oneMessage(db, ctx.businessId, id, names, ctx.userId);
   });
 }

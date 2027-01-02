@@ -237,7 +237,22 @@ C-5 (b), direct conversations on screen (done; `src/components/spaces/DirectTalk
 Left of C-5 (b): no shortcut from a colleague's card or a group's member list; with many groups the
 part sits far down the page.
 
-Next: C-5 (c) record conversations (read = may see the record, through `recordVisibility.ts`), C-6 reactions, pins, search.
+C-5 (c-1), the conversation of a record, on the server (done; `server/services/recordConversations.ts`):
+- A customer or supplier, an invoice, a product and a task each have one conversation. Its id is made
+  of the record (`rc_<kind>_<record id>`), so nothing has to be created before somebody writes.
+- Read and write = may see the record, asked at every call (`seenRecord`), with the rules the
+  workspace and the task list already use. A test on the real server holds the two together: for
+  seven roles, whatever the workspace shows has a conversation and whatever it hides has none.
+- Being told is narrower than being allowed. The writer, whoever is named, and the people the record
+  belongs to (while they may see it) are listed in `conversation_members`; only they get the
+  conversation in their list and their mark. Everybody else finds it on the record.
+- Somebody who comes to a conversation later starts at the message that brought them.
+- One door was added, `GET /api/conversations/record/:type/:recordId`; everything else is the
+  ordinary conversation doors.
+Left of C-5 (c-1): no way to stop following; the list looks at a person's sixty latest record
+conversations; the conversation of a deleted record stays stored and unreachable.
+
+Next: C-5 (c-2) the conversation on the record's own screen and in the groups page, C-6 reactions, pins, search.
 
 ## 5. What the next stages add (subject to what each stage finds)
 

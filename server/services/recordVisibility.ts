@@ -65,6 +65,31 @@ export function canSeeAuditEntry(ctx: EffectivePermissionContext, entry: AuditEn
 
 const isPurchase = (type: InvoiceType) => type === 'purchase' || type === 'purchase_return';
 
+/** Whoever runs the business, and the accountant, are not held to their own customers or warehouses. */
+const seesEveryRecord = (ctx: EffectivePermissionContext): boolean =>
+  ctx.isOwnerOrAdmin || ctx.activeRoles.includes('admin') || ctx.activeRoles.includes('accountant');
+
+/**
+ * A customer is seen by the seller it is given to; a supplier by whoever buys or receives goods. The
+ * same answer as the list of customers and suppliers in the person's workspace.
+ */
+export function canSeeParty(ctx: EffectivePermissionContext, party: { type: string; assignedSalespersonId: string | null }): boolean {
+  if (!ctx.active) return false;
+  if (seesEveryRecord(ctx)) return true;
+  const has = (role: RoleId) => ctx.activeRoles.includes(role);
+  const customer = party.type === 'customer' || party.type === 'both';
+  const supplier = party.type === 'supplier' || party.type === 'both';
+  return (
+    ((has('sales') || has('medical_plugin')) && customer && party.assignedSalespersonId === ctx.userId) ||
+    ((has('buyer') || has('warehouse')) && supplier)
+  );
+}
+
+/** Goods are seen by everybody whose work is not personnel alone. */
+export function canSeeProduct(ctx: EffectivePermissionContext): boolean {
+  return ctx.active && (seesEveryRecord(ctx) || ctx.activeRoles.some((role) => role !== 'hr'));
+}
+
 export function canSeeInvoice(
   ctx: EffectivePermissionContext,
   invoice: { type: InvoiceType; createdBy: string; partyId: string; warehouseId?: string },

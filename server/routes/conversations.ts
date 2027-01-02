@@ -11,6 +11,7 @@ import {
   openDirectConversationTx,
   postMessageTx,
   readConversation,
+  recordTalkInfo,
   removeMessageTx,
 } from '../services/conversationService.ts';
 import { HttpServiceError, type LifecycleActor } from '../services/invoiceLifecycleService.ts';
@@ -89,9 +90,10 @@ const pieceBody: RequestHandler = (req, res, next) =>
   });
 
 /**
- * Conversations of work groups and of a few colleagues. Every route only asks who is calling; whether
- * that person reads or writes a conversation is decided in conversationService, which asks the group
- * itself, or looks for the person among the conversation's own people, each time.
+ * Conversations of work groups, of a few colleagues and of single records. Every route only asks who
+ * is calling; whether that person reads or writes a conversation is decided in conversationService,
+ * which asks the group itself, looks for the person among the conversation's own people, or asks
+ * whether they may see the record, each time.
  */
 export function registerConversationRoutes(app: Express): void {
   const answer = (status: number, work: (actor: LifecycleActor, req: AuthenticatedRequest) => unknown) =>
@@ -118,6 +120,11 @@ export function registerConversationRoutes(app: Express): void {
       refuse(res, err);
     }
   });
+
+  // The conversation of one record (a customer or supplier, an invoice, a product, a task), for whoever may see the record.
+  app.get('/api/conversations/record/:type/:recordId', requireAuth, answer(200, (actor, req) =>
+    recordTalkInfo(db, actor, req.params.type, req.params.recordId)
+  ));
 
   app.get('/api/conversations/:id/messages', requireAuth, answer(200, (actor, req) =>
     readConversation(db, actor, req.params.id, { beforeSeq: req.query.before, afterSeq: req.query.after, limit: req.query.limit })

@@ -590,15 +590,26 @@ export function listWorkTasks(
   return visible;
 }
 
-/** Whether the person may see this task at all: the rule of their task list, for one task. */
-export function isWorkTaskVisibleTo(db: DatabaseSync, actor: LifecycleActor, taskId: string): boolean {
-  const row = db
-    .prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?')
-    .get(taskId, actor.businessId) as Record<string, unknown> | undefined;
-  if (!row) return false;
+/** Those of these tasks the person may see: the rule of their task list, asked for the tasks named. */
+export function visibleWorkTasks(db: DatabaseSync, actor: LifecycleActor, taskIds: readonly string[]): Map<string, WorkTask> {
+  const seen = new Map<string, WorkTask>();
+  if (taskIds.length === 0) return seen;
   const { roleId, policy } = getEffectiveRoleId(db, actor);
   const podsMap = getPodsMap(db, actor.businessId);
-  return canViewTask(mapTaskRow(row, podsMap), actor, roleId, policy, getActorMemberPodIds(podsMap, actor.userId));
+  const memberPodIds = getActorMemberPodIds(podsMap, actor.userId);
+  const one = db.prepare('SELECT * FROM work_tasks WHERE id = ? AND business_id = ?');
+  for (const id of new Set(taskIds)) {
+    const row = one.get(id, actor.businessId) as Record<string, unknown> | undefined;
+    if (!row) continue;
+    const task = mapTaskRow(row, podsMap);
+    if (canViewTask(task, actor, roleId, policy, memberPodIds)) seen.set(id, task);
+  }
+  return seen;
+}
+
+/** Whether the person may see this task at all. */
+export function isWorkTaskVisibleTo(db: DatabaseSync, actor: LifecycleActor, taskId: string): boolean {
+  return visibleWorkTasks(db, actor, [taskId]).has(taskId);
 }
 
 export function createWorkTaskTx(

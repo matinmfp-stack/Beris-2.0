@@ -1,6 +1,7 @@
 /**
- * What people say to each other at work. A conversation belongs to a work group; whoever may read the
- * group reads it. It is not the audit log and not an accounting record: a message can be changed or
+ * What people say to each other at work. A conversation belongs to a work group (whoever may read the
+ * group reads it), to a few colleagues (only they read it), or to one record (whoever may see the
+ * record reads it). It is not the audit log and not an accounting record: a message can be changed or
  * taken back by its writer, and nothing said here posts money or stock.
  */
 export const MESSAGE_MAX_CHARS = 4000;
@@ -108,12 +109,47 @@ export interface ConversationPerson {
   active: boolean;
 }
 
+/** The kinds of record that have a conversation of their own. */
+export const RECORD_TYPES = ['party', 'invoice', 'product', 'task'] as const;
+export type RecordType = (typeof RECORD_TYPES)[number];
+export interface RecordRef {
+  type: RecordType;
+  id: string;
+}
+/** The conversation of a record has an id made of this, the kind of record and the record's own id. */
+export const RECORD_PREFIX = 'rc_';
+export const conversationIdOfRecord = (type: RecordType, id: string): string => `${RECORD_PREFIX}${type}_${id}`;
+/** Which record a conversation is about; nothing for any other conversation. */
+export function recordOfConversation(conversationId: string): RecordRef | null {
+  if (!conversationId.startsWith(RECORD_PREFIX)) return null;
+  const rest = conversationId.slice(RECORD_PREFIX.length);
+  const type = RECORD_TYPES.find((t) => rest.startsWith(`${t}_`));
+  const id = type ? rest.slice(type.length + 1) : '';
+  return type && id ? { type, id } : null;
+}
+
+/** What the screen asks before it opens the conversation of a record. */
+export interface RecordTalkInfo {
+  conversationId: string;
+  /** The record as its conversation is named: the customer, the invoice with its number, the goods, the task. */
+  label: string;
+  /** What kind of thing it is, in a word the screen can say: customer, supplier, invoice, goods, task. */
+  what: string;
+  lastSeq: number;
+  unread: number;
+  mentions: number;
+  /** The colleagues who may see the record and whose account is on: the ones who can be named. */
+  people: ConversationPerson[];
+}
+
 /** One conversation this person may read, with what is new in it for them. */
 export interface ConversationSummary {
   id: string;
-  kind: 'space' | 'direct';
-  /** The group it belongs to. A direct conversation has none. */
+  kind: 'space' | 'direct' | 'record';
+  /** The group it belongs to. Only a group's conversation has one. */
   spaceId: string | null;
+  /** The record it is about, for the conversation of a record. */
+  record?: RecordRef & { label: string; what: string };
   /** The people of a direct conversation, the asker among them. Empty for a group: its people are the group's. */
   people: ConversationPerson[];
   lastSeq: number;

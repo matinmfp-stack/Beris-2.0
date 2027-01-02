@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
-import { conversationIdOfSpace, isDirectConversation } from '../../src/types/conversations.ts';
+import { conversationIdOfSpace, isDirectConversation, recordOfConversation, type RecordRef } from '../../src/types/conversations.ts';
 import { directReaderIds } from './directConversations.ts';
 import { HttpServiceError } from './invoiceLifecycleService.ts';
+import { recordReaders, seenRecord, type SeenRecord } from './recordConversations.ts';
 import { spaceAccessFor, spaceReaderIds } from './spaceService.ts';
 
 /**
@@ -11,6 +12,7 @@ import { spaceAccessFor, spaceReaderIds } from './spaceService.ts';
  *
  * A group's conversation is never decided here: it is the group's own answer (`spaceAccessFor`).
  * A direct conversation is read by the people listed for it and by nobody else, whatever their role.
+ * The conversation of a record is read by whoever may see the record (`seenRecord`), and by nobody else.
  */
 export interface ConversationRow {
   id: string;
@@ -20,9 +22,11 @@ export interface ConversationRow {
 
 export interface KnownConversation {
   id: string;
-  kind: 'space' | 'direct';
-  /** The group it belongs to; a direct conversation has none. */
+  kind: 'space' | 'direct' | 'record';
+  /** The group it belongs to; only a group's conversation has one. */
   spaceId: string | null;
+  /** The record it is about, as this reader may see it. */
+  record?: RecordRef & SeenRecord;
   access: { mayRead: boolean; mayPost: boolean; archived: boolean };
   /** Not there until the first thing is written in the conversation. */
   row: ConversationRow | undefined;
@@ -46,6 +50,16 @@ export function knownConversation(db: DatabaseSync, ctx: EffectivePermissionCont
     if (!mine) throw notFound();
     return { id, kind: 'direct', spaceId: null, access: { mayRead: true, mayPost: true, archived: false }, row: mine };
   }
+  const ref = recordOfConversation(id);
+  if (ref) {
+    // One answer for "no such record", "not of this business" and "not yours to see".
+    const record = seenRecord(db, ctx, ref);
+    if (!record) throw notFound();
+    const row = db
+      .prepare("SELECT id, last_seq, last_message_at_iso FROM conversations WHERE id = ? AND business_id = ? AND kind = 'record'")
+      .get(id, ctx.businessId) as ConversationRow | undefined;
+    return { id, kind: 'record', spaceId: null, record: { ...ref, ...record }, access: { mayRead: true, mayPost: true, archived: false }, row };
+  }
   if (!id.startsWith('cv_')) throw notFound();
   const spaceId = id.slice(3);
   const access = spaceAccessFor(db, ctx, spaceId);
@@ -59,7 +73,11 @@ export function knownConversation(db: DatabaseSync, ctx: EffectivePermissionCont
 
 /** Everybody who reads this conversation now and whose account is on: the ones who can be named in it. */
 export const conversationReaderIds = (db: DatabaseSync, businessId: string, conv: KnownConversation): string[] =>
-  conv.spaceId !== null ? spaceReaderIds(db, businessId, conv.spaceId) : directReaderIds(db, businessId, conv.id);
+  conv.record
+    ? recordReaders(db, businessId, conv.record).map((person) => person.userId)
+    : conv.spaceId !== null
+      ? spaceReaderIds(db, businessId, conv.spaceId)
+      : directReaderIds(db, businessId, conv.id);
 
 /** A follower reads and does not write. A closed group takes nothing new and nothing in it changes. */
 export function mustWriteIn(conv: KnownConversation): void {
