@@ -125,7 +125,34 @@ describe('adding a customer or a supplier from the page of both', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'باز کردن «خواربار نگار»' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts).toHaveLength(0);
-    await waitFor(() => expect(screen.getAllByText('خواربار نگار').length).toBeGreaterThan(0));
+    // Their own page, and behind it the list they are in.
+    expect(await screen.findByRole('region', { name: 'خواربار نگار' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست' }));
     expect(screen.getByRole('button', { name: 'مشتریان', pressed: true })).toBeTruthy();
   });
 });
+
+describe('the page of one party in the app', () => {
+  it('offers money and editing only to somebody the server takes them from', async () => {
+    await start(OWNER);
+    fireEvent.click(screen.getByRole('button', { name: 'خواربار نگار' }));
+    const head = await screen.findByRole('region', { name: 'خواربار نگار' });
+    expect(within(head).getByRole('button', { name: 'دریافت یا پرداخت' })).toBeTruthy();
+    fireEvent.click(within(head).getByRole('button', { name: 'ویرایش' }));
+    expect(await screen.findByRole('dialog', { name: /خواربار نگار|ویرایش/ })).toBeTruthy();
+    cleanup();
+
+    // A seller records no money, and this customer is not theirs to edit.
+    await start(SELLER, [TWO[0]]);
+    fireEvent.click(screen.getByRole('button', { name: 'خواربار نگار' }));
+    const theirs = await screen.findByRole('region', { name: 'خواربار نگار' });
+    expect(within(theirs).queryByRole('button', { name: /دریافت|پرداخت|ویرایش/ })).toBeNull();
+    cleanup();
+
+    await start(KEEPER, [TWO[1]]);
+    fireEvent.click(screen.getByRole('button', { name: 'پخش البرز' }));
+    const keepers = await screen.findByRole('region', { name: 'پخش البرز' });
+    expect(within(keepers).queryByRole('button', { name: /دریافت|پرداخت|ویرایش/ })).toBeNull();
+  });
+});
+

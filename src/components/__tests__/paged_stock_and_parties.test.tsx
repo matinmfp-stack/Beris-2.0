@@ -258,11 +258,15 @@ describe('Parties, cheques and the accountant link', () => {
     fireEvent.click(screen.getByRole('button', { name: '۴۰ مشتری دیگر' }));
     expect(partyRows()).toHaveLength(80);
 
+    // Somebody asked for from elsewhere is shown on a page of their own.
     rerender(<PartiesView {...props} parties={many(900, party)} initialSelectedPartyId="pty_300" />);
-    expect(document.querySelector('[data-party-row][aria-current="true"]')?.textContent).toContain('مشتری 300');
-
+    expect(screen.getByRole('heading', { level: 2, name: 'مشتری 300' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /فاکتورها/ }));
     expect(screen.getAllByText(/^F-\d+$/)).toHaveLength(8);
+
+    // Behind it the list is drawn down to them, and the hand is on their row.
+    fireEvent.click(screen.getByRole('button', { name: 'بازگشت به فهرست' }));
+    expect(document.activeElement?.textContent).toBe('مشتری 300');
   });
 
   it('lists eight cheques and starts again at the first page for another filter', () => {

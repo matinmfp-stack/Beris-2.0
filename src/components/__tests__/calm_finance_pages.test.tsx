@@ -80,6 +80,8 @@ describe('Finance pages open calm and keep their warnings in sight', () => {
         onSendMessage={save}
       />
     );
+    // A row opens the page of the party; its head says the cheque that came back, whatever is closed below.
+    fireEvent.click(document.querySelector<HTMLElement>('button[data-open]')!);
     expect(screen.queryByText('راهنمای دستیار:')).toBeNull();
     expect(screen.getByText('۱ چک برگشتی')).toBeTruthy();
     // With no duplicate parties the page itself has no disclosure; the dossier's is the last one.

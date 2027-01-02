@@ -4,9 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Party, PartyBalanceSummary } from '../../engine/types.ts';
 import { PartiesView } from '../PartiesView.tsx';
 
+/** Wide enough for a card beside the rows, or a phone where a row opens the whole page. */
+const wideScreen = (wide: boolean) => {
+  window.matchMedia = ((query: string) => ({ matches: wide, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+};
+
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  delete (window as { matchMedia?: unknown }).matchMedia;
 });
 
 const party = (id: string, name: string, over: Partial<Party> = {}): Party =>
@@ -118,13 +124,26 @@ describe('the list of customers as a desk', () => {
     expect(screen.queryByRole('combobox', { name: 'گروه' })).toBeNull();
   });
 
-  it('walks the rows with the arrow keys', () => {
+  it('walks the rows with the arrow keys, and the card beside follows', () => {
+    wideScreen(true);
     show(few, { partyBalances: fewBalances });
     const first = rows()[0].querySelector<HTMLButtonElement>('button[data-open]')!;
     first.focus();
     fireEvent.keyDown(first, { key: 'ArrowDown' });
     expect(document.activeElement?.textContent).toBe(names()[1]);
     expect(rows()[1].getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(names()[1]);
+  });
+
+  it('walks the rows of a phone without leaving the list, and calls nobody chosen there', () => {
+    wideScreen(false);
+    show(few, { partyBalances: fewBalances });
+    const first = rows()[0].querySelector<HTMLButtonElement>('button[data-open]')!;
+    first.focus();
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement?.textContent).toBe(names()[1]);
+    expect(screen.getByRole('region', { name: 'فهرست مشتریان' })).toBeTruthy();
+    expect(document.querySelector('[aria-current]')).toBeNull();
   });
 });
 
@@ -152,6 +171,7 @@ describe('customers and suppliers, each in a list of their own', () => {
   });
 
   it('says where else a name is when it is not in this list', () => {
+    wideScreen(true);
     show(few, { partyBalances: fewBalances });
     expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
     search('جست‌وجو در مشتریان', 'البرز');
@@ -181,11 +201,17 @@ describe('customers and suppliers, each in a list of their own', () => {
 
   it('shows a party opened from somewhere else, wherever it stands in the list', () => {
     const all = [...many(120), party('s_far', 'پخش دوردست', { type: 'supplier' })];
+    wideScreen(true);
     show(all, { initialSelectedPartyId: 'c_120', onClearInitialParty: vi.fn() });
+    // Their whole page first; the list waits behind it with them drawn and chosen, and the hand is back on their row.
+    expect(screen.getByRole('heading', { level: 2, name: 'مشتری 120' })).toBeTruthy();
+    press('بازگشت به فهرست');
     const chosen = rows().find((row) => row.getAttribute('aria-current') === 'true');
     expect(chosen?.textContent).toContain('مشتری 120');
+    expect(document.activeElement?.textContent).toBe('مشتری 120');
     cleanup();
     show(all, { initialSelectedPartyId: 's_far', onClearInitialParty: vi.fn() });
+    press('بازگشت به فهرست');
     expect(screen.getByRole('button', { name: 'تأمین‌کنندگان' }).getAttribute('aria-pressed')).toBe('true');
     expect(rows().find((row) => row.getAttribute('aria-current') === 'true')?.textContent).toContain('پخش دوردست');
   });
@@ -213,12 +239,16 @@ describe('what stands around the list', () => {
     expect(screen.queryByText(/طرف‌حساب/)).toBeNull();
   });
 
-  it('lets a phone go from a row to the party and back to the list', () => {
+  it('lets a phone go from a row to the party and back to the list, with the hand on the row it left', () => {
+    wideScreen(false);
     show(few, { partyBalances: fewBalances });
     expect(screen.queryByRole('button', { name: 'بازگشت به فهرست' })).toBeNull();
+    const name = names()[1];
     fireEvent.click(rows()[1]);
+    expect(rows()).toHaveLength(0);
     press('بازگشت به فهرست');
     expect(screen.queryByRole('button', { name: 'بازگشت به فهرست' })).toBeNull();
+    expect(document.activeElement?.textContent).toBe(name);
   });
 
   it('tells an empty list what it is, and offers the way to fill it', () => {

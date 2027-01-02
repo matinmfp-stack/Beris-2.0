@@ -2100,6 +2100,7 @@ export default function App() {
       products={workspace.products}
       productSuppliers={workspace.productSuppliers}
       partyActivities={workspace.partyActivities}
+      authContext={workspace.authContext}
       initialSelectedPartyId={selectedPartyIdForParties}
       onClearInitialParty={() => setSelectedPartyIdForParties(null)}
       searchQuery={deferredSearchQuery}

@@ -1,5 +1,5 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowRight, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { formatToman } from '../../engine/money.ts';
 import { formatNumberFa, toPersianDigits } from '../../engine/persian.ts';
 import type { PartySide } from '../../lib/partyDraft.ts';
@@ -15,6 +15,7 @@ import {
   type PartyFilter,
   type PartyRow,
 } from '../../lib/partyList.ts';
+import { useMediaQuery } from '../../lib/useMediaQuery.ts';
 
 /** The words of each list: all of them, one of them, one of them before «دیگر», and nobody of them. */
 export const SIDE_WORDS: Record<PartySide, { all: string; one: string; more: string; none: string; notFound: string }> = {
@@ -38,25 +39,26 @@ interface PartyDeskProps {
   onState: (next: PartyDeskState) => void;
   view: PartyDeskView;
   chosenId?: string;
-  /** `opened` is false when the rows are only walked with the keyboard: a phone then stays on the list. */
-  onChoose: (partyId: string, opened: boolean) => void;
+  /** The party whose card stands beside the rows. */
+  onChoose: (partyId: string) => void;
+  /** The whole page of a party: what a row does where there is no room for a card beside it. */
+  onOpen: (partyId: string) => void;
   mayAdd?: { customer: boolean; supplier: boolean };
   onAdd: (side: PartySide, name: string) => void;
   /** Said between the search and the rows. */
   note?: ReactNode;
-  /** Everything about the chosen party. Beside the rows on a wide screen, in their place on a phone. */
+  /** The card of the chosen party; drawn beside the rows, and only where the screen is wide enough for both. */
   aside: ReactNode;
-  /** On a phone: the party is shown and the list waits behind it. */
-  opened: boolean;
-  onBack: () => void;
 }
 
 /**
  * Customers or suppliers as a desk: found by a word, cut down to who owes or who is to be called today, forty at a
  * time; whoever is chosen is shown beside the rows. A row says who, how to reach them, and who owes whom.
  */
-export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId, onChoose, mayAdd, onAdd, note, aside, opened, onBack }: PartyDeskProps) {
+export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId, onChoose, onOpen, mayAdd, onAdd, note, aside }: PartyDeskProps) {
   const listRef = useRef<HTMLDivElement>(null);
+  const wide = useMediaQuery('(min-width: 1180px)');
+  const pick = (partyId: string) => (wide ? onChoose(partyId) : onOpen(partyId));
   const words = SIDE_WORDS[side];
   const other: PartySide = side === 'customer' ? 'supplier' : 'customer';
   const visible = view.rows.slice(0, state.shown);
@@ -71,7 +73,8 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
     if (!next) return;
     event.preventDefault();
     next.focus();
-    if (next.dataset.open) onChoose(next.dataset.open, false);
+    // Walking the rows never leaves the list; on a wide screen the card beside follows.
+    if (next.dataset.open) onChoose(next.dataset.open);
   };
 
   // The business is owed by customers and owes suppliers, so each list leads with its own.
@@ -88,7 +91,8 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
   };
 
   const row = ({ party, balance, followUp }: PartyRow) => {
-    const isChosen = chosenId === party.id;
+    // Somebody is chosen only where their card stands beside the rows.
+    const isChosen = wide && chosenId === party.id;
     const said = balanceWords(balance);
     const about = [party.phone ? toPersianDigits(party.phone) : '', party.city ?? ''].filter(Boolean).join('، ');
     return (
@@ -96,9 +100,9 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
         key={party.id}
         data-party-row
         aria-current={isChosen ? 'true' : undefined}
-        onClick={() => onChoose(party.id, true)}
+        onClick={() => pick(party.id)}
         className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors ${
-          isChosen ? 'lg:bg-[var(--brand-primary-soft)]' : 'hover:bg-[var(--bg-surface-muted)]'
+          isChosen ? 'bg-[var(--brand-primary-soft)]' : 'hover:bg-[var(--bg-surface-muted)]'
         }`}
       >
         <div className="min-w-0 flex-1">
@@ -108,7 +112,7 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
               data-open={party.id}
               onClick={(event) => {
                 event.stopPropagation();
-                onChoose(party.id, true);
+                pick(party.id);
               }}
               onKeyDown={walk}
               className="block min-w-0 cursor-pointer truncate text-start text-[14px] font-semibold"
@@ -121,7 +125,7 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
           </div>
           {about && <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">{about}</div>}
         </div>
-        {/* A balance that is not this person's to see is not drawn as nothing owed: the card beside says so once. */}
+        {/* A balance that is not this person's to see is not drawn as nothing owed: the card says so once. */}
         {said && (
           <div className="shrink-0 text-end tabular-nums">
             {said.tone !== 'even' && <div className="text-[14px] font-bold">{`${money(said.rial)} تومان`}</div>}
@@ -134,7 +138,7 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
 
   return (
     <div className="space-y-3">
-      <div className={opened ? 'hidden space-y-3 lg:block' : 'space-y-3'}>
+      <div className="space-y-3">
         {sides.length > 1 && (
           <div role="group" aria-label="فهرست" className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface-muted)] p-1">
             {sides.map((s) => (
@@ -217,13 +221,8 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
         )}
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-        <div
-          ref={listRef}
-          role="region"
-          aria-label={`فهرست ${words.all}`}
-          className={`soft-card space-y-0.5 p-2 lg:col-span-5 ${opened ? 'hidden lg:block' : ''}`}
-        >
+      <div className={wide && aside ? 'grid grid-cols-[minmax(0,1fr)_380px] items-start gap-4' : ''}>
+        <div ref={listRef} role="region" aria-label={`فهرست ${words.all}`} className="soft-card space-y-0.5 p-2">
           {view.rows.length === 0 ? (
             <div className="space-y-3 p-8 text-center text-[14px] text-[var(--text-secondary)]">
               <p>{view.sideCount === 0 ? words.none : words.notFound}</p>
@@ -259,22 +258,7 @@ export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId,
           )}
         </div>
 
-        {aside && (
-          // Beside a long list the card stays in sight and scrolls by itself.
-          <div className={`space-y-4 lg:sticky lg:top-24 lg:col-span-7 lg:max-h-[calc(100vh-13rem)] lg:overflow-y-auto lg:pe-1 ${opened ? '' : 'hidden lg:block'}`}>
-            {opened && (
-              <button
-                type="button"
-                onClick={onBack}
-                className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-[var(--brand-primary)] lg:hidden"
-              >
-                <ArrowRight className="size-4" aria-hidden />
-                <span>بازگشت به فهرست</span>
-              </button>
-            )}
-            {aside}
-          </div>
-        )}
+        {wide && aside}
       </div>
     </div>
   );
