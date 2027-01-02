@@ -84,6 +84,39 @@ const JOBS = {
     await page.waitForTimeout(900);
     return { role: 'seller', lines: goods.length, done: !(await form.isVisible().catch(() => false)), ...(await effort(page)), problems: page.problems.slice(0, 4) };
   },
+  // The keeper counts thirty goods of one warehouse; three of them differ from what the program says.
+  'stock-count': async (browser) => {
+    const page = await open(browser, 'keeper');
+    if (process.env.PHONE) await page.locator('nav').last().getByRole('button', { name: /^انبار$/ }).click();
+    else {
+      await page.getByRole('button', { name: /^فضای کسب‌وکار/ }).first().click().catch(() => {});
+      await page.getByRole('button', { name: /^کالا و انبار/ }).first().click();
+    }
+    await page.getByRole('button', { name: /انبارگردانی/ }).first().click();
+    await page.locator('[data-count-row]').first().waitFor();
+    const differs = { 4: -2, 11: 3, 20: -1 };
+    for (let i = 0; i < 30; i++) {
+      const row = page.locator('[data-count-row]').nth(i);
+      if (differs[i] === undefined) {
+        await row.getByRole('button', { name: /^همین تعداد درست است/ }).click();
+        continue;
+      }
+      const inProgram = Number(((await row.innerText()).match(/در برنامه ([۰-۹٬]+)/)?.[1] ?? '0').replace(/٬/g, '').replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+      await row.locator('input[data-count]').click();
+      await page.keyboard.type(String(Math.max(0, inProgram + differs[i]) === inProgram ? inProgram + 1 : Math.max(0, inProgram + differs[i])));
+      await page.keyboard.press('Enter');
+    }
+    const told = await page.getByRole('status', { name: 'پیشرفت شمارش' }).first().textContent();
+    await shot(page, 'stock-count-counted');
+    await page.getByRole('button', { name: 'بازبینی و ثبت شمارش' }).first().click();
+    const sheet = page.getByRole('dialog', { name: /^ثبت شمارش/ });
+    await shot(page, 'stock-count-review');
+    await sheet.getByRole('button', { name: 'ثبت شمارش' }).click();
+    // Either the count is posted and the sheet goes, or the server says who must post it.
+    await Promise.race([sheet.waitFor({ state: 'detached' }), sheet.getByRole('alert').waitFor()]).catch(() => {});
+    const refused = (await sheet.count()) ? await sheet.getByRole('alert').innerText().catch(() => '') : '';
+    return { ...(await effort(page)), told, posted: !refused, refused, problems: page.problems };
+  },
 };
 
 (async () => {

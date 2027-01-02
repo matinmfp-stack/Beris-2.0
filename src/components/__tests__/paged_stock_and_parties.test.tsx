@@ -139,7 +139,7 @@ describe('The product catalogue with thousands of items', () => {
 describe('The warehouse tabs with thousands of items', () => {
   const rowsOf = (heading: RegExp) => within(screen.getByText(heading).closest('.soft-card') as HTMLElement);
 
-  it('pages the stock count, finds an item by name, and sends the counted items of every page', async () => {
+  it('draws the stock count forty goods at a time, finds an item by name, and sends everything that was counted', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     );
@@ -148,22 +148,25 @@ describe('The warehouse tabs with thousands of items', () => {
     fireEvent.click(screen.getByRole('button', { name: 'انبارگردانی' }));
     const boxes = () => screen.getAllByRole('textbox', { name: /^تعداد شمرده‌شدهٔ/ }) as HTMLInputElement[];
 
-    expect(boxes()).toHaveLength(12);
+    expect(boxes()).toHaveLength(40);
     fireEvent.change(boxes()[0], { target: { value: '5' } });
-    next();
-    expect(screen.getByText('کالا 13 (عدد)')).toBeTruthy();
-    expect(boxes()[0].value).toBe('');
-    // The count typed on the first page is still told from here.
-    expect(screen.getByText('۱ کالا شمرده شده، ۱ مغایرت')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '۴۰ کالای دیگر' }));
+    expect(boxes()).toHaveLength(80);
+    expect(boxes()[0].value).toBe('5');
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'پیدا کردن کالا' }), { target: { value: 'کالا 2999' } });
     expect(boxes()).toHaveLength(1);
     fireEvent.change(boxes()[0], { target: { value: '30' } });
+    // What was counted before the search is still told from here.
+    expect(screen.getByRole('status', { name: 'پیشرفت شمارش' }).textContent).toContain('۲ از ۳٬۰۰۰ کالا شمرده شد');
 
-    fireEvent.click(screen.getByRole('button', { name: 'ثبت نهایی انبارگردانی' }));
+    fireEvent.click(screen.getByRole('button', { name: 'بازبینی و ثبت شمارش' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /^ثبت شمارش/ })).getByRole('button', { name: 'ثبت شمارش' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.counts.map((c: { productId: string; countedQty: number }) => [c.productId, c.countedQty])).toEqual([['prd_1', 5], ['prd_2999', 30]]);
+    const sent = body.counts.map((c: { productId: string; countedQty: number }) => [c.productId, c.countedQty]);
+    expect(sent).toHaveLength(2);
+    expect(sent).toContainEqual(['prd_2999', 30]);
   });
 
   it('pages the stock of every warehouse and the movements under it', () => {

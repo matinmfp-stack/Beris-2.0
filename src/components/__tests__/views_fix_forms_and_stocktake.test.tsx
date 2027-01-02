@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Party, Product, UserAccount } from '../../engine/types.ts';
 import type { WorkspaceSnapshot } from '../../types/workspace.ts';
 import { buildI18nValue, I18nContext } from '../../i18n/index.tsx';
@@ -28,6 +28,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 describe('PartyFormModal keeps typed input across prop identity changes', () => {
@@ -59,7 +60,7 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
   const WH_A = { id: 'wh_a', businessId: 'b', name: 'انبار اصلی', code: 'A', location: '', isDefault: true };
   const WH_B = { id: 'wh_b', businessId: 'b', name: 'انبار دوم', code: 'B', location: '', isDefault: false };
 
-  const open = (over: Record<string, unknown> = {}) => {
+  const open = (over: Record<string, unknown> = {}, toCount = true) => {
     const workspace = {
       business: { settings: { enabledModules: [] } },
       products: [item('p1', 30), item('p2', 7)],
@@ -98,18 +99,22 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
       </I18nContext.Provider>
     );
     const view = render(ui(workspace));
-    fireEvent.click(screen.getByText('انبارگردانی'));
+    if (toCount) fireEvent.click(screen.getByText('انبارگردانی'));
     return { fetchMock, update: (ws: Record<string, unknown>) => view.rerender(ui({ ...workspace, ...ws } as WorkspaceSnapshot)) };
   };
   const box = (name: string) => screen.getByRole('textbox', { name: `تعداد شمرده‌شدهٔ کالای ${name}` }) as HTMLInputElement;
-  const rowOf = (name: string) => box(name).closest('tr')!.textContent!;
-  const submit = () => screen.getByRole('button', { name: 'ثبت نهایی انبارگردانی' }) as HTMLButtonElement;
+  const rowOf = (name: string) => box(name).closest('[data-count-row]')!.textContent!;
+  const review = () => screen.getByRole('button', { name: 'بازبینی و ثبت شمارش' }) as HTMLButtonElement;
+  const post = () => {
+    fireEvent.click(review());
+    fireEvent.click(within(screen.getByRole('dialog', { name: /^ثبت شمارش/ })).getByRole('button', { name: 'ثبت شمارش' }));
+  };
 
   it('opens empty and has nothing to send until something is counted', () => {
     const { fetchMock } = open();
     expect(box('p1').value).toBe('');
-    expect(submit().disabled).toBe(true);
-    fireEvent.submit(submit().closest('form')!);
+    expect(review().disabled).toBe(true);
+    fireEvent.keyDown(box('p1'), { key: 'Enter' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -118,7 +123,7 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
     fireEvent.change(screen.getByLabelText('انبار شمارش‌شده'), { target: { value: 'wh_b' } });
     expect(rowOf('p1')).toContain('۱۰');
     fireEvent.change(box('p1'), { target: { value: '۹' } });
-    fireEvent.click(submit());
+    post();
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -133,9 +138,9 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
   it('keeps the difference found when counting while stock moves on', () => {
     const { update } = open();
     fireEvent.change(box('p1'), { target: { value: '20' } });
-    expect(rowOf('p1')).toContain('تطبیق');
+    expect(rowOf('p1')).toContain('درست است');
     update({ products: [item('p1', 26), item('p2', 7)], warehouseStock: [{ productId: 'p1', warehouseId: 'wh_a', qty: 16 }, { productId: 'p2', warehouseId: 'wh_a', qty: 7 }] });
-    expect(rowOf('p1')).toContain('تطبیق');
+    expect(rowOf('p1')).toContain('درست است');
   });
 
   it('shows a person of one warehouse the stock of that warehouse, not of the business', () => {
@@ -149,12 +154,12 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
     fireEvent.change(box('p1'), { target: { value: '12.5' } });
     expect(box('p1').value).toBe('12.5');
     expect(rowOf('p1')).toContain('عدد درست نیست');
-    expect(submit().disabled).toBe(true);
+    expect(review().disabled).toBe(true);
     fireEvent.change(box('p1'), { target: { value: '' } });
-    expect(submit().disabled).toBe(true);
+    expect(review().disabled).toBe(true);
     fireEvent.change(box('p1'), { target: { value: '0' } });
     expect(rowOf('p1')).toContain('۲۰');
-    expect(submit().disabled).toBe(false);
+    expect(review().disabled).toBe(false);
   });
 
   it('keeps each warehouse its own counts', () => {
@@ -164,5 +169,19 @@ describe('WarehouseAndMedicalView stocktake (STK-01, STK-02)', () => {
     expect(box('p1').value).toBe('');
     fireEvent.change(screen.getByLabelText('انبار شمارش‌شده'), { target: { value: 'wh_a' } });
     expect(box('p1').value).toBe('19');
+  });
+
+  it('keeps what was counted when another tab of the page is looked at', () => {
+    open({ authContext: { active: true, businessId: 'b', userId: 'u', permissions: ['inventory.adjustment.create'], scopes: { costPriceAllowed: false } } });
+    fireEvent.change(box('p1'), { target: { value: '19' } });
+    fireEvent.click(screen.getByText('انبارها و انتقال'));
+    fireEvent.click(screen.getByText('انبارگردانی'));
+    expect(box('p1').value).toBe('19');
+  });
+
+  it('is not offered to a person the server would refuse', () => {
+    cleanup();
+    open({ authContext: { active: true, businessId: 'b', userId: 'u', permissions: ['inventory.stock.read'], scopes: { costPriceAllowed: false } } }, false);
+    expect(screen.queryByText('انبارگردانی')).toBeNull();
   });
 });
