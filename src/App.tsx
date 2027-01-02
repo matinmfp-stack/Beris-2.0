@@ -55,6 +55,7 @@ import { formatToman } from './engine/money.ts';
 import { toPersianDigits } from './engine/persian.ts';
 import { priceOffers } from './lib/priceAfterPurchase.ts';
 import { decidesPartyTerms, mayAddParty, type PartySide } from './lib/partyDraft.ts';
+import { partyListName, sidesToShow } from './lib/partyList.ts';
 import {
   checkApprovalFatigue,
   isWithinShiftWindow,
@@ -459,7 +460,7 @@ export default function App() {
     open: false,
     product: null,
   });
-  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null; kind?: PartySide }>({
+  const [partyModalState, setPartyModalState] = useState<{ open: boolean; party: Party | null; kind?: PartySide; name?: string }>({
     open: false,
     party: null,
   });
@@ -1660,6 +1661,11 @@ export default function App() {
     () => (['customer', 'supplier'] as const).filter((side) => mayAddParty(workspace?.authContext, side)),
     [workspace?.authContext]
   );
+  const mayJoinParties = decidesPartyTerms(workspace?.authContext);
+  const mayAddParties = useMemo(() => ({ customer: partySides.includes('customer'), supplier: partySides.includes('supplier') }), [partySides]);
+  /** «مشتریان», «تأمین‌کنندگان» or both: the page is called by what this person has in it. */
+  const partiesPageName = useMemo(() => partyListName(sidesToShow(workspace?.parties ?? [], mayAddParties)), [workspace?.parties, mayAddParties]);
+  const shellNavLabels = useMemo(() => ({ biz_parties: partiesPageName }), [partiesPageName]);
   const tradeWithoutGoods = workspace?.business.settings.trade?.withoutGoods === true;
   // What the menus are filtered by: the modules, plus a mark when the business keeps no goods.
   const shellFeatures = useMemo(
@@ -2098,8 +2104,8 @@ export default function App() {
       onClearInitialParty={() => setSelectedPartyIdForParties(null)}
       searchQuery={deferredSearchQuery}
       onInspectTrace={(trace) => setDetailItem({ kind: 'trace', trace })}
-      mayAdd={{ customer: partySides.includes('customer'), supplier: partySides.includes('supplier') }}
-      onOpenNewParty={(kind) => setPartyModalState({ open: true, party: null, kind })}
+      mayAdd={mayAddParties}
+      onOpenNewParty={(kind, name) => setPartyModalState({ open: true, party: null, kind, name })}
       onEditParty={(party) => setPartyModalState({ open: true, party })}
       onOpenProductDetail={(productId) => {
         setSelectedProductIdForCatalog(productId);
@@ -2110,11 +2116,12 @@ export default function App() {
         setQuickModal('settlement');
       }}
       onSendMessage={saveReminder}
-      onPreviewMerge={(a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token })}
-      onMergeDuplicate={async (primaryId, duplicateId) => {
+      // Joining two into one is the owner's and the accountant's on the server; nobody else is offered it.
+      onPreviewMerge={mayJoinParties ? (a, b) => fetchApiJson<PartyMergePreview>({ url: `/api/parties/merge-preview?${new URLSearchParams({ a, b })}`, token }) : undefined}
+      onMergeDuplicate={mayJoinParties ? async (primaryId, duplicateId) => {
         await apiMutate('/api/parties/merge', 'POST', { primaryPartyId: primaryId, duplicatePartyId: duplicateId }, 'ادغام طرف‌حساب تکراری');
         showToast(i18n.t('پرونده‌های تکراری ادغام شدند ✓', 'Duplicate party merged ✓'));
-      }}
+      } : undefined}
       onCreatePromise={async (payload) => {
         await apiMutate('/api/checks/promises', 'POST', payload, 'ثبت قول پرداخت');
         showToast(i18n.t('قول پرداخت ثبت شد ✓', 'Payment promise recorded ✓'));
@@ -2187,6 +2194,7 @@ export default function App() {
           activePillar={activePillar}
           activeSubTarget={activeSubTarget}
           catalogueShows={showServices ? 'services' : 'goods'}
+          navLabelsFa={shellNavLabels}
           onSelectPillar={handleSelectPillar}
           businessName={workspace.business.name}
           businesses={workspace.businesses}
@@ -2698,7 +2706,7 @@ export default function App() {
                           { id: 'sales', label: i18n.t('فروش', 'Sales'), icon: FileText, targetSection: 'business' as const },
                           { id: 'purchases', label: i18n.t('خرید', 'Purchases'), icon: ShoppingBag, targetSection: 'business' as const },
                           { id: 'inventory', label: i18n.t('کالا و انبار', 'Goods & stock'), icon: Package, targetSection: 'business' as const },
-                          { id: 'parties', label: i18n.t('طرف‌حساب‌ها', 'Parties'), icon: Briefcase, targetSection: 'business' as const },
+                          { id: 'parties', label: i18n.t(partiesPageName, 'Customers & suppliers'), icon: Briefcase, targetSection: 'business' as const },
                           { id: 'checks', label: i18n.t('چک‌ها', 'Checks'), icon: CreditCard, targetSection: 'finance' as const },
                           { id: 'receivables', label: i18n.t('دریافتنی و تسویه', 'Receivables'), icon: Users, targetSection: 'finance' as const },
                           { id: 'accountant', label: i18n.t('دفتر کل', 'Ledger'), icon: BookOpen, targetSection: 'finance' as const },
@@ -3604,6 +3612,7 @@ export default function App() {
               open={partyModalState.open}
               party={partyModalState.party}
               kind={partyModalState.kind}
+              startName={partyModalState.name}
               sides={partySides}
               users={workspace.users}
               parties={workspace.parties}

@@ -246,19 +246,20 @@ describe('Parties, cheques and the accountant link', () => {
   };
   const partyRows = () => screen.queryAllByRole('button', { name: /^مشتری \d+/ });
 
-  it('lists eight parties, opens on the page of the one asked for, and pages its invoices', () => {
+  it('lists forty parties, shows the one asked for however far down it stands, and pages its invoices', () => {
     const invoices = many(20, (n) => ({
       id: `i${n}`, number: `F-${n}`, type: 'sale', status: 'confirmed', partyId: 'pty_300', partyName: 'مشتری 300', lines: [],
       issueDateIso: '2026-05-01', dueDateIso: '2026-05-01', grandTotalRial: 10, paidCashRial: 0, paidBankRial: 0, paidCheckRial: 0, remainingCreditRial: 10,
     }));
     const props = { ...partiesProps, invoices } as unknown as Parameters<typeof PartiesView>[0];
     const { rerender } = render(<PartiesView {...props} parties={many(900, party)} />);
-    expect(partyRows()).toHaveLength(8);
-    next();
-    expect(screen.getByRole('button', { name: /^مشتری 9/ })).toBeTruthy();
+    expect(partyRows()).toHaveLength(40);
+    expect(screen.queryByRole('button', { name: 'بعدی' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '۴۰ مشتری دیگر' }));
+    expect(partyRows()).toHaveLength(80);
 
     rerender(<PartiesView {...props} parties={many(900, party)} initialSelectedPartyId="pty_300" />);
-    expect(screen.getByRole('button', { name: /^مشتری 300/ })).toBeTruthy();
+    expect(document.querySelector('[data-party-row][aria-current="true"]')?.textContent).toContain('مشتری 300');
 
     fireEvent.click(screen.getByRole('button', { name: /فاکتورها/ }));
     expect(screen.getAllByText(/^F-\d+$/)).toHaveLength(8);

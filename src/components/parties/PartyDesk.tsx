@@ -1,0 +1,281 @@
+import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { ArrowRight, Search } from 'lucide-react';
+import { formatToman } from '../../engine/money.ts';
+import { formatNumberFa, toPersianDigits } from '../../engine/persian.ts';
+import type { PartySide } from '../../lib/partyDraft.ts';
+import {
+  ALL_PARTY_GROUPS,
+  PARTY_DESK_START,
+  PARTY_STEP,
+  SIDE_NAME_FA,
+  balanceWords,
+  isNameLike,
+  type PartyDeskState,
+  type PartyDeskView,
+  type PartyFilter,
+  type PartyRow,
+} from '../../lib/partyList.ts';
+
+/** The words of each list: all of them, one of them, one of them before «دیگر», and nobody of them. */
+export const SIDE_WORDS: Record<PartySide, { all: string; one: string; more: string; none: string; notFound: string }> = {
+  customer: { all: SIDE_NAME_FA.customer, one: 'مشتری', more: 'مشتری', none: 'هنوز مشتری‌ای ثبت نشده است.', notFound: 'مشتری‌ای با این نشانه پیدا نشد.' },
+  supplier: {
+    all: SIDE_NAME_FA.supplier, one: 'تأمین‌کننده', more: 'تأمین‌کنندهٔ',
+    none: 'هنوز تأمین‌کننده‌ای ثبت نشده است.', notFound: 'تأمین‌کننده‌ای با این نشانه پیدا نشد.',
+  },
+};
+
+const count = (n: number) => formatNumberFa(n);
+const money = (rial: number) => formatToman(rial, { withUnit: false });
+const QUIET_BUTTON = 'min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-5 text-[13px] font-medium text-[var(--text-primary)]';
+
+interface PartyDeskProps {
+  side: PartySide;
+  /** The lists this person has; the switch is drawn only for one who has both. */
+  sides: readonly PartySide[];
+  onSide: (side: PartySide) => void;
+  state: PartyDeskState;
+  onState: (next: PartyDeskState) => void;
+  view: PartyDeskView;
+  chosenId?: string;
+  /** `opened` is false when the rows are only walked with the keyboard: a phone then stays on the list. */
+  onChoose: (partyId: string, opened: boolean) => void;
+  mayAdd?: { customer: boolean; supplier: boolean };
+  onAdd: (side: PartySide, name: string) => void;
+  /** Said between the search and the rows. */
+  note?: ReactNode;
+  /** Everything about the chosen party. Beside the rows on a wide screen, in their place on a phone. */
+  aside: ReactNode;
+  /** On a phone: the party is shown and the list waits behind it. */
+  opened: boolean;
+  onBack: () => void;
+}
+
+/**
+ * Customers or suppliers as a desk: found by a word, cut down to who owes or who is to be called today, forty at a
+ * time; whoever is chosen is shown beside the rows. A row says who, how to reach them, and who owes whom.
+ */
+export function PartyDesk({ side, sides, onSide, state, onState, view, chosenId, onChoose, mayAdd, onAdd, note, aside, opened, onBack }: PartyDeskProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const words = SIDE_WORDS[side];
+  const other: PartySide = side === 'customer' ? 'supplier' : 'customer';
+  const visible = view.rows.slice(0, state.shown);
+  const rest = view.rows.length - visible.length;
+
+  // A new word, filter or group starts again from the top of the list.
+  const narrow = (change: Partial<PartyDeskState>) => onState({ ...state, ...change, shown: PARTY_STEP });
+  const walk = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const buttons = [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button[data-open]') ?? [])];
+    const next = buttons[buttons.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+    if (next.dataset.open) onChoose(next.dataset.open, false);
+  };
+
+  // The business is owed by customers and owes suppliers, so each list leads with its own.
+  const order: PartyFilter[] = side === 'supplier' ? ['owed', 'owes', 'late', 'due'] : ['owes', 'late', 'due', 'owed'];
+  const LABELS: Record<PartyFilter, string> = { all: 'همه', owes: 'بدهکار', late: 'سررسید گذشته', due: 'پیگیری امروز', owed: 'طلبکار' };
+  const chips = order.filter((id) => id !== 'all' && (view.counts[id as Exclude<PartyFilter, 'all'>] > 0 || state.filter === id));
+
+  const status = (): string => {
+    const who = `${count(view.rows.length)} ${words.one}`;
+    if (view.totalRial === null) return who;
+    if (state.filter === 'owes') return `${who}، جمع بدهی ${money(view.totalRial)} تومان`;
+    if (state.filter === 'late') return `${who}، ${money(view.totalRial)} تومان از سررسید گذشته`;
+    return `${who}، جمع طلبشان از شما ${money(view.totalRial)} تومان`;
+  };
+
+  const row = ({ party, balance, followUp }: PartyRow) => {
+    const isChosen = chosenId === party.id;
+    const said = balanceWords(balance);
+    const about = [party.phone ? toPersianDigits(party.phone) : '', party.city ?? ''].filter(Boolean).join('، ');
+    return (
+      <div
+        key={party.id}
+        data-party-row
+        aria-current={isChosen ? 'true' : undefined}
+        onClick={() => onChoose(party.id, true)}
+        className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors ${
+          isChosen ? 'lg:bg-[var(--brand-primary-soft)]' : 'hover:bg-[var(--bg-surface-muted)]'
+        }`}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-open={party.id}
+              onClick={(event) => {
+                event.stopPropagation();
+                onChoose(party.id, true);
+              }}
+              onKeyDown={walk}
+              className="block min-w-0 cursor-pointer truncate text-start text-[14px] font-semibold"
+            >
+              {party.name}
+            </button>
+            {followUp && (
+              <span className="shrink-0 rounded-full bg-[var(--brand-primary-soft)] px-2 py-0.5 text-[12px] font-medium text-[var(--brand-primary)]">پیگیری</span>
+            )}
+          </div>
+          {about && <div className="truncate text-[12px] leading-5 text-[var(--text-secondary)] tabular-nums">{about}</div>}
+        </div>
+        {/* A balance that is not this person's to see is not drawn as nothing owed: the card beside says so once. */}
+        {said && (
+          <div className="shrink-0 text-end tabular-nums">
+            {said.tone !== 'even' && <div className="text-[14px] font-bold">{`${money(said.rial)} تومان`}</div>}
+            <div className={`text-[12px] leading-5 ${said.tone === 'late' ? 'font-medium text-[var(--status-danger)]' : 'text-[var(--text-secondary)]'}`}>{said.words}</div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className={opened ? 'hidden space-y-3 lg:block' : 'space-y-3'}>
+        {sides.length > 1 && (
+          <div role="group" aria-label="فهرست" className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface-muted)] p-1">
+            {sides.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={side === s}
+                onClick={() => onSide(s)}
+                className={`min-h-11 cursor-pointer rounded-full px-5 text-[13px] font-semibold transition-colors sm:min-h-9 ${
+                  side === s ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                {SIDE_WORDS[s].all}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="relative min-w-0 flex-1 basis-64">
+            <Search className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--text-tertiary)]" aria-hidden />
+            <input
+              type="search"
+              aria-label={`جست‌وجو در ${words.all}`}
+              placeholder="نام، شماره، شهر یا نام رابط"
+              value={state.typed}
+              onChange={(e) => narrow({ typed: e.target.value })}
+              className="min-h-11 w-full rounded-full border border-[var(--border-control)] bg-[var(--bg-surface)] ps-10 pe-4 text-[14px] outline-none focus:border-[var(--brand-primary)]"
+            />
+          </label>
+          {/* One row that slides sideways on a phone: the group first, then what to cut the list down to. */}
+          {(view.groups.length > 0 || chips.length > 0) && (
+            <div className="flex max-w-full items-center gap-1.5 overflow-x-auto py-0.5">
+              {view.groups.length > 0 && (
+                <select
+                  aria-label="گروه"
+                  value={state.group}
+                  onChange={(e) => narrow({ group: e.target.value })}
+                  className="min-h-11 max-w-[14rem] shrink-0 cursor-pointer rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium sm:min-h-9"
+                >
+                  <option value={ALL_PARTY_GROUPS}>همهٔ گروه‌ها</option>
+                  {view.groups.map((g) => (
+                    <option key={g.id} value={g.id}>{`${g.label} (${count(g.count)})`}</option>
+                  ))}
+                </select>
+              )}
+              {chips.length > 0 && (
+                <div role="group" aria-label="صافی فهرست" className="flex items-center gap-1.5">
+                  {(['all', ...chips] as PartyFilter[]).map((id) => {
+                    const n = id === 'all' ? 0 : view.counts[id];
+                    const pressed = state.filter === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={pressed}
+                        onClick={() => narrow({ filter: id })}
+                        className={`min-h-11 cursor-pointer whitespace-nowrap rounded-full border px-3.5 text-[13px] font-medium sm:min-h-9 ${
+                          pressed
+                            ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                            : id === 'late'
+                              ? 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--status-danger)]'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {n > 0 ? `${LABELS[id]} (${count(n)})` : LABELS[id]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {note}
+
+        {view.narrowed && view.rows.length > 0 && (
+          <p role="status" className="px-1 text-[13px] text-[var(--text-secondary)] tabular-nums">{status()}</p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <div
+          ref={listRef}
+          role="region"
+          aria-label={`فهرست ${words.all}`}
+          className={`soft-card space-y-0.5 p-2 lg:col-span-5 ${opened ? 'hidden lg:block' : ''}`}
+        >
+          {view.rows.length === 0 ? (
+            <div className="space-y-3 p-8 text-center text-[14px] text-[var(--text-secondary)]">
+              <p>{view.sideCount === 0 ? words.none : words.notFound}</p>
+              {view.sideCount > 0 && (
+                <div className="flex flex-wrap justify-center gap-2">
+                  {view.elsewhere > 0 && sides.includes(other) && (
+                    <button type="button" onClick={() => onSide(other)} className={QUIET_BUTTON}>
+                      {`${count(view.elsewhere)} ${SIDE_WORDS[other].one} با این نشانه هست`}
+                    </button>
+                  )}
+                  {mayAdd?.[side] && isNameLike(view.word) && (
+                    <button type="button" onClick={() => onAdd(side, view.word)} className={QUIET_BUTTON}>
+                      {`افزودن «${view.word}» به ${words.all}`}
+                    </button>
+                  )}
+                  {(state.typed !== '' || state.filter !== 'all' || state.group !== ALL_PARTY_GROUPS) && (
+                    <button type="button" onClick={() => onState(PARTY_DESK_START)} className={QUIET_BUTTON}>
+                      {`نشان دادن همهٔ ${words.all}`}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            visible.map(row)
+          )}
+          {rest > 0 && (
+            <div className="flex justify-center py-2">
+              <button type="button" onClick={() => onState({ ...state, shown: state.shown + PARTY_STEP })} className={QUIET_BUTTON}>
+                {`${count(Math.min(PARTY_STEP, rest))} ${words.more} دیگر`}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {aside && (
+          // Beside a long list the card stays in sight and scrolls by itself.
+          <div className={`space-y-4 lg:sticky lg:top-24 lg:col-span-7 lg:max-h-[calc(100vh-13rem)] lg:overflow-y-auto lg:pe-1 ${opened ? '' : 'hidden lg:block'}`}>
+            {opened && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-[var(--brand-primary)] lg:hidden"
+              >
+                <ArrowRight className="size-4" aria-hidden />
+                <span>بازگشت به فهرست</span>
+              </button>
+            )}
+            {aside}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

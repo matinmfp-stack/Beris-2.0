@@ -31,10 +31,11 @@ const BUYER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'buyer', activ
 const SELLER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'sales', activeRoles: ['sales'], permissions: ['sales.customer.manage'] };
 const KEEPER = { ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'warehouse', activeRoles: ['warehouse'] };
 
-async function start(authContext: unknown) {
+const TWO = [party('c1', 'خواربار نگار', 'customer', '09121112233'), party('s1', 'پخش البرز', 'supplier')];
+async function start(authContext: unknown, parties: unknown[] = TWO) {
   const posts: Array<Record<string, unknown>> = [];
   stubAppServer(
-    appSnapshot({ authContext, parties: [party('c1', 'خواربار نگار', 'customer', '09121112233'), party('s1', 'پخش البرز', 'supplier')] }),
+    appSnapshot({ authContext, parties }),
     (url, init) => {
       if (url !== '/api/parties' || init?.method !== 'POST') return undefined;
       posts.push(JSON.parse(String(init.body)));
@@ -98,6 +99,24 @@ describe('adding a customer or a supplier from the page of both', () => {
     expect(added()).toEqual([]);
   });
 
+  it('tells of two that may be one only to somebody the server lets join them', async () => {
+    const twice = [party('c1', 'خواربار نگار', 'customer', '09121112233'), party('c2', 'سوپر نگار', 'customer', '09121112233')];
+    await start(SELLER, twice);
+    expect(screen.getAllByText('خواربار نگار').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('note', { name: 'شاید دو بار ثبت شده' })).toBeNull();
+    cleanup();
+    await start({ ...BUYER, effectiveRoleId: 'accountant', activeRoles: ['accountant'] }, twice);
+    expect(screen.getByRole('note', { name: 'شاید دو بار ثبت شده' })).toBeTruthy();
+  });
+
+  it('opens the sheet with the name that was looked for in the list and not found', async () => {
+    await start(OWNER);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'جست‌وجو در مشتریان' }), { target: { value: 'لبنیات پگاه' } });
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن «لبنیات پگاه» به مشتریان' }));
+    const sheet = await screen.findByRole('dialog', { name: 'مشتری تازه' });
+    expect((within(sheet).getByLabelText('نام مشتری') as HTMLInputElement).value).toBe('لبنیات پگاه');
+  });
+
   it('goes to the one already in the list instead of adding it again', async () => {
     const posts = await start(OWNER);
     fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندهٔ تازه' }));
@@ -107,6 +126,6 @@ describe('adding a customer or a supplier from the page of both', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts).toHaveLength(0);
     await waitFor(() => expect(screen.getAllByText('خواربار نگار').length).toBeGreaterThan(0));
-    expect(screen.getByRole('button', { name: 'مشتری‌ها', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'مشتریان', pressed: true })).toBeTruthy();
   });
 });

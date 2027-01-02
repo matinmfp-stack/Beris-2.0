@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computePartyBalances } from '../../engine/accounting.ts';
 import type { JournalEntry, Party } from '../../engine/types.ts';
@@ -35,8 +35,9 @@ describe('SAL-01: what a person is told about a balance', () => {
   });
 
   it('says a balance is not shown instead of calling the account settled', () => {
+    // One who has suppliers only is on their list without choosing it.
     show([party('p1', 'پخش البرز', 'supplier')], { partyBalances: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'تأمین‌کنندگان' }));
+    expect(screen.getAllByText('پخش البرز').length).toBeGreaterThan(0);
     expect(screen.getAllByText('مانده برای نقش شما نمایش داده نمی‌شود').length).toBeGreaterThan(0);
     expect(screen.queryByText('تسویه')).toBeNull();
     expect(screen.queryByText(/امتیاز ریسک/)).toBeNull();

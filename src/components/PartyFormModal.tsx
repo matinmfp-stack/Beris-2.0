@@ -17,6 +17,8 @@ interface PartyFormModalProps {
   party?: Party | null;
   /** What a new one starts as: the sheet is opened for a customer or for a supplier, never for "a party". */
   kind?: PartySide;
+  /** The name a new one starts with: what was looked for in the list and not found. */
+  startName?: string;
   /** The kinds this person may add. With both, a new sheet can be turned from one into the other. */
   sides?: readonly PartySide[];
   users: UserAccount[];
@@ -103,7 +105,7 @@ const listOf = (text: string) => text.split(/[،,]+/).map((part) => part.trim())
  * A new customer or supplier is a name and, if there is one, a number: the rest waits under «بیشتر» and nothing is
  * filled in for the person. One that is there already opens with everything in sight.
  */
-export function PartyFormModal({ open, party, kind = 'customer', sides, users, parties, medical = false, decides = false, onClose, onSave, onOpenExisting }: PartyFormModalProps) {
+export function PartyFormModal({ open, party, kind = 'customer', startName = '', sides, users, parties, medical = false, decides = false, onClose, onSave, onOpenExisting }: PartyFormModalProps) {
   const isEdit = Boolean(party);
   const [moreOpen, setMoreOpen] = useState(false);
   /** The one just saved with «ثبت و بعدی», until something new is written. */
@@ -156,7 +158,7 @@ export function PartyFormModal({ open, party, kind = 'customer', sides, users, p
     setSavedName(null);
     setMoreOpen(Boolean(party));
     setNewSide(kind);
-    setName(party?.name ?? '');
+    setName(party?.name ?? startName);
     setType(party?.type ?? kind);
     setCustomerGroup(party?.customerGroup ?? '');
     setPhone(toPersianDigits(party?.phone ?? ''));
@@ -178,7 +180,7 @@ export function PartyFormModal({ open, party, kind = 'customer', sides, users, p
     setNextFollowUpIso(party?.nextFollowUpIso ?? '');
     setFollowUpNote(party?.followUpNote ?? '');
     setNotes(party?.notes ?? '');
-  }, [open, party, kind]);
+  }, [open, party, kind, startName]);
 
   const { dialogProps, requestClose, leaveQuestion } = useFormDialog({ open, panelRef: formRef, onClose, busy, kept: savedName !== null });
 

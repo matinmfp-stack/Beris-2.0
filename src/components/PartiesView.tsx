@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
-  Building2,
   CalendarCheck,
   Edit3,
-  GitMerge,
   History,
   MapPin,
   MessageSquare,
@@ -13,13 +11,12 @@ import {
   Plus,
   ShieldAlert,
   Sparkles,
-  User,
 } from 'lucide-react';
-import { analyzeSupplierPriceHistory, BALANCE_NOT_SHOWN_FA, computeCustomerLtv, findDuplicateParties, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
+import { analyzeSupplierPriceHistory, BALANCE_NOT_SHOWN_FA, computeCustomerLtv, invoiceOpenBalanceRial, knownPartyBalances } from '../engine/accounting.ts';
 import { computeCustomerDossierMetrics, computeSupplierDossierMetrics } from '../engine/catalog.ts';
 import { jalaliDateLabel, todayIsoDate } from '../engine/jalali.ts';
 import { formatToman } from '../engine/money.ts';
-import { createPersianMatcher, toPersianDigits } from '../engine/persian.ts';
+import { toPersianDigits } from '../engine/persian.ts';
 import type {
   CheckRecord,
   InteractionMessage,
@@ -41,8 +38,11 @@ import { MoneyInput } from './forms/MoneyInput.tsx';
 import { goToUnreadNumber } from './forms/TypedNumberInput.tsx';
 import { PartyMergeChoice } from './PartyMergeChoice.tsx';
 import { SourceTraceButton } from './SourceTraceButton.tsx';
-import { ListPager, LIST_PAGE_SIZE, PagedItems, usePagedList } from './os/ListPager.tsx';
+import type { PartySide } from '../lib/partyDraft.ts';
+import { PARTY_DESK_START, groupLabel, groupOfParty, likelyTwice, onSide, partyDeskView, partyListName, sidesToShow, stepsToShow, type PartyDeskState } from '../lib/partyList.ts';
+import { PagedItems } from './os/ListPager.tsx';
 import { MoreDetails } from './os/MoreDetails.tsx';
+import { PartyDesk } from './parties/PartyDesk.tsx';
 
 const PROMISE_FIELD = 'w-full mt-1 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]';
 
@@ -64,7 +64,8 @@ interface PartiesViewProps {
   onInspectTrace: (trace: SourceTrace) => void;
   /** Which of the two this person may add; the server decides the same. Nobody, when it is not said. */
   mayAdd?: { customer: boolean; supplier: boolean };
-  onOpenNewParty: (kind: 'customer' | 'supplier') => void;
+  /** `name` is what was searched for and not found, to start the sheet with. */
+  onOpenNewParty: (kind: 'customer' | 'supplier', name?: string) => void;
   onEditParty?: (party: Party) => void;
   onOpenSettlement: (partyId: string) => void;
   onSendMessage: (partyId: string, channel: 'sms' | 'bale' | 'eitaa', tone: 'ملایم' | 'رسمی' | 'قاطع', body: string) => Promise<void>;
@@ -91,15 +92,8 @@ interface PartiesViewProps {
 }
 
 
-const GROUP_LABELS: Record<string, string> = {
-  hospital: 'بیمارستان',
-  clinic: 'درمانگاه / کلینیک',
-  pharmacy: 'داروخانه',
-  doctor_office: 'مطب / پزشک',
-  distributor: 'شرکت پخش',
-  wholesale: 'عمده‌فروش',
-  retail: 'فروشگاه / خرد',
-};
+/** How many of the pairs that may be one party are shown before a person asks for more. */
+const PAIRS_STEP = 5;
 
 
 const TIER_LABELS: Record<string, string> = {
@@ -145,10 +139,15 @@ export function PartiesView({
   onLogActivity,
   onOpenProductDetail,
 }: PartiesViewProps) {
-  const [tab, setTab] = useState<'customer' | 'supplier' | 'all'>('customer');
-  const [groupFilter, setGroupFilter] = useState<string>('all');
-  const [selectedPartyId, setSelectedPartyId] = useState<string>(initialSelectedPartyId || parties[0]?.id || '');
-  const [partyToShow, setPartyToShow] = useState<string | null>(null);
+  const sides = useMemo(() => sidesToShow(parties, mayAdd), [parties, mayAdd]);
+  const [wantedSide, setWantedSide] = useState<PartySide>('customer');
+  // A buyer has no list of customers: the page opens on the one list they have.
+  const side = sides.includes(wantedSide) ? wantedSide : sides[0];
+  const [desk, setDesk] = useState<PartyDeskState>(PARTY_DESK_START);
+  const [selectedPartyId, setSelectedPartyId] = useState<string>(initialSelectedPartyId || '');
+  /** On a phone the chosen party takes the place of the list until the person goes back. */
+  const [opened, setOpened] = useState(false);
+  const [pairsShown, setPairsShown] = useState(0);
   const [profileTab, setProfileTab] = useState<
     'summary' | 'activities' | 'invoices' | 'checks' | 'promises' | 'messages'
   >('summary');
@@ -168,13 +167,16 @@ export function PartiesView({
     if (!initialSelectedPartyId) return;
     const found = parties.find((p) => p.id === initialSelectedPartyId);
     if (found) {
-      if (found.type === 'supplier') setTab('supplier');
-      else if (found.type === 'customer') setTab('customer');
-      else setTab('all');
+      // A party opened from another page is shown in its list too, however far down it stands.
+      const itsSide: PartySide = onSide(found, side) ? side : found.type === 'supplier' ? 'supplier' : 'customer';
+      setWantedSide(itsSide);
+      setDesk({ ...PARTY_DESK_START, shown: stepsToShow(parties, itsSide, found.id) });
       setSelectedPartyId(found.id);
-      setPartyToShow(found.id);
+      setOpened(true);
       onClearInitialParty?.();
     }
+    // Only a new request moves the list; the list the person is on is not one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSelectedPartyId, parties, onClearInitialParty]);
 
   const today = todayIsoDate();
@@ -184,41 +186,23 @@ export function PartiesView({
       ),
     [partyBalances, parties, invoices, checks, journalEntries, today]
   );
-  const duplicates = useMemo(() => findDuplicateParties(parties), [parties]);
+  const canMerge = !!onMergeDuplicate && !!onPreviewMerge;
+  // Looked for only where two can be made one; it compares every name with every other.
+  const duplicates = useMemo(() => (canMerge ? likelyTwice(parties) : []), [canMerge, parties]);
   const ltvByPartyId = useMemo(
     () => new Map(computeCustomerLtv(parties, invoices).map((l) => [l.partyId, l])),
     [parties, invoices]
   );
   const allPriceHistory = useMemo(() => analyzeSupplierPriceHistory(invoices, products), [invoices, products]);
 
-  const filteredParties = useMemo(() => {
-    const matches = searchQuery ? createPersianMatcher(searchQuery) : null;
-    return parties.filter((p) => {
-      if (tab === 'customer' && p.type === 'supplier') return false;
-      if (tab === 'supplier' && p.type === 'customer') return false;
-      if (groupFilter !== 'all' && (p.customerGroup ?? p.organizationType ?? 'retail') !== groupFilter) return false;
-      if (matches) {
-        const hay = [p.name, p.phone, p.city ?? '', p.contactPerson ?? ''].join(' ');
-        if (!matches(hay)) return false;
-      }
-      return true;
-    });
-  }, [parties, tab, groupFilter, searchQuery]);
+  const view = useMemo(
+    () => partyDeskView({ parties, balances: summaryByPartyId, todayIso: today, side, state: desk, searchQuery }),
+    [parties, summaryByPartyId, today, side, desk, searchQuery]
+  );
 
-  const partyPages = usePagedList(filteredParties, LIST_PAGE_SIZE, `${tab}|${groupFilter}|${searchQuery}`);
-  // A party opened from another page is shown in the list too, not only in its dossier.
-  const showPartyPage = partyPages.setPage;
-  useEffect(() => {
-    if (!partyToShow) return;
-    const index = filteredParties.findIndex((p) => p.id === partyToShow);
-    if (index >= 0) showPartyPage(Math.floor(index / LIST_PAGE_SIZE) + 1);
-    setPartyToShow(null);
-    // Only a new request moves the list; the pager's identity is not one.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [partyToShow, filteredParties]);
-
-  const activeParty =
-    filteredParties.find((p) => p.id === selectedPartyId) ?? filteredParties[0] ?? parties[0];
+  // The card beside the rows is of somebody who is drawn in them: the one chosen, or the first.
+  const activeParty = (view.rows.slice(0, desk.shown).find((row) => row.party.id === selectedPartyId) ?? view.rows[0])?.party;
+  const activeGroup = activeParty ? groupOfParty(activeParty) : null;
   const activeSummary = activeParty ? summaryByPartyId.get(activeParty.id) : undefined;
   const activeLtv = activeParty ? ltvByPartyId.get(activeParty.id) : undefined;
 
@@ -261,17 +245,17 @@ export function PartiesView({
     <div className="space-y-5 pb-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">مشتریان و تأمین‌کنندگان</h1>
+          <h1 className="text-2xl font-bold">{partyListName(sides)}</h1>
         </div>
         {/* One button for each, so that nobody is asked which of the two they mean */}
         <div className="flex flex-wrap items-center gap-2">
-          {addable.map((side) => {
-            const main = addable.length === 1 || side === (tab === 'supplier' ? 'supplier' : 'customer');
+          {addable.map((kind) => {
+            const main = addable.length === 1 || kind === side;
             return (
               <button
-                key={side}
+                key={kind}
                 type="button"
-                onClick={() => onOpenNewParty(side)}
+                onClick={() => onOpenNewParty(kind)}
                 className={`inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full text-sm font-semibold cursor-pointer transition-colors ${
                   main
                     ? 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white'
@@ -279,169 +263,80 @@ export function PartiesView({
                 }`}
               >
                 <Plus className="w-4 h-4" />
-                <span>{side === 'customer' ? 'مشتری تازه' : 'تأمین‌کنندهٔ تازه'}</span>
+                <span>{kind === 'customer' ? 'مشتری تازه' : 'تأمین‌کنندهٔ تازه'}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Customers / Suppliers / All switch + Group Filter; duplicates and the page note wait inside */}
-      <MoreDetails
-        pageId="parties"
-        hasContent={duplicates.length > 0}
-        hint={
-          <span className="font-semibold text-[var(--status-warning)]">
-            {toPersianDigits(duplicates.length)} پروندهٔ تکراری احتمالی
-          </span>
-        }
-        trailing={
-          <>
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-surface-muted)]">
-              {[
-                { id: 'customer' as const, label: 'مشتری‌ها' },
-                { id: 'supplier' as const, label: 'تأمین‌کنندگان' },
-                { id: 'all' as const, label: 'همه طرف‌حساب‌ها' },
-              ].map((t) => (
+      <PartyDesk
+        side={side}
+        sides={sides}
+        onSide={(next) => {
+          // The word stays, so that what was not found here is looked for there; a filter or group of this list does not.
+          setWantedSide(next);
+          setDesk({ ...PARTY_DESK_START, typed: desk.typed });
+        }}
+        state={desk}
+        onState={setDesk}
+        view={view}
+        chosenId={activeParty?.id}
+        onChoose={(partyId, open) => {
+          setSelectedPartyId(partyId);
+          if (open) setOpened(true);
+        }}
+        mayAdd={mayAdd}
+        onAdd={onOpenNewParty}
+        opened={opened && !!activeParty}
+        onBack={() => setOpened(false)}
+        note={
+          duplicates.length > 0 && (
+            <div role="note" aria-label="شاید دو بار ثبت شده" className="space-y-2 rounded-2xl bg-[var(--bg-surface-muted)] px-4 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <p className="text-[13px] leading-6">{`شاید ${toPersianDigits(duplicates.length)} مورد دو بار ثبت شده باشد.`}</p>
                 <button
-                  key={t.id}
                   type="button"
-                  aria-pressed={tab === t.id}
-                  onClick={() => setTab(t.id)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                    tab === t.id ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-secondary)]'
-                  }`}
+                  aria-expanded={pairsShown > 0}
+                  onClick={() => setPairsShown(pairsShown > 0 ? 0 : PAIRS_STEP)}
+                  className="min-h-11 cursor-pointer rounded-full px-3 text-[13px] font-bold text-[var(--brand-primary)] sm:min-h-9"
                 >
-                  {t.label}
+                  {pairsShown > 0 ? 'بستن' : 'دیدن'}
                 </button>
-              ))}
-            </div>
-
-            <select
-              value={groupFilter}
-              onChange={(e) => setGroupFilter(e.target.value)}
-              aria-label="فیلتر گروه طرف‌حساب"
-              className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs"
-            >
-              <option value="all">همه گروه‌ها</option>
-              {Object.entries(GROUP_LABELS).map(([k, lbl]) => (
-                <option key={k} value={k}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
-          </>
-        }
-      >
-        {/* Smart Duplicate Party Alert */}
-        {duplicates.length > 0 && (
-          <div className="soft-card p-4 space-y-2 border border-[var(--status-warning)]/35">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[var(--brand-gold)]">
-              <GitMerge className="w-4 h-4" />
-              <span>هشدار هوشمند پرونده‌های تکراری احتمالی ({toPersianDigits(duplicates.length)} مورد)</span>
-            </div>
-            <div className="space-y-2">
-              <PagedItems items={duplicates} pageSize={3}>{(d) => (
-                <div
-                  key={`${d.primaryPartyId}_${d.duplicatePartyId}`}
-                  className="p-2.5 rounded-xl bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <span>
-                    <strong>{d.primaryPartyName}</strong> و <strong>{d.duplicatePartyName}</strong> ({d.reason})
-                  </span>
-                  {onMergeDuplicate && onPreviewMerge && (
-                    <PartyMergeChoice partyIds={[d.primaryPartyId, d.duplicatePartyId]} onPreview={onPreviewMerge} onMerge={onMergeDuplicate} />
-                  )}
-                </div>
-              )}</PagedItems>
-            </div>
-          </div>
-        )}
-        <p className="page-note">
-          تراز دقیق حساب، مصرف کالاها، سوابق تماس و پیگیری، شرایط تسویه تأمین‌کنندگان و متن یادآوری
-        </p>
-      </MoreDetails>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Parties List */}
-        <div className="lg:col-span-5 soft-card divide-y divide-[var(--border-hairline)]">
-          {filteredParties.length === 0 ? (
-            <div className="p-6 text-center text-sm text-[var(--text-secondary)]">موردی یافت نشد.</div>
-          ) : (
-            partyPages.items.map((p) => {
-              const s = summaryByPartyId.get(p.id);
-              const isSelected = activeParty?.id === p.id;
-              const grp = p.customerGroup || p.organizationType;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedPartyId(p.id);
-                  }}
-                  className={`w-full text-start px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                    isSelected ? 'bg-[var(--brand-primary-soft)]/50' : 'hover:bg-[var(--bg-canvas)]/50'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-full bg-[var(--bg-surface-muted)] flex items-center justify-center shrink-0">
-                      {p.type === 'supplier' ? (
-                        <Building2 className="w-4 h-4 text-[var(--brand-gold)]" />
-                      ) : (
-                        <User className="w-4 h-4 text-[var(--brand-primary)]" />
+              </div>
+              {pairsShown > 0 && (
+                <div className="space-y-2 pb-1">
+                  {duplicates.slice(0, pairsShown).map((d) => (
+                    <div
+                      key={`${d.primaryPartyId}_${d.duplicatePartyId}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface)] p-2.5 text-[13px]"
+                    >
+                      <span>
+                        <strong>{d.primaryPartyName}</strong> و <strong>{d.duplicatePartyName}</strong>
+                        {`، ${d.why}`}
+                      </span>
+                      {onMergeDuplicate && onPreviewMerge && (
+                        <PartyMergeChoice partyIds={[d.primaryPartyId, d.duplicatePartyId]} onPreview={onPreviewMerge} onMerge={onMergeDuplicate} />
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm truncate">{p.name}</div>
-                      <div className="text-xs text-[var(--text-secondary)] mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums">
-                        <span>{toPersianDigits(p.phone || 'بدون شماره')}</span>
-                        {grp && <span>· {GROUP_LABELS[grp] || grp}</span>}
-                        {s && s.riskLevel !== 'کم' && (
-                          <span
-                            className={`font-medium ${
-                              s.riskLevel === 'بالا' ? 'text-[var(--status-danger)]' : 'text-[var(--status-warning)]'
-                            }`}
-                          >
-                            · ریسک {s.riskLevel}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  {s ? (
-                  <div className="text-left shrink-0">
-                    <div
-                      className={`text-sm font-bold tabular-nums ${
-                        s.netReceivableRial > 0
-                          ? 'text-[var(--status-warning)]'
-                          : s.netReceivableRial < 0
-                            ? 'text-[var(--brand-primary)]'
-                            : 'text-[var(--text-secondary)]'
-                      }`}
+                  ))}
+                  {duplicates.length > pairsShown && (
+                    <button
+                      type="button"
+                      onClick={() => setPairsShown(pairsShown + PAIRS_STEP)}
+                      className="min-h-11 cursor-pointer rounded-full border border-[var(--border-control)] px-5 text-[13px] font-medium sm:min-h-9"
                     >
-                      {formatToman(Math.abs(s.netReceivableRial))}
-                    </div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">
-                      {s.netReceivableRial > 0
-                        ? 'بدهکار به شما'
-                        : s.netReceivableRial < 0
-                          ? 'طلبکار از شما'
-                          : 'تسویه'}
-                    </div>
-                  </div>
-                  ) : (
-                    <div className="text-[12px] text-[var(--text-secondary)] text-left max-w-28">{BALANCE_NOT_SHOWN_FA}</div>
+                      {`${toPersianDigits(Math.min(PAIRS_STEP, duplicates.length - pairsShown))} مورد دیگر`}
+                    </button>
                   )}
-                </button>
-              );
-            })
-          )}
-          <ListPager paged={partyPages} className="px-4 pb-3" />
-        </div>
-
-        {/* Full Profile Dossier */}
-        {activeParty && (
-          <div className="lg:col-span-7 space-y-4">
+                </div>
+              )}
+            </div>
+          )
+        }
+        aside={
+          activeParty && (
+            <>
             <div className="soft-card p-5 space-y-4">
               {/* Header */}
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -450,9 +345,7 @@ export function PartiesView({
                     <h2 className="text-xl font-bold">{activeParty.name}</h2>
                     <span className="text-xs text-[var(--text-secondary)]">
                       · {activeParty.type === 'supplier' ? 'تأمین‌کننده' : activeParty.type === 'both' ? 'مشتری و تأمین‌کننده' : 'مشتری'}
-                      {(activeParty.customerGroup || activeParty.organizationType)
-                        ? ` (${GROUP_LABELS[activeParty.customerGroup || activeParty.organizationType || ''] || ''})`
-                        : ''}
+                      {activeGroup ? ` (${groupLabel(activeGroup)})` : ''}
                     </span>
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-2 tabular-nums">
@@ -804,7 +697,7 @@ export function PartiesView({
                           ? 'وضعیت خوش‌حسابی مناسب است؛ برای تسویه حساب می‌توانید دریافت وجه را ثبت کنید.'
                           : activeSummary.netReceivableRial < 0
                             ? 'مانده بستانکاری به این تأمین‌کننده ثبت شده است؛ در سررسید، پرداخت وجه را ثبت کنید.'
-                            : 'حساب این طرف‌حساب در حال حاضر تسویه است.'}
+                            : 'این حساب تسویه است.'}
                   </span>
                 </div>
                       </>
@@ -1130,9 +1023,10 @@ export function PartiesView({
                 </div>
               )}
             </div>
-          </div>
-        )}
-      </div>
+            </>
+          )
+        }
+      />
     </div>
   );
 }

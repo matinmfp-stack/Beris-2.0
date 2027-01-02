@@ -183,6 +183,14 @@ describe('the sheet of a party that is there already', () => {
     for (const term of ['creditLimitRial', 'paymentTermsDays', 'pricingTier', 'contractDiscountBps', 'assignedSalespersonId', 'assignedSalespersonName']) expect(sent).not.toHaveProperty(term);
   });
 
+  it('starts with the name that was searched for and not found, so that it is not typed twice', async () => {
+    const { onSave } = open({ startName: 'لبنیات پگاه' });
+    expect(box('نام مشتری').value).toBe('لبنیات پگاه');
+    press('ثبت مشتری');
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toEqual({ name: 'لبنیات پگاه', type: 'customer', phone: '' });
+  });
+
   it('does not say a party is like itself', () => {
     open({ party: old, parties: [old] });
     expect(screen.queryByRole('note', { name: 'در فهرست هست' })).toBeNull();

@@ -202,6 +202,8 @@ interface OsShellLayoutProps {
   activeSubTarget?: string;
   /** Which list the catalogue page is showing, when the page knows; the island names its action after it. */
   catalogueShows?: 'goods' | 'services';
+  /** Persian names that replace those of the registry, by the id of the menu item: a page is called by what this person has in it. */
+  navLabelsFa?: Record<string, string>;
   onSelectPillar: (pillar: OsPillarId, subTarget?: string) => void;
   businessName: string;
   businesses: Array<{ id: string; name: string; tradeSegment: string }>;
@@ -292,6 +294,7 @@ export function OsShellLayout({
   activePillar,
   activeSubTarget,
   catalogueShows,
+  navLabelsFa,
   onSelectPillar,
   businessName,
   businesses,
@@ -663,7 +666,7 @@ export function OsShellLayout({
   const pageTitle = activeNavItem
     ? isEn
       ? activeNavItem.labelEn
-      : activeNavItem.labelFa
+      : (navLabelsFa?.[activeNavItem.id] ?? activeNavItem.labelFa)
     : activePillarMeta
       ? isEn
         ? activePillarMeta.labelEn
@@ -865,7 +868,7 @@ export function OsShellLayout({
                             activeNavItem?.id === item.id ||
                             (activePillar === item.pillar && normalizedSubTarget === item.subTarget);
                           const itemBadge = badgeForKey(item.badgeKey);
-                          const itemLabel = isEn ? item.labelEn : item.labelFa;
+                          const itemLabel = isEn ? item.labelEn : (navLabelsFa?.[item.id] ?? item.labelFa);
                           return (
                             <button
                               key={item.id}

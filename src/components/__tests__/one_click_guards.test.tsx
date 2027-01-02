@@ -268,7 +268,8 @@ describe('steps that are hard to undo', () => {
         onMergeDuplicate={save}
       />
     );
-    fireEvent.click(screen.getAllByRole('button', { name: 'نمایش جزئیات بیشتر' })[0]);
+    // The pairs that may be one party wait behind a quiet line above the list.
+    fireEvent.click(screen.getByRole('button', { name: 'دیدن' }));
     fireEvent.click(screen.getByRole('button', { name: 'ادغام در یک پرونده' }));
     const fuller = (await screen.findByRole('radio', { name: /فروشگاه اميد.*۸ فاکتور، ۱ قول پرداخت/ })) as HTMLInputElement;
     expect(onPreviewMerge).toHaveBeenCalledWith('p_1', 'p_2');

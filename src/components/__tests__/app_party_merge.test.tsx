@@ -7,10 +7,11 @@ vi.mock('../AuthGate.tsx', async () => ({ AuthGate: (await import('./appTestKit.
 vi.mock('../OsShellLayout.tsx', async () => ({ OsShellLayout: (await import('./appTestKit.tsx')).ShellStub }));
 vi.mock('../TodayPulseView.tsx', () => ({ TodayPulseView: () => null }));
 vi.mock('../PartiesView.tsx', () => ({
-  PartiesView: (props: { onMergeDuplicate: (primary: string, duplicate: string) => Promise<void>; onPreviewMerge: (a: string, b: string) => Promise<unknown> }) => (
+  PartiesView: (props: { onMergeDuplicate?: (primary: string, duplicate: string) => Promise<void>; onPreviewMerge?: (a: string, b: string) => Promise<unknown> }) => (
     <>
-      <button type="button" onClick={() => void props.onPreviewMerge('p_keep', 'p_gone')}>preview</button>
-      <button type="button" onClick={() => void props.onMergeDuplicate('p_keep', 'p_gone')}>merge</button>
+      <span data-testid="may-join">{String(!!props.onPreviewMerge && !!props.onMergeDuplicate)}</span>
+      <button type="button" onClick={() => void props.onPreviewMerge?.('p_keep', 'p_gone')}>preview</button>
+      <button type="button" onClick={() => void props.onMergeDuplicate?.('p_keep', 'p_gone')}>merge</button>
     </>
   ),
 }));
@@ -25,9 +26,26 @@ afterEach(() => {
   document.documentElement.classList.remove('dark');
 });
 
+const OWNER = { userId: 'usr_1', businessId: 'biz_1', active: true, isOwnerOrAdmin: true, effectiveRoleId: 'admin', activeRoles: ['admin'], permissions: [], scopes: {} };
+
 describe('merging two records of the same party', () => {
+  it('is handed to the owner and the accountant, whom the server accepts it from, and to nobody else', async () => {
+    const mayJoin = async (authContext: unknown) => {
+      stubAppServer(appSnapshot({ authContext }));
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'go:business_space/parties' }));
+      const said = (await screen.findByTestId('may-join', undefined, { timeout: 10000 })).textContent;
+      cleanup();
+      return said;
+    };
+    expect(await mayJoin(OWNER)).toBe('true');
+    expect(await mayJoin({ ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'accountant', activeRoles: ['accountant'] })).toBe('true');
+    expect(await mayJoin({ ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'sales', activeRoles: ['sales'], permissions: ['sales.customer.manage'] })).toBe('false');
+    expect(await mayJoin({ ...OWNER, isOwnerOrAdmin: false, effectiveRoleId: 'buyer', activeRoles: ['buyer'] })).toBe('false');
+  }, 30000);
+
   it('sends the names the server reads, so the merge is not refused', async () => {
-    const fetchMock = stubAppServer(appSnapshot());
+    const fetchMock = stubAppServer(appSnapshot({ authContext: OWNER }));
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'go:business_space/parties' }));
     fireEvent.click(await screen.findByRole('button', { name: 'preview' }, { timeout: 10000 }));
