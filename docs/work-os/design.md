@@ -403,7 +403,7 @@ Already there and reused: `work_tasks` with states, a history, a per-person view
 Gaps found by reading and running it: no rule for who may be handed a task, no way for the receiver to
 say no or hand it back, no way back for a task, and nothing to stop two people overwriting each other.
 
-Six pieces: D-1 the rules of giving a task (done), D-2 people on a task and its steps, D-3 the task
+Six pieces: D-1 the rules of giving a task (done), D-2 people on a task and its steps (done), D-3 the task
 screen in the desk style, D-4 private reminders and notes on the server, D-5 reminders and the agenda
 on "my desk" and in the island, D-6 repeating tasks and the overdue notice to the giver.
 
@@ -464,8 +464,58 @@ unknown or foreign group id is refused instead of being dropped; the maker who i
 cancel, edit and hand on, but no longer advances the task; whoever says no to a task that is in no
 shared group stops seeing it.
 
-Left for later pieces: tasks that wait on other tasks, the giver checking finished work, and raising
-an overdue task by itself (beyond the notice in D-6).
+### D-2 (done): the people on a task and its steps
+
+Migration `072_task_people_and_steps`: `people_json` and `steps_json` on the task's own row, so one
+change of a task is one write, the time of the task moves with it, and a backup carries them with the
+task. Rules in `server/services/taskParts.ts`; the pieces shared with making and moving a task stay in
+`workCenterService.ts`.
+
+- **Two places besides the holder.** A collaborator ("همکار") helps do the work; a watcher ("پیگیر")
+  follows it. A person holds one place; the holder is never among them, and whoever becomes the
+  holder (handed the task, given it back, or taking a free one) leaves the list in the same write.
+- **Being on a task shows the task and nothing more.** The view filter gives the task to somebody on
+  it, after the closures that hold for everybody (payroll, sensitive, warehouse scope, an account
+  that is off). What the task is about still asks for the reader's own rights (D-1), so a collaborator
+  who may not see the customer gets the task without the name.
+- **Who puts people on.** Whoever shapes the task: its maker, its holder, whoever oversees it. The
+  person must work here, must not be the holder, must be somebody the adder may give work to (the
+  tie rule of D-1) and must be able to open the task once on it; each refusal says which. Anybody
+  who sees a task may make themself its watcher, and anybody on a task may leave it, also after it
+  is over. Nobody else takes another person off.
+- **Overseeing narrowed.** The accountant oversees tasks of the books (`isFinanceOrAuditTask`), not
+  every task they can see: being put on a task, or seeing it in a group, gives nobody the power to
+  move it. A collaborator or watcher is offered no move of the task.
+- **Steps** ("گام") are the work cut into pieces, at most fifty. Added by whoever shapes the task or
+  collaborates on it; ticked and put back only by who does the work (holder, collaborators), with
+  who and when kept while the tick stands; renamed or taken out by whoever shapes the task, or by
+  the collaborator who added that step. A task with an open step is not finished: the refusal says
+  how many are open and that a step can be ticked or taken out. Once the task is over its steps do
+  not change. The progress a screen shows is the count of ticked steps, nothing else.
+- **With a new task.** `people` and `steps` may be sent when the task is made, under the same rules;
+  one refusal leaves no task behind.
+- **Notices.** The person put on is told, and so is one taken off (the last thing they are told of
+  it). Collaborators and watchers hear when the task is done or called off, if they can still open
+  it. Following a task oneself tells nobody.
+- **An account turned off** leaves the people of unfinished work, with the reason in the history;
+  finished work keeps its record.
+- **The conversation of the task** (stage C) is read by the people on it, because they see the task,
+  and they follow it from the next message, like its maker and its holder.
+- **Written down.** Every change of people or steps is a line in the task's history; people changes
+  also go to the audit log, because they change who can read the task.
+- **Doors:** `GET /api/work-center/tasks/:id` (the task with what the asker may do on it: `my.as`,
+  the moves, and a yes or no for handing on, editing, setting people, following, adding, ticking and
+  shaping steps, so a screen offers nothing the server would refuse), `PUT` and `DELETE
+  …/tasks/:id/people/:userId`, `POST …/tasks/:id/steps`, `PATCH` and `DELETE
+  …/tasks/:id/steps/:stepId`. Each change is written once however often it is sent.
+- Tests: `task_parts.test.ts` (37), `task_parts_http.test.ts` (5, real server); deliberate faults:
+  115 of 115 caught. No screen yet: the task screen is D-3.
+
+Changed behaviour: the accountant no longer moves, cancels or hands on a task that is not about the
+books merely because they can see it; a task with open steps cannot be marked done.
+
+Left for later pieces: tasks that wait on other tasks, a step given to somebody as a task of its own,
+the giver checking finished work, and raising an overdue task by itself (beyond the notice in D-6).
 
 ## 5. What the next stages add (subject to what each stage finds)
 
@@ -497,6 +547,8 @@ Made (can be changed):
 
 - Suggested groups are never made by themselves, and only whoever runs the business is offered them.
 - A kind decides what a group may be tied to; one live or closed group per warehouse.
+- A task with an open step cannot be marked done; whoever holds it may take a step out instead.
+- The accountant oversees only tasks about the books; on any other task they stand like anybody.
 
 For the owner, when the stage is reached:
 - Should a full backup hold direct messages between two colleagues? (Default: only the maker's own.)

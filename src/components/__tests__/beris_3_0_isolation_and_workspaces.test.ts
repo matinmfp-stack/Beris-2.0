@@ -395,6 +395,8 @@ describe('BERIS 3.0 — Workstream B: 22 Workspaces, Work Center & AI Isolation'
       dependencyIds: [],
       attachmentRefs: [],
       comments: [],
+      people: [],
+      steps: [],
       history: [],
       createdAtIso: new Date().toISOString(),
       updatedAtIso: new Date().toISOString(),

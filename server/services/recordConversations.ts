@@ -85,7 +85,14 @@ export function seenRecords(db: DatabaseSync, ctx: EffectivePermissionContext, r
   for (const ref of refs) {
     const task = ref.type === 'task' ? tasks.get(ref.id) : undefined;
     const record = task
-      ? { label: task.title, what: 'وظیفه', owners: [task.creatorId, task.assigneeId].filter((id): id is string => typeof id === 'string' && id !== '') }
+      ? {
+          label: task.title,
+          what: 'وظیفه',
+          // Its maker, its holder, and the collaborators and watchers put on it.
+          owners: [task.creatorId, task.assigneeId, ...task.people.map((p) => p.userId)].filter(
+            (id): id is string => typeof id === 'string' && id !== ''
+          ),
+        }
       : seenOne(db, ctx, ref);
     if (record) seen.set(conversationIdOfRecord(ref.type, ref.id), record);
   }

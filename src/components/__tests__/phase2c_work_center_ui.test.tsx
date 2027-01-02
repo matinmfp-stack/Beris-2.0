@@ -53,6 +53,8 @@ function makeFixture(overrides: Partial<WorkCenterInboxResponse> = {}): WorkCent
           dependencyIds: [],
           attachmentRefs: [],
           comments: [],
+          people: [],
+          steps: [],
           history: [],
           createdAtIso: '2026-12-08T08:00:00Z',
           updatedAtIso: '2026-12-08T08:00:00Z',

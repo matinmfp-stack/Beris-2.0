@@ -2296,6 +2296,17 @@ export const MIGRATIONS: Migration[] = [
       db.exec("ALTER TABLE work_tasks ADD COLUMN earlier_givers_json TEXT NOT NULL DEFAULT '[]'");
     },
   },
+  {
+    // The people on a task besides its holder (collaborators help do it, watchers follow it), and
+    // the work cut into steps. Both live on the task's own row, so one change of a task is one write
+    // and every reader of the row has them.
+    id: 72,
+    name: '072_task_people_and_steps',
+    run: (db) => {
+      db.exec("ALTER TABLE work_tasks ADD COLUMN people_json TEXT NOT NULL DEFAULT '[]'");
+      db.exec("ALTER TABLE work_tasks ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {

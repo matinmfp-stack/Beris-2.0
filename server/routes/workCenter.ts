@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import type {
   ApprovalDomainKind,
   InboxItemKind,
@@ -8,9 +8,17 @@ import type {
 } from '../../src/types/workCenter.ts';
 import { type AuthenticatedRequest, requireAuth } from '../auth.ts';
 import { db } from '../db.ts';
-import { HttpServiceError } from '../services/invoiceLifecycleService.ts';
+import { HttpServiceError, type LifecycleActor } from '../services/invoiceLifecycleService.ts';
 import { createPodHandoffTx } from '../services/osOperationsService.ts';
 import { correctPurchaseDraftTx } from '../services/purchaseDifferenceService.ts';
+import {
+  addTaskStepTx,
+  removeTaskPersonTx,
+  removeTaskStepTx,
+  setTaskPersonTx,
+  taskDetail,
+  updateTaskStepTx,
+} from '../services/taskParts.ts';
 import { executeIdempotentMutation } from '../services/transaction.ts';
 import {
   actOnHandoffTx,
@@ -244,6 +252,74 @@ export function registerWorkCenterRoutes(app: Express): void {
       sendRouteError(res, err, 'خطا در تغییر وظیفه.');
     }
   });
+
+  // One task, with what the asker may do on it as it stands.
+  app.get('/api/work-center/tasks/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const s = req.session!;
+    try {
+      res.json(taskDetail(db, { userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, String(req.params.id)));
+    } catch (err) {
+      sendRouteError(res, err, 'خطا در خواندن وظیفه.');
+    }
+  });
+
+  // The people and the steps of a task: small changes, each written once however often it is sent.
+  const taskChange =
+    (statusCode: number, failFa: string, change: (actor: LifecycleActor, req: AuthenticatedRequest) => unknown) =>
+    (req: AuthenticatedRequest, res: Response) => {
+      const s = req.session!;
+      try {
+        const result = executeIdempotentMutation(db, {
+          businessId: s.businessId,
+          idempotencyKey: req.header('Idempotency-Key') || (req.body?.idempotencyKey as string | undefined),
+          method: req.method,
+          path: req.path,
+          execute: () => ({ statusCode, body: change({ userId: s.userId, businessId: s.businessId, name: s.name, role: s.role }, req) }),
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch (err) {
+        sendRouteError(res, err, failFa);
+      }
+    };
+
+  app.put(
+    '/api/work-center/tasks/:id/people/:userId',
+    requireAuth,
+    taskChange(200, 'خطا در افزودن به وظیفه.', (actor, req) =>
+      setTaskPersonTx(db, actor, { taskId: String(req.params.id), userId: String(req.params.userId), role: req.body?.role })
+    )
+  );
+  app.delete(
+    '/api/work-center/tasks/:id/people/:userId',
+    requireAuth,
+    taskChange(200, 'خطا در برداشتن از وظیفه.', (actor, req) =>
+      removeTaskPersonTx(db, actor, { taskId: String(req.params.id), userId: String(req.params.userId) })
+    )
+  );
+  app.post(
+    '/api/work-center/tasks/:id/steps',
+    requireAuth,
+    taskChange(201, 'خطا در افزودن گام.', (actor, req) => addTaskStepTx(db, actor, { taskId: String(req.params.id), title: req.body?.title }))
+  );
+  app.patch(
+    '/api/work-center/tasks/:id/steps/:stepId',
+    requireAuth,
+    taskChange(200, 'خطا در تغییر گام.', (actor, req) =>
+      updateTaskStepTx(db, actor, {
+        taskId: String(req.params.id),
+        stepId: String(req.params.stepId),
+        done: req.body?.done,
+        title: req.body?.title,
+      })
+    )
+  );
+  app.delete(
+    '/api/work-center/tasks/:id/steps/:stepId',
+    requireAuth,
+    taskChange(200, 'خطا در برداشتن گام.', (actor, req) =>
+      removeTaskStepTx(db, actor, { taskId: String(req.params.id), stepId: String(req.params.stepId) })
+    )
+  );
 
   // Approvals (delegates mutations to canonical domain services)
   app.get('/api/work-center/approvals', requireAuth, (req: AuthenticatedRequest, res) => {

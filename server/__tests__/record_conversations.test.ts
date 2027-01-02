@@ -6,6 +6,7 @@ import { createBackup } from '../services/backupService.ts';
 import { completeUploadTx, openFile, putChunkTx, startUploadTx } from '../services/conversationFiles.ts';
 import { listConversations, markConversationReadTx, postMessageTx, readConversation, recordTalkInfo, talkMark } from '../services/conversationService.ts';
 import { createInvoiceTx } from '../services/invoiceLifecycleService.ts';
+import { setTaskPersonTx } from '../services/taskParts.ts';
 import { createWorkTaskTx, isWorkTaskVisibleTo } from '../services/workCenterService.ts';
 import { addMember, BIZ, makeTeamDb, NOW, saleParams, statusOf, type TeamActor } from './helpers/teamFixture.ts';
 
@@ -148,6 +149,18 @@ describe('who is told of what is said about a record', () => {
     expect(mine(keeper, id)).toMatchObject({ unread: 1, record: { type: 'task', id: taskId, label: 'شمارش قفسهٔ سه' } });
     say(keeper, id, 'بله.');
     expect(mine(owner, id)).toMatchObject({ unread: 1 });
+  });
+
+  it('a task: also the people put on it, who read its conversation because they see the task', () => {
+    const id = cv('task', taskId);
+    expect(reads(acc, id)).toBe(404);
+    setTaskPersonTx(db, owner, { taskId, userId: 'u_acc', role: 'watcher' });
+    setTaskPersonTx(db, owner, { taskId, userId: 'u_sales', role: 'collaborator' });
+    expect([reads(acc, id), reads(sales, id), reads(buyer, id)]).toEqual(['ok', 'ok', 404]);
+    say(keeper, id, 'قفسه خالی است.');
+    expect(mine(acc, id)).toMatchObject({ unread: 1, record: { type: 'task', id: taskId } });
+    expect(mine(sales, id)).toMatchObject({ unread: 1 });
+    expect(mine(buyer, id)).toBeUndefined();
   });
 
   it('a person who is named follows it, when they may see the record', () => {

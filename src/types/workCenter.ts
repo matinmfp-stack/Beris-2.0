@@ -70,6 +70,30 @@ export interface HistoryEvent {
   reason?: string;
 }
 
+export type TaskPersonRole = 'collaborator' | 'watcher';
+
+/** Somebody on a task besides its holder: a collaborator helps do it, a watcher only follows it. */
+export interface TaskPerson {
+  userId: string;
+  name: string;
+  role: TaskPersonRole;
+  addedById: string;
+  addedByName: string;
+  addedAtIso: string;
+}
+
+/** One piece of the work. Who ticked it and when is kept while it stays ticked. */
+export interface TaskStep {
+  id: string;
+  title: string;
+  done: boolean;
+  addedById: string;
+  addedByName: string;
+  doneById?: string;
+  doneByName?: string;
+  doneAtIso?: string;
+}
+
 export interface WorkTask {
   id: string;
   businessId: string;
@@ -100,9 +124,33 @@ export interface WorkTask {
   dependencyIds: string[];
   attachmentRefs: string[];
   comments: Array<{ id: string; actorId: string; actorName: string; body: string; createdAtIso: string }>;
+  /** Collaborators and watchers. The holder is never among them. */
+  people: TaskPerson[];
+  steps: TaskStep[];
   history: HistoryEvent[];
   createdAtIso: string;
   updatedAtIso: string;
+}
+
+/** One task as its screen needs it: the task, and what the person looking may do on it as it stands. */
+export interface TaskDetail {
+  task: WorkTask;
+  my: {
+    /** How this person stands on the task, if they are on it. */
+    as: 'holder' | TaskPersonRole | null;
+    /** The states this person may move the task to. */
+    actions: WorkTaskStatus[];
+    mayGive: boolean;
+    mayEdit: boolean;
+    /** Add or take off collaborators and watchers. */
+    maySetPeople: boolean;
+    /** Become a watcher of the task oneself. */
+    mayFollow: boolean;
+    mayAddSteps: boolean;
+    mayTickSteps: boolean;
+    /** Rename or take out any step. A collaborator may still do so with a step they added. */
+    mayShapeSteps: boolean;
+  };
 }
 
 /** What the new-task sheet needs: who this person may hand a task to, and the groups they may put one in. */
