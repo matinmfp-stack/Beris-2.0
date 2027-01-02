@@ -35,7 +35,7 @@ const listed = async (who: string): Promise<Space[]> => (await as(who, 'GET', '/
 describe('/api/spaces', () => {
   it('answers nobody who has not signed in', async () => {
     for (const [method, url] of [
-      ['GET', '/api/spaces'], ['POST', '/api/spaces'], ['PATCH', '/api/spaces/x'], ['PUT', '/api/spaces/x/members/u_sales'],
+      ['GET', '/api/spaces'], ['GET', '/api/spaces/setup'], ['POST', '/api/spaces'], ['PATCH', '/api/spaces/x'], ['PUT', '/api/spaces/x/members/u_sales'],
       ['DELETE', '/api/spaces/x/members/u_sales'], ['POST', '/api/spaces/x/archive'], ['POST', '/api/spaces/x/restore'],
     ]) {
       expect((await srv.call(null, method, url, method === 'GET' ? undefined : {})).status, `${method} ${url}`).toBe(401);
@@ -67,6 +67,28 @@ describe('/api/spaces', () => {
     expect((await as('u_keeper', 'PATCH', `/api/spaces/${space.id}`, { name: 'مال من' })).status).toBe(404);
     expect((await as('u_keeper', 'PUT', `/api/spaces/${space.id}/members/u_keeper`, { role: 'member' })).status).toBe(404);
     expect((await as('u_sales', 'POST', '/api/spaces', { name: 'تیم فروش', kind: 'team' })).status).toBe(403);
+  });
+
+  it('tells a person who can be put in a group and what they may make, within their own business', async () => {
+    srv.db.prepare("INSERT OR IGNORE INTO warehouses (id, business_id, name, code, location, is_default, created_at) VALUES ('wh_x', 'biz_x', 'انبار بیگانه', 'X', '', 1, ?)").run(NOW);
+    const seller = (await as('u_sales', 'GET', '/api/spaces/setup')).body;
+    expect(seller.colleagues.map((c: { userId: string }) => c.userId).sort()).toEqual(['u_buyer', 'u_keeper', 'u_owner', 'u_sales']);
+    expect(seller.kinds).toEqual(['project', 'temporary']);
+    expect(seller.places).toEqual([]);
+    expect(seller.suggestions).toEqual([]);
+
+    const owner = (await as('u_owner', 'GET', '/api/spaces/setup')).body;
+    expect(owner.kinds).toContain('warehouse');
+    expect(owner.places.map((p: { id: string }) => p.id)).toEqual(['wh_a', 'wh_b']);
+    const text = JSON.stringify([seller, owner]);
+    for (const hidden of ['u_x', 'بیگانه', 'wh_x', '@t']) expect(text).not.toContain(hidden);
+
+    // A suggestion is made like any other group, and is then no longer suggested.
+    const everyone = owner.suggestions.find((s: { key: string }) => s.key === 'everyone');
+    expect(everyone.memberUserIds.sort()).toEqual(['u_buyer', 'u_keeper', 'u_sales']);
+    const made = await as('u_owner', 'POST', '/api/spaces', { name: everyone.name, kind: everyone.kind, memberUserIds: everyone.memberUserIds, originKey: everyone.key });
+    expect(made.status).toBe(201);
+    expect((await as('u_owner', 'GET', '/api/spaces/setup')).body.suggestions.map((s: { key: string }) => s.key)).not.toContain('everyone');
   });
 
   it('never reaches into another business', async () => {

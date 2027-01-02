@@ -93,7 +93,9 @@ describe('making a work group', () => {
   it('ties a group to a warehouse of this business only, and only one group to each', () => {
     expect(statusOf(() => createSpaceTx(db, owner, { name: 'انبار نیست', kind: 'warehouse', linked: { type: 'warehouse', id: 'wh_nobody' } }))).toBe(400);
     const space = createSpaceTx(db, owner, { name: 'انبار الف', kind: 'warehouse', linked: { type: 'warehouse', id: 'wh_a' }, memberUserIds: ['u_keeper'] });
-    expect(space.linked).toEqual({ type: 'warehouse', id: 'wh_a' });
+    expect(space.linked).toEqual({ type: 'warehouse', id: 'wh_a', name: 'انبار الف' });
+    // A team is tied to no place, and a warehouse group to nothing but a warehouse.
+    expect(statusOf(() => createSpaceTx(db, owner, { name: 'تیم با انبار', kind: 'team', linked: { type: 'warehouse', id: 'wh_b' } }))).toBe(400);
     expect(statusOf(() => createSpaceTx(db, owner, { name: 'انبار الف دوم', kind: 'warehouse', linked: { type: 'warehouse', id: 'wh_a' } }))).toBe(409);
   });
 

@@ -10,6 +10,7 @@ import {
   removeSpaceMemberTx,
   restoreSpaceTx,
   setSpaceMemberTx,
+  spaceSetup,
   updateSpaceTx,
 } from '../services/spaceService.ts';
 import { executeIdempotentMutation } from '../services/transaction.ts';
@@ -45,6 +46,9 @@ export function registerSpaceRoutes(app: Express): void {
 
   app.get('/api/spaces', requireAuth, answer(200, (actor) => ({ spaces: listSpaces(db, actor) })));
 
+  // Who can be put in a group, what this person may make, and the groups the business's shape calls for.
+  app.get('/api/spaces/setup', requireAuth, answer(200, (actor) => spaceSetup(db, actor)));
+
   app.post('/api/spaces', requireAuth, (req: AuthenticatedRequest, res) => {
     const actor = actorOf(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -64,6 +68,7 @@ export function registerSpaceRoutes(app: Express): void {
               purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
               memberUserIds: Array.isArray(body.memberUserIds) ? body.memberUserIds.map(String) : undefined,
               linked: linked && typeof linked === 'object' ? { type: String(linked.type) as SpaceLinkType, id: String(linked.id ?? '') } : undefined,
+              originKey: typeof body.originKey === 'string' ? body.originKey : undefined,
             }),
           },
         }),

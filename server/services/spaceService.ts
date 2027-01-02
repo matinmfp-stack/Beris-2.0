@@ -1,18 +1,24 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EffectivePermissionContext } from '../../src/engine/authorization.ts';
+import { toPersianDigits } from '../../src/engine/persian.ts';
 import {
+  SPACE_KIND_LINK,
   SPACE_KINDS,
   SPACE_LINK_TYPES,
   SPACE_ROLE_FA,
   SPACE_ROLES,
   STANDING_SPACE_KINDS,
   type Space,
+  type SpaceColleague,
   type SpaceKind,
   type SpaceLinkType,
   type SpaceMember,
+  type SpacePlace,
   type SpaceRights,
   type SpaceRole,
+  type SpaceSetup,
+  type SpaceSuggestion,
 } from '../../src/types/spaces.ts';
 import { insertAuditLogRow } from '../db.ts';
 import { resolveEffectiveAuthContext } from './authorizationService.ts';
@@ -177,6 +183,9 @@ function record(db: DatabaseSync, actor: LifecycleActor, spaceId: string, action
   });
 }
 
+const placeName = (db: DatabaseSync, businessId: string, type: SpaceLinkType, id: string): string =>
+  (db.prepare(`SELECT name FROM ${LINK_TABLE[type]} WHERE id = ? AND business_id = ?`).get(id, businessId) as { name: string } | undefined)?.name ?? '';
+
 function membersOf(db: DatabaseSync, businessId: string, spaceId: string): SpaceMember[] {
   const rows = db
     .prepare(
@@ -196,7 +205,7 @@ function spaceOf(db: DatabaseSync, ctx: EffectivePermissionContext, row: SpaceRo
   const kind = SPACE_KINDS.includes(row.kind as SpaceKind) ? (row.kind as SpaceKind) : 'team';
   const linked =
     row.linked_type && row.linked_id && SPACE_LINK_TYPES.includes(row.linked_type as SpaceLinkType)
-      ? { linked: { type: row.linked_type as SpaceLinkType, id: row.linked_id } }
+      ? { linked: { type: row.linked_type as SpaceLinkType, id: row.linked_id, name: placeName(db, ctx.businessId, row.linked_type as SpaceLinkType, row.linked_id) } }
       : {};
   return {
     id: row.id,
@@ -227,6 +236,8 @@ export interface NewSpace {
   purpose?: string;
   memberUserIds?: string[];
   linked?: { type: SpaceLinkType; id: string };
+  /** The suggestion this group is made from, if any. */
+  originKey?: string;
   /** What the older "pod" screen sets; new callers leave it out. */
   legacy?: { allowedKinds: string[]; autoDraftForTargetRole: boolean };
 }
@@ -243,6 +254,7 @@ export function createSpaceTx(db: DatabaseSync, actor: LifecycleActor, params: N
 
     const linked = params.linked;
     if (linked) {
+      if (SPACE_KIND_LINK[params.kind] !== linked.type) throw new HttpServiceError(400, 'این نوع گروه به چنین جایی وصل نمی‌شود.');
       const table = LINK_TABLE[linked.type];
       if (!table || !db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND business_id = ?`).get(String(linked.id), ctx.businessId)) {
         throw new HttpServiceError(400, 'چیزی که گروه به آن وصل می‌شود در کسب‌وکار شما پیدا نشد.');
@@ -262,8 +274,8 @@ export function createSpaceTx(db: DatabaseSync, actor: LifecycleActor, params: N
     db.prepare(
       `INSERT INTO work_pods (
         id, business_id, name_fa, member_user_ids_json, allowed_kinds_json, auto_draft_for_target_role, pinned_notes_json,
-        created_at, updated_at, kind, purpose, linked_type, linked_id, created_by_user_id
-      ) VALUES (?, ?, ?, '[]', ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)`
+        created_at, updated_at, kind, purpose, linked_type, linked_id, created_by_user_id, origin_key
+      ) VALUES (?, ?, ?, '[]', ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       ctx.businessId,
@@ -276,7 +288,9 @@ export function createSpaceTx(db: DatabaseSync, actor: LifecycleActor, params: N
       String(params.purpose ?? '').trim().slice(0, 300),
       linked?.type ?? null,
       linked ? String(linked.id) : null,
-      ctx.userId
+      ctx.userId,
+      // Only a key the business's own shape gives is kept; anything else typed here is dropped.
+      params.originKey && suggestionsFor(db, ctx).some((s) => s.key === params.originKey) ? params.originKey : null
     );
     const add = db.prepare(
       'INSERT INTO work_space_members (space_id, business_id, user_id, role, added_by_user_id, added_at_iso) VALUES (?, ?, ?, ?, ?, ?)'
@@ -412,4 +426,107 @@ export function restoreSpaceTx(db: DatabaseSync, actor: LifecycleActor, spaceId:
     record(db, actor, row.id, 'باز کردن گروه کاری', `گروه «${row.name_fa}» دوباره باز شد`);
     return spaceOf(db, ctx, spaceRow(db, ctx.businessId, row.id)!);
   });
+}
+
+const JOB_TEAMS: Array<{ role: string; name: string; area: string }> = [
+  { role: 'salesperson', name: 'تیم فروش', area: 'فروش' },
+  { role: 'buyer', name: 'تیم خرید', area: 'خرید' },
+  { role: 'warehouse', name: 'تیم انبار', area: 'انبار' },
+  { role: 'accountant', name: 'تیم مالی', area: 'حسابداری' },
+  { role: 'hr', name: 'تیم منابع انسانی', area: 'منابع انسانی' },
+];
+const MAX_SUGGESTIONS = 6;
+
+/** Working people of the business: name and job, and nothing to reach them by. */
+function workingColleagues(db: DatabaseSync, businessId: string): Array<SpaceColleague & { warehouseIds: string[] }> {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.role, p.allowed_warehouse_ids_json AS warehouses FROM users u
+       LEFT JOIN user_policies p ON p.user_id = u.id AND p.business_id = u.business_id
+       WHERE u.business_id = ? AND COALESCE(p.active, 1) = 1
+       ORDER BY u.name, u.id`
+    )
+    .all(businessId) as Array<{ id: string; name: string; role: string; warehouses: string | null }>;
+  return rows.map((u) => {
+    let warehouseIds: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(u.warehouses ?? '[]');
+      if (Array.isArray(parsed)) warehouseIds = parsed.map(String);
+    } catch {
+      // A policy that cannot be read names no warehouse.
+    }
+    return { userId: u.id, name: u.name, role: u.role, warehouseIds };
+  });
+}
+
+/**
+ * The few standing groups the real shape of the business calls for: one for everybody, one for a job held by two
+ * or more people, one for each warehouse somebody keeps. Only for whoever runs the business, and never one that
+ * was already made, even if it was closed afterwards: closing was a decision.
+ */
+function suggestionsFor(db: DatabaseSync, ctx: EffectivePermissionContext): SpaceSuggestion[] {
+  if (!runsBusiness(ctx)) return [];
+  const people = workingColleagues(db, ctx.businessId);
+  const others = people.filter((p) => p.userId !== ctx.userId);
+  const groups = db
+    .prepare('SELECT name_fa, linked_type, linked_id, origin_key, archived_at_iso FROM work_pods WHERE business_id = ?')
+    .all(ctx.businessId) as Array<{ name_fa: string; linked_type: string | null; linked_id: string | null; origin_key: string | null; archived_at_iso: string | null }>;
+  const usedKeys = new Set(groups.map((g) => g.origin_key).filter(Boolean));
+  const liveNames = new Set(groups.filter((g) => g.archived_at_iso === null).map((g) => g.name_fa));
+  const linkedPlaces = new Set(groups.filter((g) => g.linked_type && g.linked_id).map((g) => `${g.linked_type}:${g.linked_id}`));
+
+  const all: SpaceSuggestion[] = [];
+  if (others.length >= 2) {
+    all.push({ key: 'everyone', name: 'همهٔ همکاران', kind: 'team', memberUserIds: others.map((p) => p.userId), why: 'برای خبرهایی که همه باید بدانند' });
+  }
+  for (const job of JOB_TEAMS) {
+    const holders = people.filter((p) => p.role === job.role);
+    if (holders.length < 2) continue;
+    all.push({
+      key: `job:${job.role}`,
+      name: job.name,
+      kind: 'team',
+      memberUserIds: holders.filter((p) => p.userId !== ctx.userId).map((p) => p.userId),
+      why: `${toPersianDigits(holders.length)} نفر در ${job.area} کار می‌کنند`,
+    });
+  }
+  const warehouses = db.prepare('SELECT id, name FROM warehouses WHERE business_id = ? ORDER BY name, id').all(ctx.businessId) as Array<{ id: string; name: string }>;
+  for (const warehouse of warehouses) {
+    const keepers = people.filter((p) => p.role === 'warehouse' && p.warehouseIds.includes(warehouse.id) && p.userId !== ctx.userId);
+    if (keepers.length === 0 || linkedPlaces.has(`warehouse:${warehouse.id}`)) continue;
+    all.push({
+      key: `place:warehouse:${warehouse.id}`,
+      name: warehouse.name,
+      kind: 'warehouse',
+      linked: { type: 'warehouse', id: warehouse.id },
+      memberUserIds: keepers.map((p) => p.userId),
+      why: 'برای هماهنگی رسید و تحویل در این انبار',
+    });
+  }
+  return all.filter((s) => !usedKeys.has(s.key) && !liveNames.has(s.name)).slice(0, MAX_SUGGESTIONS);
+}
+
+function placesFor(db: DatabaseSync, ctx: EffectivePermissionContext): SpacePlace[] {
+  if (!runsBusiness(ctx)) return [];
+  const taken = new Set(
+    (db
+      .prepare('SELECT linked_type, linked_id FROM work_pods WHERE business_id = ? AND archived_at_iso IS NULL AND linked_id IS NOT NULL')
+      .all(ctx.businessId) as Array<{ linked_type: string; linked_id: string }>).map((g) => `${g.linked_type}:${g.linked_id}`)
+  );
+  const of = (type: SpaceLinkType, where = ''): SpacePlace[] =>
+    (db.prepare(`SELECT id, name FROM ${LINK_TABLE[type]} WHERE business_id = ?${where} ORDER BY name, id`).all(ctx.businessId) as Array<{ id: string; name: string }>)
+      .map((row) => ({ type, id: row.id, name: row.name, taken: taken.has(`${type}:${row.id}`) }));
+  return [...of('warehouse'), ...of('office'), ...of('department', ' AND active = 1')];
+}
+
+/** What the "new group" screen needs before anything is made. A person whose account is off gets nothing. */
+export function spaceSetup(db: DatabaseSync, actor: LifecycleActor): SpaceSetup {
+  const ctx = resolveEffectiveAuthContext(db, actor);
+  if (!ctx.active) return { colleagues: [], kinds: [], places: [], suggestions: [] };
+  return {
+    colleagues: workingColleagues(db, ctx.businessId).map(({ userId, name, role }) => ({ userId, name, role })),
+    kinds: SPACE_KINDS.filter((kind) => runsBusiness(ctx) || !STANDING_SPACE_KINDS.includes(kind)),
+    places: placesFor(db, ctx),
+    suggestions: suggestionsFor(db, ctx),
+  };
 }

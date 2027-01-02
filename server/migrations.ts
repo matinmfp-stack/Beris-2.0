@@ -2090,6 +2090,18 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    // A group made from a suggestion remembers which one, so a suggestion that was taken, or taken and then
+    // closed, is not offered again.
+    id: 64,
+    name: '064_work_space_origin',
+    run: (db) => {
+      db.exec(`
+        ALTER TABLE work_pods ADD COLUMN origin_key TEXT;
+        CREATE INDEX IF NOT EXISTS idx_work_pods_origin ON work_pods(business_id, origin_key);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync, migrations: Migration[] = MIGRATIONS): string[] {
